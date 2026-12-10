@@ -13619,7 +13619,7 @@ def snapshot_databases() -> list[Path]:
     SNAPSHOTS.mkdir(parents=True, exist_ok=True)
     made = []
     for db_file in (DATA / "bouldermesh.sqlite", DATA / "volunteers.sqlite", DATA / "compute" / "machines.sqlite",
-                    DATA / "cache" / "relevance.sqlite"):
+                    DATA / "accounts.sqlite", DATA / "cache" / "relevance.sqlite"):     # accounts: from Dec 10, 2026
         if not db_file.exists():
             continue
         out = SNAPSHOTS / f"{db_file.name}.backup"

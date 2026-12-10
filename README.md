@@ -77,7 +77,7 @@ on Instagram, with a message drafted for each, to send yourself. `design.md` has
 |---|---|
 | *Meshes* | Every mesh, searched, sorted and filtered. A mesh's climbs open their details (photos, videos, where it is) under its card. |
 | *Outdoor* | *Areas*: the areas with meshes, under the part of the world each is in; *Lists*: climbs from all over that belong together (climbing-history.org's hardest). Picking either lists its meshes. A phone has *List* and *Map* buttons to go between the areas' list and their map. |
-| *Indoor* | *Gyms*, each a link to its page; *Boards*: the training boards that are the same in every gym (the Tension Boards, the MoonBoard's setups, the Kilter Board's layouts), with their variants. None has hold models to show yet, so a visitor sees "coming soon" and an editor the list greyed, with the gym captures that look like a board to confirm (a gym's page says which board a capture is, where none was found). |
+| *Indoor* | *Gyms*, each a link to its page; *Boards*: the training boards that are the same in every gym (the Tension Boards, the MoonBoard's setups, the Kilter Board's layouts), with their variants. Boards with hold models show them (an editor opens each one's hold library); while none has any, a visitor sees "coming soon" and an editor the list greyed, with the gym captures that look like a board to confirm (a gym's page says which board a capture is, where none was found). |
 | *Upload* | Your own photos or videos (or a .zip of them; HEIC photos are turned into JPEGs): added to a climb found by searching, whose mesh is then made again with them, or made into a mesh of their own under a name; for editors, a finished mesh; and what you've added. A video is kept, and its beta found as a YouTube video's is: the beta shows as the account's own beta does (under its name by default), while the video plays only for its uploader until they tick "anyone may play it" on its project's card. Greyed without an account, with how to sign in. |
 | *Jobs* | The owner's alone: *Climbs* (import one climb's link, and every climb, with or without a mesh), *Areas* (areas' jobs), *Boards* (a job finds footage of a board, picked from the list or typed in by name: YouTube searches made by volunteers and web photos, ranked by what their titles say; fetching and lining them up isn't built in yet) and *Projects* (everyone's, the owner's own uploads among them). |
 
@@ -164,7 +164,8 @@ area_path, boulder_name, description/location/protection, images[], videos[], cr
 
 ## Harvest → rough photogrammetry
 
-1. Open a climb → *Harvest photos* (*Harvest again* once it has one). Queries are built from
+1. Open a climb → *Harvest photos* (once it has one, *Check for new photos* adds what's new, and *Harvest from scratch*
+   makes a new harvest beside it). Queries are built from
    the boulder name, area and problem name; geo sources use the coordinates. Everything lands
    in `data/projects/<id>/photos/`, with provenance in `sources.json`. YouTube is searched, and its videos fetched
    (or volunteers asked for both), alongside the photos rather than after them, each with its own progress bar, as
@@ -562,7 +563,7 @@ The Meshes tab's filter picks climbs, groups or boulders the same way. A climb's
 linked to its page. The meshes made before boulders had their own (from one climb's project pooling its neighbours')
 became pools as the server started, saying which climbs they show.
 
-*Mesh the boulder from all its climbs' photos*, on a climb's card (not for a group), makes a mesh of the whole rock from
+*Mesh the whole boulder* (*Mesh the boulder again* once it has one), on a climb's card (not for a group), makes a mesh of the whole rock from
 every photo its climbs' harvests kept, in a project and mesh of its own (`<boulder> (boulder)`), which
 leaves each climb's own mesh and harvest as they are. Climbs on it that have never been harvested are
 harvested first, each in a project of its own, as an area would, which an area then meshes from when it
@@ -854,10 +855,10 @@ with 0) with its texture at 2048 pixels; then its
 texture as sharp as the device can use (4096 on phones and tablets, up to 8192 elsewhere) and all its faces come in the
 background, and *Detail… N%* at the view's top right says how far that's got. A phone or tablet gets a mesh of 2 million
 faces or more (the hardest climbs' mostly) as a copy of about a million in place of all of them, with all of them on
-the *More detail* button at the view's top right (marked ⚠: it may be too much for the device); editing its stray pieces loads all of them first. ⚙ *Detail* chooses:
+the *More detail* button at the view's top right (marked ⚠: it may be too much for the device); editing its stray pieces loads all of them first. ⚙ *Data use* chooses:
 *Auto* (the default) fetches the rest at once unless the connection is slow (data saving on, or the preview came too
-slowly for the rest to take under 30 s), when the view's top right offers *Full detail · N MB* instead; *Full* always fetches it, and
-*Preview* only on that button. The server makes these copies itself for every GLB mesh, new or old (`backend/glbpack.py`,
+slowly for the rest to take under 30 s), when the view's top right offers *↑ detail · N MB* instead; *Everything* always
+fetches it, and *Low* only on that button. The server makes these copies itself for every GLB mesh, new or old (`backend/glbpack.py`,
 design.md, "Loading meshes quickly"), and a mesh's own files stay as they were, for downloads. The admin page shows how
 many it has made, which it's making, and about how long the rest will take.
 
@@ -932,8 +933,8 @@ the browser. Each climb's *View* opens its mesh, and the one
 in view is blue. *Random* opens any mesh; it's blue until one is in view.
 
 On a phone, the page shows either the controls or the view. The controls' header holds *Viewer* (grey until a mesh is
-opened, then with the climb in view named under it), *Random*, ⚙ (the same settings), *Volunteer*, and *Edit…* or
-*Editing*. The view's bar holds ← back to the controls, *Random*, *Nearby*, *Map* (which swaps the mesh for the map,
+opened, then with the climb in view named under it), *Random*, ⚙ (the same settings), *Volunteer*, and *Sign in* or
+your account's name. The view's bar holds ← back to the controls, *Random*, *Nearby*, *Map* (which swaps the mesh for the map,
 and then reads *3D*), and *Share* and ⚙ at its right end, back and those two staying in sight when the bar is too wide and scrolls; ⓘ is at the foot of the view, right of *Rate*. While a mesh loads, its progress shows over whichever is on screen,
 and the view takes over once it's ready. Over the mesh it shows the climb's name, small, at the top, with the areas it
 was made for under it, and ⓘ's notes when they're shown.
@@ -979,7 +980,7 @@ placed in the mesh, or for meshes from before Nov 1, every photo it was given.
 
 A reconstruction is levelled from the phone gravity readings in its photos (those BoulderMesh's apps
 record, or an iPhone's own), if any of its placed photos has one. Otherwise down is estimated by
-assuming most photos were taken upright. The view shows both and how far apart they are, or why there's no reading. Meshes have no real-world size.
+assuming most photos were taken upright. The view shows both and how far apart they are, or why there's no reading. A mesh's size is found separately ("How big a boulder is").
 
 Reconstructions come with stray pieces, so each one hides those that have under 1% of the main piece's
 faces, or are over 5x sparser. This never changes the mesh's own files: on the view, *Edit* lets you
@@ -1007,8 +1008,8 @@ map where its photos' GPS fixes say once 6 of them agree to 5 m (`place_from_pho
 it adds to, linked to the same climbs and tied to it (`tie_capture()`, frames.py: one mesh's coordinates in the
 other's, from the cameras they share, with that mesh's marked holds and views carried over); the Meshes tab says how
 well, and has *Show this one first* to choose which of them their climbs open. Meshing a capture's project again fits
-all the photos into a new mesh. What took each upload's photos is kept with its project. Neither app has run on a phone
-yet.
+all the photos into a new mesh. What took each upload's photos is kept with its project. The apps have had little use on
+phones so far (the first real captures were on Nov 30, 2026).
 
 ## Gyms
 
@@ -1203,7 +1204,7 @@ ordinary user, and makes the site view-only for everyone but you:
     docker compose -f docker-compose.yml -f docker-compose.public.yml up -d
 
 Visitors see meshes, climbs, beta and areas (how far each has got, and what's done and next, without the controls that
-start or change one); *Edit…*, with the token, brings the rest.
+start or change one); *Sign in*, with the token or an account, brings the rest.
 
 The image isn't built there: compiling COLMAP wants cores and memory a small server hasn't got, so the public setup runs
 one built elsewhere. On a machine with the meshes to show:
@@ -1294,17 +1295,18 @@ same way: asking, waiting or not; `--restart --after` waits without asking.
   build hal's worker runs between jobs, and `docker builder prune` the build cache, after which the next build compiles
   COLMAP and OpenMVS again.
 
-**Changing things.** With `EDIT_TOKEN` set, the page has an *Edit…* button in its header: enter the token there (it
+**Changing things.** With `EDIT_TOKEN` set, the page has a *Sign in* button in its header: enter the token there (it
 stays in that browser) and the controls appear, with the *Jobs* tab (the owner's: an editor's account has the controls without it). The button is then replaced by
 *Forget edit token*, which forgets the token in that browser. On a phone, rather than type it, press *Show a QR for
-a phone* on the admin page and scan it, with *Scan* in *Edit…* or with the phone's camera app. The QR holds a code that
+a phone* on the admin page and scan it, with *Scan* in *Sign in* or with the phone's camera app. The QR holds a code that
 gets the token once, within 5 minutes, not the token itself; each use is logged, and sent through [ntfy](https://github.com/binwiederhier/ntfy) if notifications
 are on. The camera app's link needs `SITE_URL`, which the public setup sets from `SITE_HOST`. Without the token, the
 site shows only what's there, and every change sent to it is refused before its body is read, and logged with the sender's address. Scripts
-send `Authorization: Bearer <token>` with each POST, PATCH or DELETE. Viewers need nothing. Leave `EDIT_TOKEN` out of
+send `Authorization: Bearer <token>` with each POST, PATCH or DELETE: the editing token, or an account's whose role
+allows the change (`backend/accounts.py`). Viewers need nothing. Leave `EDIT_TOKEN` out of
 `.env`, or set `READ_ONLY=1`, for a site no one can change from a browser; the comments in `deploy/Caddyfile` show how
-to refuse changes at the edge as well. Only one token exists, so the site doesn't know who changed what: that's for
-accounts, later.
+to refuse changes at the edge as well. Accounts, from invites or signing up, change what their role
+allows, and the admin page's *Changes* lists who changed what (the editing token's as the owner's).
 
 **The admin page** stays on this machine's loopback address (`ADMIN_BIND` is refused if it isn't private). Reach it through
 an SSH tunnel, `ssh -L 36184:127.0.0.1:36184 you@boulders.example.com`, at `http://localhost:36184`, and set
@@ -1373,7 +1375,8 @@ until `deploy/cache-to-volume.sh` moved it back.) Above 70% of the cap, what the
 ship.sh deletes the server's images no container uses before sending a new one, so that each ship leaves only the build
 before.
 
-**What it doesn't do.** There's no rate limiting. `GET /api/meshes` is kept and made again in the background (saved
+**What it doesn't do.** There's no general rate limiting: only each address's sign-in tries (10 an hour), reports,
+comments and ratings are limited, answered 429 past that. `GET /api/meshes` is kept and made again in the background (saved
 in `data/cache/mesh-lists/` for the next start), but a busy site still wants a cache in front: Cloudflare's free plan, with the name proxied and SSL mode *Full (strict)*, caches the
 textures by itself and the meshes once a cache rule makes `/meshes/` eligible, limits requests, and hides the machine's
 address, and Caddy still gets its certificate through it. Its proxy refuses any request over 100 MB, so the page sends
@@ -1450,7 +1453,8 @@ it (it starts the service, follows its log, and says how it went; Ctrl-C stops o
 nothing connects from the server to the backup. One copy runs at a time.
 
 To restore onto a new server, put `current/data` in its checkout's `data/` and `current/.env` beside it, then copy a
-night's `db/<date>/bouldermesh.sqlite.backup` and `volunteers.sqlite.backup` into `data/`, and `machines.sqlite.backup`
+night's `db/<date>/bouldermesh.sqlite.backup`, `volunteers.sqlite.backup` and `accounts.sqlite.backup` (from Dec 10,
+2026) into `data/`, and `machines.sqlite.backup`
 into `data/compute/`, each without its `.backup`, and `current/data/snapshots/relevance.sqlite.backup` (the filter's
 cache) into `data/cache/` as `relevance.sqlite`. Delete any `-wal` and `-shm` files beside the ones replaced: the
 databases are in SQLite's write-ahead-log mode, and an old log would be read as the new file's.
@@ -1570,7 +1574,7 @@ No Derivatives, or your own uploads ([content_rights.md](content_rights.md) has 
 - *Source photos and video frames*: all; or those free to copy, with only links to the rest, whose copies
   here aren't served; or only those free to copy.
 - *The map opens around a boulder this many km across*: its narrower side, when it opens on a mesh (1 by default).
-- *Meshes of at least this many faces have their textures packed tighter* (2M by default; 0: none): the same pixels on
+- *Meshes of at least this many faces have their textures packed tighter* (300,000 by default since Dec 5, 2026, 2M before; 0: none): the same pixels on
   every face in about a quarter less of a phone's graphics memory, done on machines that connect here; the box beside
   *Texture again* packs any meshes you name. Each mesh's `texrepack.log` says how it went, and its old textures are
   kept in `texture-before/`.
@@ -1765,7 +1769,8 @@ machine. *Run more on* adds up to that many machines (2 by default):
   to refuse any other image, should the server be taken over. The public setup's Caddy passes `/worker/` to a port that
   answers only that (`WORKER_PORT`, 47614); elsewhere, publish that port to where the machines are. With
   *Reconstructions at once on this server* at 0, finding beta and finding a mesh's size go to these machines too: a
-  mesh's files, its placed photos and masks, and for beta its videos from the cache, cut to the 300 s it looks at at most
+  mesh's files, its placed photos and masks, and for beta its videos from the cache, cut to the minutes beta looks through
+  (*Minutes of each video beta looks through*, 30 by default), or whole where it looks from further in
   (they never ask YouTube themselves). One waiting for a machine is tried again once one is there.
 - **Seeing what a machine is doing** (script 20 on): as it starts, it sends what nvidia-smi says of its GPU (each card's
   name, memory in all, used and free, use, driver and CUDA version, and any error), which *Machines* shows under its
@@ -1801,11 +1806,10 @@ fetch videos from their own addresses, slowly. Their script makes its own token,
 registers it; they then wait under *Volunteers* on the admin page for *Approve* (see "Approving volunteers and machines"
 below). A token this server won't take, as one revoked or turned down, the script forgets, saying so, and registers a
 new one, which waits for approval again; `--forget-token` forgets it by hand. Or *Add volunteer* there shows a token, approved from the start, and the command to give them. `https://<site>/volunteer/`, which the main page's *Volunteer* button opens wherever this
-server answers volunteers, has three ways to help, as buttons. *Collect videos* has the script and says what it does.
-*Compute meshes* has the machines' script (above), what a computer needs for it (an NVIDIA GPU, as Docker can't use a
-Mac's), and that its `--check` offers to start it with the computer. *Data collection* says
-what's coming: uploading one's own photos and videos, and a way to take photos with a scale reference in them, to scale
-and orient existing meshes. The video script needs Python 3.8 and
+server answers volunteers, has four ways to help, as buttons. *Collect videos* has the script and says what it does.
+*Compute meshes* has the machines' script (above), what a computer needs for it (an NVIDIA GPU or an Apple Silicon
+Mac), and that its `--check` offers to start it with the computer. *Compute helper* runs the smaller jobs around the
+meshes on any computer's processor. *Data collection* is how to test the phone apps with an account. The video script needs Python 3.8 and
 installs yt-dlp and Deno in `~/.bouldermesh-volunteer` (with uv's Python 3.12 there, under a Python older than yt-dlp's
 3.11), and on first run explains the costs (YouTube's terms, and the
 bot check their whole network may get) and asks them to agree. [volunteers.md](volunteers.md) has every step, for
@@ -1853,7 +1857,7 @@ volunteers and for connecting the public site to whichever server harvests.
   backup first, if they were offloaded, and waiting for them as for a machine): only YouTube is looked at, videos framed
   before aren't framed again, and the filter judges only the new frames.
 - **What's asked of them:** with *Fetch videos from YouTube* at its default, videos a harvest or finding beta couldn't
-  have because YouTube is refusing this server, once there's a volunteer. *Fetch the videos harvests went without* asks
+  have because YouTube is refusing this server, once there's a volunteer. *Fetch the videos and searches harvests went without* asks
   for earlier ones too, and *Fetch videos' missing details* for licences never read. A climb has its videos added once
   they've come: an area's as *add what volunteers fetched and rebuild*, which a finished area runs by itself and a stopped
   one when it's started. A climb with no harvest before is harvested from scratch. *Only through volunteers* is for a cloud server, which shouldn't ask YouTube itself at all.
@@ -2763,8 +2767,8 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
   API on 2026-10-30, and the test fixtures mirror that markup. MP changes markup
   occasionally — `parse_route()` / `parse_area()` are the functions to adjust; OpenBeta
   surfaces the API's own error text if a field is renamed.
-- One editing token or none, rather than accounts, so who changed what isn't recorded; and a single in-process job
-  queue. No rate limiting: see "Putting it on the public internet".
+- No general rate limiting, only of sign-in tries, reports, comments and ratings: see "Putting it on the public
+  internet".
 - Google Images needs the paid-after-100/day Custom Search API; direct scraping of
   Google Images is not implemented on purpose. That API is reported as closed to new
   customers and shutting down on 2027-01-01, so it only helps with a key you already hold.

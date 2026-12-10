@@ -30,7 +30,8 @@ try:
     server.init_db()
     server.q("INSERT INTO projects(id,name,created,kind,status) VALUES('aaaaaaaaaaaa','x',0,'harvest','done')", write=True)
     made = server.snapshot_databases()
-    assert {p.name for p in made} >= {"bouldermesh.sqlite.backup", "volunteers.sqlite.backup", "machines.sqlite.backup"}, made
+    assert {p.name for p in made} >= {"bouldermesh.sqlite.backup", "volunteers.sqlite.backup", "machines.sqlite.backup",
+                                      "accounts.sqlite.backup"}, made
     rel = server.DATA / "cache" / "relevance.sqlite"      # the filter's cache too
     rel.parent.mkdir(parents=True, exist_ok=True)
     sqlite3.connect(rel).execute("CREATE TABLE IF NOT EXISTS t(x)").connection.close()
@@ -76,7 +77,7 @@ try:
     assert got == {".env", "debug/capture/abc/trace.jsonl", "data/meshes/m1/mesh.glb", "data/meshes/m2/mesh.glb", "data/projects/aaaaaaaaaaaa/photos/p.jpg",
                    "data/projects/aaaaaaaaaaaa/rejected/r.jpg", "data/projects/aaaaaaaaaaaa/sources.json", "data/cache/videos/vvvvvvvvvvv.mp4",
                    "data/cache/http/page", "data/cache/http-kept/ab/photo", "data/mesh-views.jsonl", "data/compute/server_id", "data/snapshots/bouldermesh.sqlite.backup", "data/snapshots/volunteers.sqlite.backup",
-                   "data/snapshots/machines.sqlite.backup"}, sorted(got)
+                   "data/snapshots/machines.sqlite.backup", "data/snapshots/accounts.sqlite.backup"}, sorted(got)
     nights = list((dest / "db").iterdir())
     assert len(nights) == 1 and {p.name for p in nights[0].iterdir()} >= {"bouldermesh.sqlite.backup"}
     assert oct(dest.stat().st_mode)[-3:] == "700" and (dest / "last-ok").exists()
