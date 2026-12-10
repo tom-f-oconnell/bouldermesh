@@ -4250,6 +4250,7 @@ try:
     w = b["workers"][0]
     assert w["name"] == ("Jane's PC" if box.get("created", time.time()) >= server.NAMES_SHOWN_SINCE else "anonymous computer 1"), w
     assert (w["meshes"], w["bodies"], w["beta"], w["hours"], w["cpu_hours"], w["gpu_hours"]) == (1, 0, 1, 0.0, 2.0, 1.0) and w["cpu_rough"], w
+    assert w["usd"] == round(2.0 * server.CPU_HOUR_USD + 1.0 * server.GPU_HOUR_USD, 2), w     # rental value, the ranking
     # EC2 machines: one entry per instance type, summed, named for it whatever leaderboard.names says
     ec2s = [server.MACHINES.add(f"EC2 g4dn.xlarge{s}") for s in ("", "-2")]
     for i, e in enumerate(ec2s):

@@ -19960,6 +19960,11 @@ GPU_TFLOPS = {"rtx 5090": 104.8, "rtx 5080": 56.3, "rtx 5070 ti": 43.9, "rtx 507
               "gtx 1660": 5.0, "gtx 1650": 3.0, "a100": 19.5, "h100": 51.2, "v100": 15.7, "t4": 8.1, "a10": 31.2, "l4": 30.3,
               "l40s": 91.6, "rtx a6000": 38.7, "rtx a5000": 27.8, "rtx a4000": 19.2, "rtx 6000 ada": 91.1}
 GPU_BASE = 35.6     # an RTX 3090's
+# what an hour of each would cost to rent, the leaderboard's one measure of a machine's CPU and GPU time together (AWS
+# us-east-1 on demand, Dec 2026): a vCPU of a c6a.4xlarge ($0.612 an hour, 16 vCPUs), as jobs' processor time is counted
+# by thread, as vCPUs are; and a 3090's worth of a g5.xlarge's A10G ($1.006 an hour less its 4 vCPUs, by FP32 speed)
+CPU_HOUR_USD = 0.612 / 16
+GPU_HOUR_USD = (1.006 - 4 * CPU_HOUR_USD) * GPU_BASE / 31.2
 
 
 def gpu_factor(name: str | None) -> float | None:
@@ -20022,8 +20027,8 @@ def jobs_cpu_hours(per: list[dict]) -> dict[str, tuple[float, bool]]:
 
 def leaderboard() -> dict:
     """The public leaderboard (/volunteer/leaderboard): volunteers by what they fetched (Broker.contributions()), and
-    machines by meshes made (from the meshes' timings), bodies and beta found, hours of all jobs done (machine_jobs), with
-    their processor and GPU time in meshing. EC2 machines are one entry per instance type, named for it, with how many there were (count).
+    machines by what their processor and GPU time would cost to rent (usd: CPU_HOUR_USD, GPU_HOUR_USD), with meshes made
+    (from the meshes' timings), bodies and beta found and hours of all jobs done (machine_jobs). EC2 machines are one entry per instance type, named for it, with how many there were (count).
     Names as leaderboard.names says."""
     mode = settings().get("leaderboard.names")
     vols = [{**{k: v[k] for k in ("videos", "gb", "searches", "details")}, "revoked": bool(v["revoked"]),
@@ -20082,8 +20087,9 @@ def leaderboard() -> dict:
             by_type[itype] = w
         workers.append(w)
     for w in workers:
+        w["usd"] = round(w["cpu_hours"] * CPU_HOUR_USD + w["gpu_hours"] * GPU_HOUR_USD, 2)
         w["cpu_hours"], w["gpu_hours"], w["hours"] = round(w["cpu_hours"], 2), round(w["gpu_hours"], 2), round(w["hours"], 2)
-    workers.sort(key=lambda w: (-w["meshes"], -w["gpu_hours"] - w["cpu_hours"], -w["beta"]))     # the GPU in 3090 hours
+    workers.sort(key=lambda w: (-w["usd"], -w["meshes"], -w["beta"]))
     for i, w in enumerate(workers):
         w["name"] = shown_name(w.pop("m"), "computer", i + 1, mode)
     return {"volunteers": vols, "workers": workers, "since": since, "jobs_since": jobs_since, "names": mode}
