@@ -196,10 +196,12 @@ config:
   layout: elk
 ---
 flowchart TB
-  subgraph intake["Harvest and uploads · server"]
+  subgraph intake["`Harvest and uploads
+_server_`"]
     intake_m0["ffmpeg (frames by shot)"]
   end
-  subgraph filter["Off-topic filter · server or machine"]
+  subgraph filter["`Off-topic filter
+_server or machine_`"]
     filter_m0["1. title cards: flat frames (no model)"]
     filter_m1(["2. CLIP ViT-B/32 (LAION-2B): a boulder at all?"])
     filter_m2["3. same rock: SIFT + RANSAC against the climb's own photos (OpenCV)"]
@@ -246,20 +248,24 @@ config:
   layout: elk
 ---
 flowchart TB
-  subgraph masks["People masks · server or machine (with meshing)"]
+  subgraph masks["`People masks
+_server or machine (with meshing)_`"]
     masks_m0(["DeepLabV3 MobileNetV3 (people)"])
   end
-  subgraph features["Features and matching · server or machine (with meshing)"]
+  subgraph features["`Features and matching
+_server or machine (with meshing)_`"]
     features_m0["COLMAP SIFT (GPU or CPU)"]
     features_m1["COLMAP matcher (all pairs, or near pairs)"]
     features_m0 --> features_m1
   end
-  subgraph mapping["Placing (mapping) · server or machine (with meshing)"]
+  subgraph mapping["`Placing (mapping)
+_server or machine (with meshing)_`"]
     mapping_m0["COLMAP global / incremental mapper"]
     mapping_m1(["VGGT-1B (where COLMAP places too few)"])
     mapping_m0 -->|"else"| mapping_m1
   end
-  subgraph join["Joining split models · server or machine (with meshing)"]
+  subgraph join["`Joining split models
+_server or machine (with meshing)_`"]
     join_m0["COLMAP model_merger (models that share photos)"]
     join_m1(["ALIKED features + LightGlue matcher (tied across the gap)"])
     join_m0 -->|"else"| join_m1
@@ -312,12 +318,14 @@ config:
   layout: elk
 ---
 flowchart TB
-  subgraph dense["Depth maps and mesh · server or machine"]
+  subgraph dense["`Depth maps and mesh
+_server or machine_`"]
     dense_m0["OpenMVS DensifyPointCloud"]
     dense_m1["OpenMVS ReconstructMesh"]
     dense_m0 --> dense_m1
   end
-  subgraph texture["Texture (first) · server or machine"]
+  subgraph texture["`Texture (first)
+_server or machine_`"]
     texture_m0(["limbs: RTMPose-m (Halpe26, with feet)"])
     texture_m1(["text: RapidOCR PP-OCRv3 detector"])
     texture_m2(["sky: SegFormer-b0 (ADE20K)"])
@@ -328,8 +336,10 @@ flowchart TB
     texture_m2 --> texture_m3
     texture_m3 --> texture_m4
   end
-  lost["Lost-surface check · server"]
-  cleanup["Cleanup (stray pieces) · server, or machine when too big"]
+  lost["`Lost-surface check
+_server_`"]
+  cleanup["`Cleanup (stray pieces)
+_server, or machine when too big_`"]
   mapping["Placing (mapping) (Placing the photos)"]
   join["Joining split models (Placing the photos)"]
   scale["Size (scale) (Measuring it)"]
@@ -388,16 +398,19 @@ config:
   layout: elk
 ---
 flowchart TB
-  subgraph scale["Size (scale) · server or machine"]
+  subgraph scale["`Size (scale)
+_server or machine_`"]
     scale_m0(["YOLOX-m person detector"])
     scale_m1(["RTMPose-m (Halpe26, with feet)"])
     scale_m2(["Faster R-CNN ResNet50 (bottles)"])
     scale_m0 --> scale_m1
   end
-  subgraph facing["Facing (heading, skyline) · server"]
+  subgraph facing["`Facing (heading, skyline)
+_server_`"]
     facing_m0(["SegFormer-b0 (ADE20K)"])
   end
-  climbers["Climbers' size factors · server"]
+  climbers["`Climbers' size factors
+_server_`"]
   texture["Texture (first) (Making the mesh)"]
   retexture["Texture again (What the viewer loads)"]
   beta["Beta (who climbed, where they held) (Beta and climbers)"]
@@ -442,7 +455,8 @@ config:
   layout: elk
 ---
 flowchart TB
-  subgraph retexture["Texture again · machine (or server)"]
+  subgraph retexture["`Texture again
+_machine (or server)_`"]
     retexture_m0(["limbs: RTMPose-m (Halpe26, with feet)"])
     retexture_m1(["text: RapidOCR PP-OCRv3 detector"])
     retexture_m2(["sky: SegFormer-b0 (ADE20K)"])
@@ -453,19 +467,26 @@ flowchart TB
     retexture_m2 --> retexture_m3
     retexture_m3 --> retexture_m4
   end
-  subgraph repack["Textures packed tighter · machine"]
+  subgraph repack["`Textures packed tighter
+_machine_`"]
     repack_m0["xatlas"]
   end
-  subgraph copies["Viewing copies · machine (or server)"]
+  subgraph copies["`Viewing copies
+_machine (or server)_`"]
     copies_m0["meshoptimizer (glbpack.mjs)"]
   end
-  bake["Baked copies · machine"]
-  tiles["Tiles · machine"]
-  subgraph thumb["Picture · server or machine"]
+  bake["`Baked copies
+_machine_`"]
+  tiles["`Tiles
+_machine_`"]
+  subgraph thumb["`Picture
+_server or machine_`"]
     thumb_m0["the site's own viewer, in Chromium (playwright)"]
   end
-  bowl["Backdrop · server or machine"]
-  subgraph splat["Scenery splats (captures' walks) · machine"]
+  bowl["`Backdrop
+_server or machine_`"]
+  subgraph splat["`Scenery splats (captures' walks)
+_machine_`"]
     splat_m0["walk frames tied to the mesh's cameras (phone tracking)"]
     splat_m1(["walk frames' people masks: DeepLabV3 MobileNetV3 (the photos have theirs)"])
     splat_m2["gsplat (Gaussian splats)"]
@@ -553,7 +574,8 @@ config:
   layout: elk
 ---
 flowchart TB
-  subgraph beta["Beta (who climbed, where they held) · server or machine"]
+  subgraph beta["`Beta (who climbed, where they held)
+_server or machine_`"]
     beta_m0(["YOLOX-m person detector"])
     beta_m1(["RTMPose-m (Halpe26, with feet)"])
     beta_m2(["RTMDet-nano hand + RTMPose hand (close-ups)"])
@@ -562,16 +584,20 @@ flowchart TB
     beta_m1 --> beta_m2
     beta_m2 --> beta_m3
   end
-  lines["Goes and climbs' lines · server"]
-  subgraph bodies["Climbers' bodies · machine"]
+  lines["`Goes and climbs' lines
+_server_`"]
+  subgraph bodies["`Climbers' bodies
+_machine_`"]
     bodies_m0(["SAM 3D Body (DINOv3-H+ backbone), every frame on the GPU"])
     bodies_m1(["MHR body model (SAM 3D Body's output)"])
     bodies_m2["the solve on the CPU: cameras (solvePnP), hands, feet, grips"]
     bodies_m0 --> bodies_m2
     bodies_m1 --> bodies_m2
   end
-  effort["Muscles (effort) · server"]
-  crop["Climber crop of uploaded videos · server"]
+  effort["`Muscles (effort)
+_server_`"]
+  crop["`Climber crop of uploaded videos
+_server_`"]
   texture["Texture (first) (Making the mesh)"]
   scale["Size (scale) (Measuring it)"]
   copies["Viewing copies (What the viewer loads)"]
@@ -638,7 +664,8 @@ config:
   layout: elk
 ---
 flowchart TB
-  subgraph gymlook["Gym look-over (walls and holds) · server (gyms' thread)"]
+  subgraph gymlook["`Gym look-over (walls and holds)
+_server (gyms' thread)_`"]
     gymlook_m0["panels: the wall's flat planes"]
     gymlook_m1["holds: what stands out from a panel"]
     gymlook_m2["T-nuts and holds' bolt holes, in the photos"]
@@ -647,20 +674,26 @@ flowchart TB
     gymlook_m1 --> gymlook_m2
     gymlook_m1 --> gymlook_m3
   end
-  subgraph boardlook["Board look-up · server (gyms' thread)"]
+  subgraph boardlook["`Board look-up
+_server (gyms' thread)_`"]
     boardlook_m0["photos lined up with the boards' layouts (holds as spots, a lattice fitted)"]
   end
-  boardholds["Board holds identified · server (gyms' thread)"]
-  shapes["Hold shapes across gyms · server (gyms' thread)"]
-  subgraph replica["A climb set in a gym (replica) · server"]
+  boardholds["`Board holds identified
+_server (gyms' thread)_`"]
+  shapes["`Hold shapes across gyms
+_server (gyms' thread)_`"]
+  subgraph replica["`A climb set in a gym (replica)
+_server_`"]
     replica_m0["what a hand gets from each hold (rock and gym)"]
     replica_m1["plan: which gym hold where, turned how (T-nuts if asked)"]
     replica_m0 --> replica_m1
   end
-  subgraph makers["Hold makers' catalogue · server or machine"]
+  subgraph makers["`Hold makers' catalogue
+_server or machine_`"]
     makers_m0(["DINOv2 ViT-S/14"])
   end
-  subgraph detail["Hold close-up detail · machine"]
+  subgraph detail["`Hold close-up detail
+_machine_`"]
     detail_m0(["RTMDet-nano hand + RTMPose hand"])
     detail_m1(["DeepLabV3 MobileNetV3 (people)"])
     detail_m2["OpenMVS"]
@@ -739,10 +772,12 @@ config:
 flowchart TB
   subgraph st_in["Photos and videos in"]
     direction TB
-    subgraph intake["Harvest and uploads · server"]
+    subgraph intake["`Harvest and uploads
+_server_`"]
       intake_m0["ffmpeg (frames by shot)"]
     end
-    subgraph filter["Off-topic filter · server or machine"]
+    subgraph filter["`Off-topic filter
+_server or machine_`"]
       filter_m0["1. title cards: flat frames (no model)"]
       filter_m1(["2. CLIP ViT-B/32 (LAION-2B): a boulder at all?"])
       filter_m2["3. same rock: SIFT + RANSAC against the climb's own photos (OpenCV)"]
@@ -752,20 +787,24 @@ flowchart TB
   end
   subgraph st_place["Placing the photos"]
     direction TB
-    subgraph masks["People masks · server or machine (with meshing)"]
+    subgraph masks["`People masks
+_server or machine (with meshing)_`"]
       masks_m0(["DeepLabV3 MobileNetV3 (people)"])
     end
-    subgraph features["Features and matching · server or machine (with meshing)"]
+    subgraph features["`Features and matching
+_server or machine (with meshing)_`"]
       features_m0["COLMAP SIFT (GPU or CPU)"]
       features_m1["COLMAP matcher (all pairs, or near pairs)"]
       features_m0 --> features_m1
     end
-    subgraph mapping["Placing (mapping) · server or machine (with meshing)"]
+    subgraph mapping["`Placing (mapping)
+_server or machine (with meshing)_`"]
       mapping_m0["COLMAP global / incremental mapper"]
       mapping_m1(["VGGT-1B (where COLMAP places too few)"])
       mapping_m0 -->|"else"| mapping_m1
     end
-    subgraph join["Joining split models · server or machine (with meshing)"]
+    subgraph join["`Joining split models
+_server or machine (with meshing)_`"]
       join_m0["COLMAP model_merger (models that share photos)"]
       join_m1(["ALIKED features + LightGlue matcher (tied across the gap)"])
       join_m0 -->|"else"| join_m1
@@ -773,12 +812,14 @@ flowchart TB
   end
   subgraph st_mesh["Making the mesh"]
     direction TB
-    subgraph dense["Depth maps and mesh · server or machine"]
+    subgraph dense["`Depth maps and mesh
+_server or machine_`"]
       dense_m0["OpenMVS DensifyPointCloud"]
       dense_m1["OpenMVS ReconstructMesh"]
       dense_m0 --> dense_m1
     end
-    subgraph texture["Texture (first) · server or machine"]
+    subgraph texture["`Texture (first)
+_server or machine_`"]
       texture_m0(["limbs: RTMPose-m (Halpe26, with feet)"])
       texture_m1(["text: RapidOCR PP-OCRv3 detector"])
       texture_m2(["sky: SegFormer-b0 (ADE20K)"])
@@ -789,25 +830,31 @@ flowchart TB
       texture_m2 --> texture_m3
       texture_m3 --> texture_m4
     end
-    lost["Lost-surface check · server"]
-    cleanup["Cleanup (stray pieces) · server, or machine when too big"]
+    lost["`Lost-surface check
+_server_`"]
+    cleanup["`Cleanup (stray pieces)
+_server, or machine when too big_`"]
   end
   subgraph st_measure["Measuring it"]
     direction TB
-    subgraph scale["Size (scale) · server or machine"]
+    subgraph scale["`Size (scale)
+_server or machine_`"]
       scale_m0(["YOLOX-m person detector"])
       scale_m1(["RTMPose-m (Halpe26, with feet)"])
       scale_m2(["Faster R-CNN ResNet50 (bottles)"])
       scale_m0 --> scale_m1
     end
-    subgraph facing["Facing (heading, skyline) · server"]
+    subgraph facing["`Facing (heading, skyline)
+_server_`"]
       facing_m0(["SegFormer-b0 (ADE20K)"])
     end
-    climbers["Climbers' size factors · server"]
+    climbers["`Climbers' size factors
+_server_`"]
   end
   subgraph st_view["What the viewer loads"]
     direction TB
-    subgraph retexture["Texture again · machine (or server)"]
+    subgraph retexture["`Texture again
+_machine (or server)_`"]
       retexture_m0(["limbs: RTMPose-m (Halpe26, with feet)"])
       retexture_m1(["text: RapidOCR PP-OCRv3 detector"])
       retexture_m2(["sky: SegFormer-b0 (ADE20K)"])
@@ -818,19 +865,26 @@ flowchart TB
       retexture_m2 --> retexture_m3
       retexture_m3 --> retexture_m4
     end
-    subgraph repack["Textures packed tighter · machine"]
+    subgraph repack["`Textures packed tighter
+_machine_`"]
       repack_m0["xatlas"]
     end
-    subgraph copies["Viewing copies · machine (or server)"]
+    subgraph copies["`Viewing copies
+_machine (or server)_`"]
       copies_m0["meshoptimizer (glbpack.mjs)"]
     end
-    bake["Baked copies · machine"]
-    tiles["Tiles · machine"]
-    subgraph thumb["Picture · server or machine"]
+    bake["`Baked copies
+_machine_`"]
+    tiles["`Tiles
+_machine_`"]
+    subgraph thumb["`Picture
+_server or machine_`"]
       thumb_m0["the site's own viewer, in Chromium (playwright)"]
     end
-    bowl["Backdrop · server or machine"]
-    subgraph splat["Scenery splats (captures' walks) · machine"]
+    bowl["`Backdrop
+_server or machine_`"]
+    subgraph splat["`Scenery splats (captures' walks)
+_machine_`"]
       splat_m0["walk frames tied to the mesh's cameras (phone tracking)"]
       splat_m1(["walk frames' people masks: DeepLabV3 MobileNetV3 (the photos have theirs)"])
       splat_m2["gsplat (Gaussian splats)"]
@@ -840,7 +894,8 @@ flowchart TB
   end
   subgraph st_beta["Beta and climbers"]
     direction TB
-    subgraph beta["Beta (who climbed, where they held) · server or machine"]
+    subgraph beta["`Beta (who climbed, where they held)
+_server or machine_`"]
       beta_m0(["YOLOX-m person detector"])
       beta_m1(["RTMPose-m (Halpe26, with feet)"])
       beta_m2(["RTMDet-nano hand + RTMPose hand (close-ups)"])
@@ -849,20 +904,25 @@ flowchart TB
       beta_m1 --> beta_m2
       beta_m2 --> beta_m3
     end
-    lines["Goes and climbs' lines · server"]
-    subgraph bodies["Climbers' bodies · machine"]
+    lines["`Goes and climbs' lines
+_server_`"]
+    subgraph bodies["`Climbers' bodies
+_machine_`"]
       bodies_m0(["SAM 3D Body (DINOv3-H+ backbone), every frame on the GPU"])
       bodies_m1(["MHR body model (SAM 3D Body's output)"])
       bodies_m2["the solve on the CPU: cameras (solvePnP), hands, feet, grips"]
       bodies_m0 --> bodies_m2
       bodies_m1 --> bodies_m2
     end
-    effort["Muscles (effort) · server"]
-    crop["Climber crop of uploaded videos · server"]
+    effort["`Muscles (effort)
+_server_`"]
+    crop["`Climber crop of uploaded videos
+_server_`"]
   end
   subgraph st_gym["Gyms"]
     direction TB
-    subgraph gymlook["Gym look-over (walls and holds) · server (gyms' thread)"]
+    subgraph gymlook["`Gym look-over (walls and holds)
+_server (gyms' thread)_`"]
       gymlook_m0["panels: the wall's flat planes"]
       gymlook_m1["holds: what stands out from a panel"]
       gymlook_m2["T-nuts and holds' bolt holes, in the photos"]
@@ -871,20 +931,26 @@ flowchart TB
       gymlook_m1 --> gymlook_m2
       gymlook_m1 --> gymlook_m3
     end
-    subgraph boardlook["Board look-up · server (gyms' thread)"]
+    subgraph boardlook["`Board look-up
+_server (gyms' thread)_`"]
       boardlook_m0["photos lined up with the boards' layouts (holds as spots, a lattice fitted)"]
     end
-    boardholds["Board holds identified · server (gyms' thread)"]
-    shapes["Hold shapes across gyms · server (gyms' thread)"]
-    subgraph replica["A climb set in a gym (replica) · server"]
+    boardholds["`Board holds identified
+_server (gyms' thread)_`"]
+    shapes["`Hold shapes across gyms
+_server (gyms' thread)_`"]
+    subgraph replica["`A climb set in a gym (replica)
+_server_`"]
       replica_m0["what a hand gets from each hold (rock and gym)"]
       replica_m1["plan: which gym hold where, turned how (T-nuts if asked)"]
       replica_m0 --> replica_m1
     end
-    subgraph makers["Hold makers' catalogue · server or machine"]
+    subgraph makers["`Hold makers' catalogue
+_server or machine_`"]
       makers_m0(["DINOv2 ViT-S/14"])
     end
-    subgraph detail["Hold close-up detail · machine"]
+    subgraph detail["`Hold close-up detail
+_machine_`"]
       detail_m0(["RTMDet-nano hand + RTMPose hand"])
       detail_m1(["DeepLabV3 MobileNetV3 (people)"])
       detail_m2["OpenMVS"]

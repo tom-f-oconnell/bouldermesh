@@ -299,6 +299,12 @@ def stage_anchor(stage: str) -> str:
     return f"stage-{stage}"
 
 
+def _title(s: "Step") -> str:
+    """A step's box title: its name, and where it runs on a line of its own, so that the title isn't what makes the box
+    wide (GitHub's ELK layout makes a box at least as tall as it is wide)."""
+    return '"`' + s.name.replace('"', "#quot;") + "\n_" + s.where.replace('"', "#quot;") + '_`"'
+
+
 def summary() -> str:
     """The steps alone in their stages, and what each hands on to: the flow at a glance, without models or triggers.
     Each step links to its stage's diagrams below (GitHub lets a diagram's links through, checked Dec 10, 2026)."""
@@ -322,9 +328,8 @@ def stage_models(stage: str) -> str:
                                                                     and keys & set(s.feeds)}
     out = ["flowchart TB"]
     for s in mine:
-        label = f"{s.name} · {s.where}"
         if s.models:
-            out.append(f"  subgraph {_id(s.key)}[{_q(label)}]")
+            out.append(f"  subgraph {_id(s.key)}[{_title(s)}]")
             for i, m in enumerate(s.models):
                 shape = f"[{_q(m.name)}]" if m.tool else f"([{_q(m.name)}])"
                 out.append(f"    {_id(s.key)}_m{i}{shape}")
@@ -332,7 +337,7 @@ def stage_models(stage: str) -> str:
                 out.append(f"    {_id(s.key)}_m{a} -->{f'|{_q(how)}|' if how else ''} {_id(s.key)}_m{b}")
             out.append("  end")
         else:
-            out.append(f"  {_id(s.key)}[{_q(label)}]")
+            out.append(f"  {_id(s.key)}[{_title(s)}]")
     for s in STEPS:
         if s.key in other:
             out.append(f"  {_id(s.key)}[{_q(s.name + ' (' + STAGES[s.stage] + ')')}]")
@@ -358,9 +363,8 @@ def overview() -> str:
         out.append(f"  subgraph {_id('st_' + stage)}[{_q(title)}]")
         out.append("    direction TB")
         for s in [s for s in STEPS if s.stage == stage]:
-            label = f"{s.name} · {s.where}"
             if s.models:
-                out.append(f"    subgraph {_id(s.key)}[{_q(label)}]")
+                out.append(f"    subgraph {_id(s.key)}[{_title(s)}]")
                 for i, m in enumerate(s.models):
                     shape = f"[{_q(m.name)}]" if m.tool else f"([{_q(m.name)}])"
                     out.append(f"      {_id(s.key)}_m{i}{shape}")
@@ -368,7 +372,7 @@ def overview() -> str:
                     out.append(f"      {_id(s.key)}_m{a} -->{f'|{_q(how)}|' if how else ''} {_id(s.key)}_m{b}")
                 out.append("    end")
             else:
-                out.append(f"    {_id(s.key)}[{_q(label)}]")
+                out.append(f"    {_id(s.key)}[{_title(s)}]")
         out.append("  end")
     for s in STEPS:
         for f in s.feeds:
