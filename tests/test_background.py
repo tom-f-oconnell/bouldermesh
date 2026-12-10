@@ -248,6 +248,11 @@ NOT_FOLLOWED = {
     "resume_texture_tests": "takes up the texture tests a restart cut into", "run_texture_test": "one texture test: the Dev tab follows it",
     "self._count": "one of the admin page's counts", "warm_projects": "works out the projects' list once",
     "slow_watch": "looks at slow requests while they last", "_steps_left_again": "works out the projects' steps left once",
+    "board_joint_worker": "only queues, every BOARD_JOINT_EVERY: joint meshes are reconstruct jobs, details DETAIL_WORK",
+    "dev_intake_worker": "looks at what the owner's tools sent to be taken in, every few seconds: each has its own status file",
+    "effort_run": "makes the effort a viewer asked for, a mesh at a time (as mesh_opened)",
+    "memreport.watch": "watches the server's memory: jumps and running short are written down",
+    "show_before_existing": "once, over the handful of meshes in shown_before.json: each changed is a line in the log",
     "run": "a function's own thread: old_by_data(), remesh_untied() and inputs_check() follow themselves; match_area() is one upload",
 }
 text = (ROOT / "backend" / "server.py").read_text()

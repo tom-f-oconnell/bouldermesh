@@ -4689,6 +4689,7 @@ DETAIL_SCRIPT = 51      # the oldest machines' script that meshes holds in full 
 DETAIL_DIR = "details"  # beside a board's mesh: its holds meshed at their photos' full size (holddetail.run()), and details.json
 _details_wanted: queue.Queue = queue.Queue()
 _details_queued: set[str] = set()
+_detail_now: dict = {}
 
 
 def board_detail_holds(mid: str) -> list[dict] | None:
@@ -4802,13 +4803,19 @@ def detail_worker() -> None:
         mid = _details_wanted.get()
         with _gyms_lock:
             _details_queued.discard(mid)
+        _detail_now.update(mid=mid)
+        ok = True
         try:
             again = board_detail(mid)
         except Exception as e:  # noqa: BLE001 - never let the thread die
             print(f"board detail {mid}: {type(e).__name__}: {e}", flush=True)
-            again = False
-        if again:       # no machine: asked again at the next look (board_joint_worker())
+            again, ok = False, False
+        finally:
+            _detail_now.clear()
+        if again:       # no machine: asked again at the next look (board_joint_worker()), and not counted as ended
             time.sleep(60)
+        else:
+            DETAIL_WORK.ended(ok)
 
 
 def capture_board(pid: str) -> dict | None:
@@ -27795,6 +27802,8 @@ REPACK_WORK = background.queue("repack", "Textures packed tighter, on machines",
 BETA_WORK = background.queue("beta", "Beta", _beta_left)
 LINES_WORK = background.queue("lines", "Climbs' lines", _lines_left)
 GYM_WORK = background.queue("gyms", "Gym captures' walls and holds", lambda: {"waiting": len(_gyms_queued), "running": _work_named(_gym_now)}, "capture")
+DETAIL_WORK = background.queue("details", "Boards' holds in full detail, on machines",
+                               lambda: {"waiting": len(_details_queued), "running": _work_named(_detail_now)})
 REPLICA_WORK = background.queue("replicas", "Climbs set in gyms", lambda: {"waiting": _replicas_wanted.qsize(), "running": _work_named(_replica_now)}, "plan")
 THUMB_WORK = background.queue("thumbs", "Meshes' pictures", _thumb_left)
 SKYLINE_WORK = background.queue("skyline", "Which way meshes face, from skylines", _skyline_left)
