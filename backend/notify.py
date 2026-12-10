@@ -28,6 +28,7 @@ from urllib.parse import urlparse
 
 SIGNED_DAYS = 7         # how long a notification's buttons work
 BATCH = (3, 600)        # at most this many notifications with buttons in this many seconds; the rest in one summary after
+RETRY = (60, 300, 900, 1800, 3600)     # seconds before each new try of an approval's notification ntfy refused
 RECONNECT = (5, 300)    # seconds before following the reply topic again after it fails, doubling up to the second
 USER_AGENT = "BoulderMesh"
 
@@ -258,9 +259,17 @@ class Notifier:
                     threading.Thread(target=self._summary, daemon=True).start()
                 return
             self.sent.append(now)
-        threading.Thread(target=self.send, args=(f"New {kind}: {row['name']}", f"It registered itself{detail}, and waits for "
-                                                 "your approval. Approve or Deny here, or on the admin page.",
-                                                 self.buttons(kind, row["id"]), 4, ["bust_in_silhouette"]), daemon=True).start()
+        threading.Thread(target=self._send_until_taken, args=(f"New {kind}: {row['name']}", f"It registered itself{detail}, and waits for "
+                                                              "your approval. Approve or Deny here, or on the admin page.",
+                                                              self.buttons(kind, row["id"]), 4, ["bust_in_silhouette"]), daemon=True).start()
+
+    def _send_until_taken(self, *args) -> None:
+        """send(*args), tried again over RETRY's waits while ntfy refuses it (as when other notifications used up ntfy.sh's
+        allowance for this server's address), as an approval is waited on and isn't sent again."""
+        for wait in (0, *RETRY):
+            time.sleep(wait)
+            if self.send(*args):
+                return
 
     def _summary(self) -> None:
         while True:

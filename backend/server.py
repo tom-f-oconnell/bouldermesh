@@ -27254,9 +27254,16 @@ def too_big_here(path: Path, why: str) -> None:
         which = f"{SITE_URL}/m/{mid}" if SITE_URL else f"Mesh {mid}"
     except ValueError:
         which = str(path)
-    NOTIFIER.send("A mesh too big for the server's memory",
-                  f"{which}: {why}. Steps that read the whole mesh here (cleanup, ground, backdrop, ...) are skipped "
-                  f"for it, so the server isn't killed for running out of memory.", priority=3, tags=["warning"])
+    TOO_BIG_NOTES.add("A mesh too big for the server's memory",
+                      f"{which}: {why}. Steps that read the whole mesh here (cleanup, ground, backdrop, ...) are skipped "
+                      f"for it, so the server isn't killed for running out of memory.")
+
+
+# many meshes can be told of at once (a start's reads all at a time): dozens of notifications used up ntfy.sh's allowance
+# for the day on Dec 9, so that others (approvals) were refused. The rest after the first together, once the gap is over.
+TOO_BIG_NOTES = notify_mod.Paced(lambda title, text, actions: threading.Thread(
+    target=NOTIFIER.send, args=(title if not title[0].isdigit() else f"{title} meshes too big for the server's memory", text, None, 3,
+                                ["warning"]), daemon=True).start(), 1800)
 
 
 meshclean.on_too_big = too_big_here
