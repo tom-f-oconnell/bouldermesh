@@ -4249,15 +4249,15 @@ try:
     b = server.leaderboard()
     w = b["workers"][0]
     assert w["name"] == ("Jane's PC" if box.get("created", time.time()) >= server.NAMES_SHOWN_SINCE else "anonymous computer 1"), w
-    assert (w["meshes"], w["bodies"], w["beta"], w["sizes"], w["cpu_hours"], w["gpu_hours"]) == (1, 0, 1, 0, 2.0, 1.0), w
+    assert (w["meshes"], w["bodies"], w["beta"], w["hours"], w["cpu_hours"], w["gpu_hours"]) == (1, 0, 1, 0.0, 2.0, 1.0), w
     # EC2 machines: one entry per instance type, summed, named for it whatever leaderboard.names says
     ec2s = [server.MACHINES.add(f"EC2 g4dn.xlarge{s}") for s in ("", "-2")]
     for i, e in enumerate(ec2s):
         server.FLEET.q("INSERT INTO ec2(instance_id, machine_id, name, instance_type) VALUES(?,?,?,?)", f"i-lb{i}", e["id"], e["name"], "g4dn.xlarge")
-        server.MACHINES.q("INSERT INTO machine_jobs(id, task, machine_id, machine, created, taken, ended, outcome) VALUES(?,'body',?,?,1,2,3,'done')",
+        server.MACHINES.q("INSERT INTO machine_jobs(id, task, machine_id, machine, created, taken, ended, outcome) VALUES(?,'body',?,?,1,2,3602,'done')",
                           f"lbjob00000e{i}", e["id"], e["name"])
     e = [x for x in server.leaderboard()["workers"] if x["name"].startswith("EC2")]
-    assert len(e) == 1 and (e[0]["name"], e[0]["bodies"], e[0]["count"]) == ("EC2 g4dn.xlarge", 2, 2), e
+    assert len(e) == 1 and (e[0]["name"], e[0]["bodies"], e[0]["count"]) == ("EC2 g4dn.xlarge", 2, 2) and e[0]["hours"] == 2.0, e
     assert b["since"] == 1794400000.0 and b["jobs_since"] == 1, b
     # GPU use measured by the script (from version 10), in 3090 hours by the GPU's speed; the steps' estimate only before
     assert abs(server.gpu_factor("NVIDIA GeForce RTX 4090") - 82.6 / 35.6) < 1e-9 and server.gpu_factor("NVIDIA GeForce RTX 3090 Ti") == 40.0 / 35.6

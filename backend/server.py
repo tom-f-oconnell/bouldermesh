@@ -19733,8 +19733,8 @@ def machine_compute(measured_from: dict[str, float] | None = None) -> tuple[dict
 
 def leaderboard() -> dict:
     """The public leaderboard (/volunteer/leaderboard): volunteers by what they fetched (Broker.contributions()), and
-    machines by meshes made (from the meshes' timings), bodies, beta and sizes found (machine_jobs), with their processor
-    and GPU time in meshing. EC2 machines are one entry per instance type, named for it, with how many there were (count).
+    machines by meshes made (from the meshes' timings), bodies and beta found, hours of all jobs done (machine_jobs), with
+    their processor and GPU time in meshing. EC2 machines are one entry per instance type, named for it, with how many there were (count).
     Names as leaderboard.names says."""
     mode = settings().get("leaderboard.names")
     vols = [{**{k: v[k] for k in ("videos", "gb", "searches", "details")}, "revoked": bool(v["revoked"]),
@@ -19751,8 +19751,11 @@ def leaderboard() -> dict:
         g["known"] = g["known"] and k is not None
     made, since = machine_compute({m["name"]: measured[m["id"]]["since"] for m in machines if m["id"] in measured and measured[m["id"]]["since"]})
     jobs: dict[str, dict] = {}
-    for r in MACHINES.q("SELECT machine_id, task, COUNT(*) AS n FROM machine_jobs WHERE outcome='done' GROUP BY machine_id, task"):
+    hours: dict[str, float] = {}
+    for r in MACHINES.q("SELECT machine_id, task, COUNT(*) AS n, SUM(ended-taken) AS s FROM machine_jobs WHERE outcome='done' "
+                        "GROUP BY machine_id, task"):
         jobs.setdefault(r["machine_id"], {})[r["task"]] = r["n"]
+        hours[r["machine_id"]] = hours.get(r["machine_id"], 0.0) + (r["s"] or 0) / 3600
     jobs_since = (MACHINES.q("SELECT MIN(created) AS t FROM machine_jobs", one=True) or {}).get("t")
     try:
         ec2_type = {r["machine_id"]: r["instance_type"] for r in FLEET.q("SELECT machine_id, instance_type FROM ec2") if r["machine_id"]}
@@ -19762,17 +19765,17 @@ def leaderboard() -> dict:
     for m in machines:
         c, j, g = made.get(m["name"], {}), jobs.get(m["id"], {}), measured.get(m["id"])
         meshes = max(c.get("meshes", 0), j.get("reconstruct", 0))
-        if not (meshes or j.get("beta") or j.get("scale") or j.get("body")):
+        if not (meshes or hours.get(m["id"])):
             continue
         k = gpu_factor(m["gpu_name"])
         estimated = c.get("gpu_hours", 0.0) * (k if k is not None else 1.0)      # from the steps, before measuring
-        w = {"m": m, "meshes": meshes, "bodies": j.get("body", 0), "beta": j.get("beta", 0), "sizes": j.get("scale", 0),
+        w = {"m": m, "meshes": meshes, "bodies": j.get("body", 0), "beta": j.get("beta", 0), "hours": hours.get(m["id"], 0.0),
              "revoked": bool(m["revoked"]), "cpu_hours": c.get("cpu_hours", 0.0), "gpu_hours": estimated + (g["hours"] if g else 0.0),
              "gpu": m["gpu_name"], "gpu_rough": bool(estimated) or k is None or bool(g and not g["known"]), "count": 1}
         itype = ec2_type.get(m["id"])
         if itype and itype in by_type:      # another of this type: added to its entry
             t = by_type[itype]
-            for f in ("meshes", "bodies", "beta", "sizes", "count", "cpu_hours", "gpu_hours"):
+            for f in ("meshes", "bodies", "beta", "hours", "count", "cpu_hours", "gpu_hours"):
                 t[f] += w[f]
             t["revoked"] = t["revoked"] and w["revoked"]
             t["gpu"] = t["gpu"] or w["gpu"]
@@ -19783,7 +19786,7 @@ def leaderboard() -> dict:
             by_type[itype] = w
         workers.append(w)
     for w in workers:
-        w["cpu_hours"], w["gpu_hours"] = round(w["cpu_hours"], 2), round(w["gpu_hours"], 2)
+        w["cpu_hours"], w["gpu_hours"], w["hours"] = round(w["cpu_hours"], 2), round(w["gpu_hours"], 2), round(w["hours"], 2)
     workers.sort(key=lambda w: (-w["meshes"], -w["gpu_hours"] - w["cpu_hours"], -w["beta"]))     # the GPU in 3090 hours
     for i, w in enumerate(workers):
         w["name"] = shown_name(w.pop("m"), "computer", i + 1, mode)
