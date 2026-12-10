@@ -2187,7 +2187,7 @@ against the code (every function, button, action and machine task it names, and 
 
 <!-- flow: made by backend/flow.py from its STEPS; edit there, then: python3 backend/flow.py --write -->
 
-The whole flow, each step's models inside it (purple: learned models; grey boxes: tools and checks without one). Arrows: what each hands on to; inside a step, the order its checks run in, each on what the one before kept.
+The whole flow, each step's models inside it (purple: learned models; grey boxes: tools and checks without one). Arrows: what each hands on to; inside a step, the order its models run in ("else": only where the one before fell short).
 
 ```mermaid
 flowchart TB
@@ -2212,14 +2212,17 @@ flowchart TB
     subgraph features["Features and matching · server or machine (with meshing)"]
       features_m0["COLMAP SIFT (GPU or CPU)"]
       features_m1["COLMAP matcher (all pairs, or near pairs)"]
+      features_m0 --> features_m1
     end
     subgraph mapping["Placing (mapping) · server or machine (with meshing)"]
       mapping_m0["COLMAP global / incremental mapper"]
       mapping_m1(["VGGT-1B (where COLMAP places too few)"])
+      mapping_m0 -->|"else"| mapping_m1
     end
     subgraph join["Joining split models · server or machine (with meshing)"]
-      join_m0(["ALIKED features + LightGlue matcher"])
-      join_m1["COLMAP model_merger"]
+      join_m0["COLMAP model_merger (models that share photos)"]
+      join_m1(["ALIKED features + LightGlue matcher (tied across the gap)"])
+      join_m0 -->|"else"| join_m1
     end
   end
   subgraph st_mesh["Making the mesh"]
@@ -2227,13 +2230,18 @@ flowchart TB
     subgraph dense["Depth maps and mesh · server or machine"]
       dense_m0["OpenMVS DensifyPointCloud"]
       dense_m1["OpenMVS ReconstructMesh"]
+      dense_m0 --> dense_m1
     end
     subgraph texture["Texture (first) · server or machine"]
-      texture_m0["OpenMVS TextureMesh"]
-      texture_m1(["RapidOCR PP-OCRv3 text detector"])
-      texture_m2(["SegFormer-b0 (ADE20K)"])
-      texture_m3["bars: blur/black sides (no model)"]
-      texture_m4(["RTMPose-m (Halpe26, with feet)"])
+      texture_m0(["limbs: RTMPose-m (Halpe26, with feet)"])
+      texture_m1(["text: RapidOCR PP-OCRv3 detector"])
+      texture_m2(["sky: SegFormer-b0 (ADE20K)"])
+      texture_m3["bars: blurred or black sides (no model)"]
+      texture_m4["OpenMVS TextureMesh"]
+      texture_m0 --> texture_m1
+      texture_m1 --> texture_m2
+      texture_m2 --> texture_m3
+      texture_m3 --> texture_m4
     end
     lost["Lost-surface check · server"]
     cleanup["Cleanup (stray pieces) · server, or machine when too big"]
@@ -2244,6 +2252,7 @@ flowchart TB
       scale_m0(["YOLOX-m person detector"])
       scale_m1(["RTMPose-m (Halpe26, with feet)"])
       scale_m2(["Faster R-CNN ResNet50 (bottles)"])
+      scale_m0 --> scale_m1
     end
     subgraph facing["Facing (heading, skyline) · server"]
       facing_m0(["SegFormer-b0 (ADE20K)"])
@@ -2253,10 +2262,15 @@ flowchart TB
   subgraph st_view["What the viewer loads"]
     direction TB
     subgraph retexture["Texture again · machine (or server)"]
-      retexture_m0["OpenMVS TextureMesh"]
-      retexture_m1(["RapidOCR PP-OCRv3 text detector"])
-      retexture_m2(["SegFormer-b0 (ADE20K)"])
-      retexture_m3(["RTMPose-m (Halpe26, with feet)"])
+      retexture_m0(["limbs: RTMPose-m (Halpe26, with feet)"])
+      retexture_m1(["text: RapidOCR PP-OCRv3 detector"])
+      retexture_m2(["sky: SegFormer-b0 (ADE20K)"])
+      retexture_m3["bars: blurred or black sides (no model)"]
+      retexture_m4["OpenMVS TextureMesh"]
+      retexture_m0 --> retexture_m1
+      retexture_m1 --> retexture_m2
+      retexture_m2 --> retexture_m3
+      retexture_m3 --> retexture_m4
     end
     subgraph repack["Textures packed tighter · machine"]
       repack_m0["xatlas"]
@@ -2281,12 +2295,17 @@ flowchart TB
       beta_m1(["RTMPose-m (Halpe26, with feet)"])
       beta_m2(["RTMDet-nano hand + RTMPose hand (close-ups)"])
       beta_m3["ORB matching of frames to the placed ones (OpenCV)"]
+      beta_m0 --> beta_m1
+      beta_m1 --> beta_m2
+      beta_m2 --> beta_m3
     end
     lines["Goes and climbs' lines · server"]
     subgraph bodies["Climbers' bodies · machine"]
-      bodies_m0(["SAM 3D Body (DINOv3-H+ backbone)"])
-      bodies_m1(["MHR body model"])
-      bodies_m2["OpenCV solvePnP per frame"]
+      bodies_m0(["SAM 3D Body (DINOv3-H+ backbone), every frame on the GPU"])
+      bodies_m1(["MHR body model (SAM 3D Body's output)"])
+      bodies_m2["the solve on the CPU: cameras (solvePnP), hands, feet, grips"]
+      bodies_m0 --> bodies_m2
+      bodies_m1 --> bodies_m2
     end
     effort["Muscles (effort) · server"]
     crop["Climber crop of uploaded videos · server"]
@@ -2300,6 +2319,8 @@ flowchart TB
       detail_m0(["RTMDet-nano hand + RTMPose hand"])
       detail_m1(["DeepLabV3 MobileNetV3 (people)"])
       detail_m2["OpenMVS"]
+      detail_m0 --> detail_m2
+      detail_m1 --> detail_m2
     end
   end
   intake --> filter
@@ -2333,8 +2354,8 @@ flowchart TB
   bodies --> effort
   classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
   classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
-  class filter_m1,masks_m0,mapping_m1,join_m0,texture_m1,texture_m2,texture_m4,scale_m0,scale_m1,scale_m2,facing_m0,retexture_m1,retexture_m2,retexture_m3,beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1,makers_m0,detail_m0,detail_m1 ml
-  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m1,dense_m0,dense_m1,texture_m0,texture_m3,retexture_m0,repack_m0,copies_m0,thumb_m0,splat_m0,beta_m3,bodies_m2,detail_m2 tool
+  class filter_m1,masks_m0,mapping_m1,join_m1,texture_m0,texture_m1,texture_m2,scale_m0,scale_m1,scale_m2,facing_m0,retexture_m0,retexture_m1,retexture_m2,beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1,makers_m0,detail_m0,detail_m1 ml
+  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m0,dense_m0,dense_m1,texture_m3,texture_m4,retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,beta_m3,bodies_m2,detail_m2 tool
 ```
 
 **Photos and videos in: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.

@@ -62,6 +62,12 @@ class Step:
     again: list[Again] = field(default_factory=list)
     tasks: list[str] = field(default_factory=list)      # its remote_job.py --task names
     in_turn: bool = False           # its models run one after another, each on what the one before kept (drawn so)
+    order: list[tuple[int, int, str]] = field(default_factory=list)    # else which of its models runs after which
+                                    # (indices into models), with a word for how ("else": only where the first fell short)
+
+    def steps_in(self) -> list[tuple[int, int, str]]:
+        """Which of its models runs after which (order, or each after the one before, with in_turn)."""
+        return [(i, i + 1, "") for i in range(len(self.models) - 1)] if self.in_turn else self.order
 
 
 STAGES = {      # in order: the diagrams' groups
@@ -78,7 +84,13 @@ RTMPOSE = Model("RTMPose-m (Halpe26, with feet)", "beta.POSE")
 YOLOX = Model("YOLOX-m person detector", "beta.POSE")
 SEGFORMER = Model("SegFormer-b0 (ADE20K)", "skyline.MODEL_URL")
 DEEPLAB = Model("DeepLabV3 MobileNetV3 (people)", "occlusion._load")
-OPENMVS_TEXTURE = Model("OpenMVS TextureMesh", "pipeline.texture_args", tool=True)
+TEXTURING = [   # the masks added to the people masks for texturing alone, in turn, then TextureMesh (pipeline, textureagain.prepare)
+    Model("limbs: RTMPose-m (Halpe26, with feet)", "pipeline.limbs_for_texturing"),
+    Model("text: RapidOCR PP-OCRv3 detector", "textmask.MODEL_URL"),
+    Model("sky: SegFormer-b0 (ADE20K)", "skyline.MODEL_URL"),
+    Model("bars: blurred or black sides (no model)", "barmask.bars", tool=True),
+    Model("OpenMVS TextureMesh", "pipeline.texture_args", tool=True),
+]
 
 STEPS = [
     # ---- photos and videos in
@@ -103,18 +115,19 @@ STEPS = [
          [DEEPLAB], feeds=["features"], writes=["masks/<photo>.png", "masks/people.json"]),
     Step("features", "Features and matching", "place", ["pipeline._match_near"], "server or machine (with meshing)",
          [Model("COLMAP SIFT (GPU or CPU)", "pipeline.AFFINE_SIFT", tool=True), Model("COLMAP matcher (all pairs, or near pairs)", "pipeline._match_near", tool=True)],
-         feeds=["mapping"], writes=["features.db.gz"]),
+         feeds=["mapping"], writes=["features.db.gz"], in_turn=True),
     Step("mapping", "Placing (mapping)", "place",
          ["pipeline._global_mapper", "pipeline._incremental_mapper", "pipeline._add_photos", "pipeline._use_kept"], "server or machine (with meshing)",
          [Model("COLMAP global / incremental mapper", "pipeline._global_mapper", tool=True),
-          Model("VGGT-1B (where COLMAP places too few)", "vggt_place.REPO_ID")],
+          Model("VGGT-1B (where COLMAP places too few)", "vggt_place.REPO_ID")], order=[(0, 1, "else")],
          feeds=["join", "dense"], writes=["cameras.json", "reconstruction.tar.gz", "mapper.json", "models.json"],
          buttons=[Button("Remake a tier (pipeline, fallback, vggt, collapsed, new data...)", "admin", "remake-tier", "remake-tier")],
          again=[Again("new photos of a meshed boulder", "pipeline._add_photos", "at its next mesh: added to the kept model"),
                 Again("a mesh made under older rules", "server.MESH_RULES", "areas remake it"),
                 Again("PIPELINE_VERSION raised", "pipeline.PIPELINE_VERSION", "its tier, by the button")]),
     Step("join", "Joining split models", "place", ["joinmodels.join"], "server or machine (with meshing)",
-         [Model("ALIKED features + LightGlue matcher", "joinmodels.Matcher"), Model("COLMAP model_merger", "joinmodels.merge_shared", tool=True)],
+         [Model("COLMAP model_merger (models that share photos)", "joinmodels.merge_shared", tool=True),
+          Model("ALIKED features + LightGlue matcher (tied across the gap)", "joinmodels.Matcher")], order=[(0, 1, "else")],
          feeds=["dense"], writes=["join.json"],
          again=[Again("a mesh whose photos split into models that could join", "joinmodels.could_join", "the split tier, by the button")]),
 
@@ -122,10 +135,9 @@ STEPS = [
     Step("dense", "Depth maps and mesh", "mesh",
          ["pipeline.reconstruct_colmap_openmvs", "pipeline._densify", "pipeline._reconstruct_mesh"], "server or machine",
          [Model("OpenMVS DensifyPointCloud", "pipeline._densify", tool=True), Model("OpenMVS ReconstructMesh", "pipeline._reconstruct_mesh", tool=True)],
-         feeds=["texture"], writes=["dense-cloud.bin"]),
+         feeds=["texture"], writes=["dense-cloud.bin"], in_turn=True),
     Step("texture", "Texture (first)", "mesh", ["pipeline.reconstruct_colmap_openmvs", "pipeline.limbs_for_texturing"], "server or machine",
-         [OPENMVS_TEXTURE, Model("RapidOCR PP-OCRv3 text detector", "textmask.MODEL_URL"), SEGFORMER,
-          Model("bars: blur/black sides (no model)", "barmask.bars", tool=True), RTMPOSE],
+         TEXTURING, in_turn=True,
          feeds=["lost", "cleanup", "scale", "copies", "beta"], writes=["mesh.glb", "textures", "pipeline.json", "poses.json"]),
     Step("lost", "Lost-surface check", "mesh", ["server.lost_surface", "lostsurface.compare"], "server",
          feeds=["cleanup"], writes=["lost-surface.json"],
@@ -137,7 +149,7 @@ STEPS = [
 
     # ---- measuring it
     Step("scale", "Size (scale)", "measure", ["server.run_scale", "scale.estimate", "scale.find_poses"], "server or machine",
-         [YOLOX, RTMPOSE, Model("Faster R-CNN ResNet50 (bottles)", "scale._detector")],
+         [YOLOX, RTMPOSE, Model("Faster R-CNN ResNet50 (bottles)", "scale._detector")], order=[(0, 1, "")],
          feeds=["facing", "retexture", "climbers"], writes=["scale.json", "poses.json", "objects.json"], tasks=["scale"],
          buttons=[Button("Find again (size)", "site", "/scale`")],
          again=[Again("a new mesh", "server.queue_scale", "after meshing"),
@@ -152,7 +164,7 @@ STEPS = [
 
     # ---- what the viewer loads
     Step("retexture", "Texture again", "view", ["textureagain.texture_again", "server.textured_again"], "machine (or server)",
-         [OPENMVS_TEXTURE, Model("RapidOCR PP-OCRv3 text detector", "textmask.MODEL_URL"), SEGFORMER, RTMPOSE],
+         TEXTURING, in_turn=True,
          feeds=["repack"], writes=["mesh.glb", "textures", "texture-again.log"], tasks=["texture"],
          buttons=[Button("Texture again (ids)", "admin", 'id="texagain"', "texture-again"),
                   Button("Texture again the black-patched", "admin", 'id="texblack"', "texture-again"),
@@ -191,7 +203,7 @@ STEPS = [
     # ---- beta and climbers
     Step("beta", "Beta (who climbed, where they held)", "beta", ["beta.find", "beta.analyse_video", "server.run_beta"], "server or machine",
          [YOLOX, RTMPOSE, Model("RTMDet-nano hand + RTMPose hand (close-ups)", "beta.HANDS"),
-          Model("ORB matching of frames to the placed ones (OpenCV)", "beta.Matcher", tool=True)],
+          Model("ORB matching of frames to the placed ones (OpenCV)", "beta.Matcher", tool=True)], in_turn=True,
          feeds=["lines", "scale", "crop"], writes=["beta.json", "beta_poses.json"], tasks=["beta"],
          buttons=[Button("Find beta / Find again (viewer)", "site", "async function findBeta"),
                   Button("Find beta in all meshes not done", "admin", 'id="beta-all"', "beta-all"),
@@ -206,8 +218,9 @@ STEPS = [
                 Again("its key changed (versions, scale, drawn lines)", "betalines.key", "when the viewer asks"),
                 Again("no room for the mesh", "server.lines_no_room", "2.5, 10, 30, 60 min, and when copies are made")]),
     Step("bodies", "Climbers' bodies", "beta", ["server.run_body", "body.make", "body.looking"], "machine",
-         [Model("SAM 3D Body (DINOv3-H+ backbone)", "body.Sam"), Model("MHR body model", "body.SAM_FILES"),
-          Model("OpenCV solvePnP per frame", "body.make", tool=True)],
+         [Model("SAM 3D Body (DINOv3-H+ backbone), every frame on the GPU", "body.Sam"),
+          Model("MHR body model (SAM 3D Body's output)", "body.SAM_FILES"),
+          Model("the solve on the CPU: cameras (solvePnP), hands, feet, grips", "body.solve", tool=True)], order=[(0, 2, ""), (1, 2, "")],
          feeds=["effort"], writes=["body.json", "body-<go>.json", "sam-<go>.json.gz"], tasks=["body"],
          buttons=[Button("Bodies for every shown go", "admin", 'id="body-every"', "body-every"),
                   Button("Bodies for every shown go (owner's Jobs)", "site", 'id="srv-body-every"'),
@@ -227,6 +240,7 @@ STEPS = [
          again=[Again("gyms.maker_catalogue on", "server.holdmakers_worker", "daily")]),
     Step("detail", "Hold close-up detail", "gym", ["holddetail.run"], "machine",
          [Model("RTMDet-nano hand + RTMPose hand", "beta.HANDS"), DEEPLAB, Model("OpenMVS", "holddetail.run", tool=True)],
+         order=[(0, 2, ""), (1, 2, "")],
          writes=["details/"], tasks=["detail"],
          again=[Again("a board's joint mesh made", "server.want_board_detail", "after it")]),
 ]
@@ -255,8 +269,8 @@ def overview() -> str:
                 for i, m in enumerate(s.models):
                     shape = f"[{_q(m.name)}]" if m.tool else f"([{_q(m.name)}])"
                     out.append(f"      {_id(s.key)}_m{i}{shape}")
-                if s.in_turn:
-                    out += [f"      {_id(s.key)}_m{i} --> {_id(s.key)}_m{i + 1}" for i in range(len(s.models) - 1)]
+                for a, b, how in s.steps_in():
+                    out.append(f"      {_id(s.key)}_m{a} -->{f'|{_q(how)}|' if how else ''} {_id(s.key)}_m{b}")
                 out.append("    end")
             else:
                 out.append(f"    {_id(s.key)}[{_q(label)}]")
@@ -312,8 +326,8 @@ def render() -> str:
     """README.md's part made from STEPS, between BEGIN and END."""
     parts = [BEGIN, "",
              "The whole flow, each step's models inside it (purple: learned models; grey boxes: tools and checks without "
-             "one). Arrows: what each hands on to; inside a step, the order its checks run in, each on what the one "
-             "before kept.", "", "```mermaid", overview(), "```", ""]
+             "one). Arrows: what each hands on to; inside a step, the order its models run in (\"else\": only where the one "
+             "before fell short).", "", "```mermaid", overview(), "```", ""]
     for stage, title in STAGES.items():
         parts += [f"**{title}: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what "
                   "starts it again, dashed, with when.", "", "```mermaid", starts(stage), "```", ""]
