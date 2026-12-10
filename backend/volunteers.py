@@ -462,10 +462,11 @@ class Broker:
         return bool(self.q(f"SELECT 1 FROM volunteers WHERE revoked IS NULL {provisional}AND clips_at>? LIMIT 1",
                            time.time() - CLIPS_SEEN))
 
-    def clip_windows(self, video_id: str) -> list[tuple[float, float]]:
-        """The windows of a video still coming as clips: queued or being fetched."""
+    def clip_windows(self, video_id: str, since: float = 0) -> list[tuple[float, float]]:
+        """The windows of a video still coming as clips: queued or being fetched (asked for after since)."""
         out = []
-        for t in self.q("SELECT windows FROM tasks WHERE kind='clips' AND video_id=? AND state IN ('queued','assigned')", video_id):
+        for t in self.q("SELECT windows FROM tasks WHERE kind='clips' AND video_id=? AND state IN ('queued','assigned') AND created>=?",
+                        video_id, since):
             try:
                 out += fullclips.clean(json.loads(t["windows"] or "[]"))
             except ValueError:

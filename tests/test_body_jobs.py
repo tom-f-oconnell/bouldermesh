@@ -125,6 +125,21 @@ body.write_json(d / body.FILE, {**stamped, "failed": {k1: "no"}})
 assert server.body_wanted(MID) == [], "failed again: not asked again"
 body.write_json(d / body.FILE, {**stamped, "goes": {k1: {**rec["goes"][k1], "code": codestamp.of("body")}}})
 assert server.body_wanted(MID) == [] and server.old_bodies(MID) == [], "today's"
+was_windows = server.VOLUNTEERS.clip_windows
+body.write_json(d / body.FILE, stamped)
+assert [g["t0"] for g in server.body_wanted(MID)] == [1.25]
+try:        # full-size clips of it on their way, asked lately: it waits for them, its older body shown meanwhile
+    server.VOLUNTEERS.clip_windows = lambda vid, since=0: [(1.0, 2.0)] if since < time.time() - 3600 else []
+    assert server.body_wanted(MID) == [], "clips coming: waits"
+    server.VOLUNTEERS.clip_windows = lambda vid, since=0: [(30.0, 40.0)]
+    assert [g["t0"] for g in server.body_wanted(MID)] == [1.25], "clips coming of other times: made"
+    server.VOLUNTEERS.clip_windows = lambda vid, since=0: []
+    assert [g["t0"] for g in server.body_wanted(MID)] == [1.25], "asked longer ago than CLIPS_HOLD_H: made"
+    server.VOLUNTEERS.clip_windows = lambda vid, since=0: [(1.0, 2.0)]
+    body.write_json(d / body.FILE, {**stamped, "goes": {}})
+    assert [g["t0"] for g in server.body_wanted(MID)] == [1.25], "no body of its video to show: made"
+finally:
+    server.VOLUNTEERS.clip_windows = was_windows
 server._body_again.update(todo=None, at=0.0)
 body.write_json(d / body.FILE, stamped)
 assert [g["key"] for g in server.bodies_to_make(MID)] == [k1]
