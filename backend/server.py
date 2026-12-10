@@ -2729,7 +2729,10 @@ def shrunk_texture(path: Path, side: int, make: bool = True) -> Path | None:
 _packs: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
 _pack_lock = threading.Lock()
 _packing: dict[str, int] = {}          # meshes queued, and how soon: 0 asked for by a viewer or new, 1 catching up
-_pack_failed = failmemo.Failed(DATA / "failed-copies.json", glbpack.VERSION)    # meshes whose packing failed, and the version of the GLB that failed
+# meshes whose packing failed, and the version of the GLB that failed; ".2": those kept before a mesh too big to pack here
+# for the moment was waited for rather than taken as failed (PACK_ROOM_WAIT) are let go of, as six were on Dec 10, 2026
+_pack_failed = failmemo.Failed(DATA / "failed-copies.json", f"{glbpack.VERSION}.2")
+PACK_ROOM_WAIT = 900    # seconds before a mesh's copies too big to make here now, and not taken by a machine, are tried again
 _pack_now: dict[str, float] = {}       # the meshes being packed now, and since when
 
 
@@ -2963,6 +2966,11 @@ def pack_worker() -> None:
             print(f"{mid}: its mesh changed while its copies were made ({e}): queued again", flush=True)
             redolog.note("copies", f"copies: {mid}", f"its mesh changed meanwhile ({e})"[:300])
             again = True
+        except MemoryError as e:    # here, for now: not a failure, but tried again later, by a machine if one's there
+            print(f"{mid}: copies not made yet ({e}): tried again in {PACK_ROOM_WAIT // 60} min", flush=True)
+            timer = threading.Timer(PACK_ROOM_WAIT, queue_pack, (mid,), {"urgent": not soon})
+            timer.daemon = True
+            timer.start()
         except Exception as e:  # never let the thread die
             ok = False
             print(f"{mid}: packing for viewing failed: {type(e).__name__}: {e}", flush=True)

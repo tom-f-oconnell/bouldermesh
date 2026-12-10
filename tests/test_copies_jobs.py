@@ -8,6 +8,7 @@ machine is a stub running remote_job.py here; needs node, numpy and Pillow.
 from __future__ import annotations
 
 import json
+import time
 import os
 import pathlib
 import shutil
@@ -136,8 +137,31 @@ except server.PackChanged:
     pass
 assert len(here) == before and not glbpack.record(e / "mesh.glb")
 assert server.pack_mesh(mid) and read(e) == want, "made once it stayed as it was"
-# a texture gone (renamed by packing them tighter) while it was made here: the same
+# too big to make here now, with no machine to take it (at a start, before they're back): not remembered as failed,
+# but queued again after a wait (pack_worker())
 server.offloading = lambda: False
+mid = "cccccccccc07"
+e = mesh(mid)
+was_room, server.meshclean.check_room = server.meshclean.check_room, lambda path: (_ for _ in ()).throw(MemoryError("mesh.glb is too big to read here"))
+was_wait, server.PACK_ROOM_WAIT = server.PACK_ROOM_WAIT, 0.3
+try:
+    server.queue_pack(mid)
+    worker = threading.Thread(target=server.pack_worker, daemon=True)
+    worker.start()
+    for _ in range(100):
+        if mid not in server._packing and mid not in server._pack_now:
+            break
+        time.sleep(0.05)
+    assert mid not in server._pack_failed and not glbpack.record(e / "mesh.glb"), "not failed: waited for"
+    server.meshclean.check_room = was_room
+    for _ in range(200):
+        if glbpack.record(e / "mesh.glb"):
+            break
+        time.sleep(0.05)
+    assert glbpack.record(e / "mesh.glb") and read(e) == want, "made once there was room"
+finally:
+    server.meshclean.check_room, server.PACK_ROOM_WAIT = was_room, was_wait
+# a texture gone (renamed by packing them tighter) while it was made here: the same
 mid = "cccccccccc06"
 e = mesh(mid)
 tex = next(e.glob("*.png"))
