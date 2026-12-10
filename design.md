@@ -2560,6 +2560,12 @@ they are in it), and each one's hands and feet are cast onto the mesh.
   climber, they're never followed; frames with only them have nobody.
 - Someone there's no telling of (followed for a moment) may be the climber lost and found, and is kept.
 - A video with nobody climbing is as before: the largest, for the goes above to make what they can of.
+- Someone lost and found again is one person (`rejoin()`, Dec 9, 2026): someone new within 1.5 of their size
+  of where a person was lost, 6 s before at most, unless there's another it could as well be. A climber low at a
+  start, small and half in the dark, was found a few frames at a time, each time as someone new of whom there's
+  no telling, and the spotter followed throughout was taken for the climber. Where the climber is only missed for
+  a frame, nobody is chosen, not the spotter. On the Vanishing Point mesh's six videos, three that began after the
+  low start on the right (Chasen Sugimoto's 15 s in, its first 15 s the spotter's) now begin on it; one is unchanged.
 
 Tried on three of Crouching Tiger's videos, in the app's image (1.0 to 1.7 s a frame at nice 10 on a busy hal,
 as before: the pose model's time is the same). In the two where the spotter had been followed throughout, the

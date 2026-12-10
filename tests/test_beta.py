@@ -438,7 +438,29 @@ assert [one["who"] for one in beta.chosen(seq[:5], {big[0]: -1.0, small[0]: -1.0
 assert [one["who"] for one in beta.chosen(seq[:5], {})] == [big[0]] * 5, "nobody climbed: the largest, as before"
 assert beta.chosen([[], seq[0]], {}) [0] is None
 picked = beta.chosen(seq[:5], {big[0]: 2.5, small[0]: 1.7}, {small[0]})
-assert [one["who"] for one in picked] == [small[0], small[0], small[0], big[0], small[0]], "seen standing on the rock first: not the spotter below"
+assert [None if one is None else one["who"] for one in picked] == [small[0], small[0], small[0], None, small[0]], \
+    "seen standing on the rock first: not the spotter below, nor where the climber is only missed for a frame"
+gone = seq[:5] + [seq[3]] * int(beta.REJOIN_SECONDS * beta.FPS + 2)
+for f in gone[5:]:
+    for one in f:
+        one["who"] = big[0]
+picked = beta.chosen(gone, {big[0]: 2.5, small[0]: 1.7}, {small[0]})
+assert [one["who"] for one in picked[5:]] == [big[0]] * (len(gone) - 5), "the climber gone for good: the other is chosen, as before"
+# lost and found again: someone new near where a person was lost is that person, unless there's another it could as
+# well be, or it's someone still followed there, found twice
+def again(*later, lost=(600, 400, 120)):
+    frames = [frame((300, 600, 300), lost), frame((300, 600, 300), lost)] + [frame((300, 600, 300))] * 6 + [frame((300, 600, 300), *later)]
+    beta.follow(frames)
+    return frames, beta.rejoin(frames)
+frames, n = again((640, 380, 120))
+assert n == 1 and {one["who"] for one in frames[-1]} == {0, 1}, "back 7 frames on, a third of their size away: the same person"
+assert again((640, 380, 120), (560, 420, 120))[1] == 0, "two it could be: no telling"
+assert again((1000, 380, 120))[1] == 0, "too far from where they were lost"
+assert again((640, 380, 30))[1] == 0, "a quarter of their size: someone else"
+assert again((330, 560, 120), lost=(380, 560, 120))[1] == 0, "beside someone followed into the frame, as near: perhaps them, found twice"
+frames = [frame((300, 600, 300), (600, 400, 120))] + [frame((300, 600, 300))] * int(beta.REJOIN_SECONDS * beta.FPS + 1) + [frame((300, 600, 300), (600, 400, 120))]
+beta.follow(frames)
+assert beta.rejoin(frames) == 0, "lost for too long"
 assert beta.footed(up) and not beta.footed([{**f, "feet": False} for f in up]) and not beta.footed(up[:3])
 print("who the climber is OK")
 

@@ -91,6 +91,10 @@ PEOPLE_MOST = 12        # people followed in a frame at most: the largest of tho
 SAME_PERSON = 0.75      # someone within this share of their size (in the frame) of where a person was a frame before (as much
 SAME_SIZE = 1.6         # again each frame since) is that person, if no more than SAME_SIZE times their size, and they were
 SAME_FRAMES = 3         # last found within this many frames: else they're someone new
+REJOIN_SECONDS = 6.0    # someone new found within this long of where a person followed before was lost, REJOIN_FAR of their
+REJOIN_FAR = 1.5        # size from there at most, is that person again (rejoin()), unless there's another it could as well
+REJOIN_CLEAR = 1.5      # be: one within REJOIN_CLEAR times as far, or someone followed into the frame that near them (found
+REJOIN_SIZE = 3.0       # twice). Of REJOIN_SIZE times their size at most: half found, in the dark, sizes are rough
 WENT = 0.08             # a climber's hands' holds are this share of the rock's size apart, at least, and their feet's places
 PLANTED = 0.04          # this share: hands that go up over feet that stay put, or that aren't on the mesh at all (FEET_ON
 FEET_ON = 0.1           # of the frames a foot is found in), are a spotter's,
@@ -1085,6 +1089,58 @@ def follow(frames: list[list[dict]]) -> int:
     return n
 
 
+def rejoin(frames: list[list[dict]]) -> int:
+    """Say that someone new is a person followed before, lost for longer or found further off than follow() allows:
+    the first place they're found in is within REJOIN_FAR of their size of where that person was last, REJOIN_SECONDS
+    before at most, and they're of a size (REJOIN_SIZE). A climber low at a start, small and half in the dark, is found for a few frames
+    at a time, each time as someone new of whom there's no telling, while a spotter followed throughout, hands up
+    under them, is taken for the climber until the climber's found for good (Chasen Sugimoto on Vanishing Point,
+    Dec 9, 2026: the spotter for its first 15 s). Where two could be the one lost, or the one found could be either of
+    two lost (the next nearest within REJOIN_CLEAR times as far), nobody is joined: there's no telling. Nor is someone
+    found beside a person followed into the frame, that near: the pose model finds one person twice at times (a
+    spotter's raised arms, under a climber it had just lost, would be taken for the climber).
+
+    Args:
+        frames: each frame's people, in order, each with who (follow()): changed in place.
+
+    Returns:
+        How many were joined to someone before.
+    """
+    import numpy as np
+    first: dict[int, int] = {}
+    last: dict[int, tuple[int, dict]] = {}
+    for i, found in enumerate(frames):
+        for one in found:
+            first.setdefault(one["who"], i)
+    is_now: dict[int, int] = {}         # who someone found later turned out to be
+    joined = 0
+    for i, found in enumerate(frames):
+        new = [one for one in found if first[one["who"]] == i and one["who"] not in is_now]
+        here = {is_now.get(one["who"], one["who"]) for one in found}
+        known = [one for one in found if first[one["who"]] < i or one["who"] in is_now]      # followed into this frame
+        pairs = []
+        for j, one in enumerate(new):
+            for who, (k, was) in last.items():
+                far = float(np.linalg.norm(one["at"] - was["at"])) / max(one["size"], was["size"])
+                if who not in here and k < i <= k + REJOIN_SECONDS * FPS and far <= REJOIN_FAR \
+                        and max(one["size"], was["size"]) <= REJOIN_SIZE * min(one["size"], was["size"]) \
+                        and not any(float(np.linalg.norm(one["at"] - other["at"])) / max(one["size"], other["size"]) <= REJOIN_CLEAR * far
+                                    for other in known):       # someone there already, found twice
+                    pairs.append((far, j, who))
+        taken: set[int] = set()
+        for far, j, who in sorted(pairs):
+            if any((j2 == j) != (who2 == who) and far2 <= REJOIN_CLEAR * max(far, 1e-6) for far2, j2, who2 in pairs):
+                continue        # another it could as well be
+            if new[j]["who"] not in is_now and who not in taken:
+                is_now[new[j]["who"]] = who
+                taken.add(who)
+                joined += 1
+        for one in found:
+            one["who"] = is_now.get(one["who"], one["who"])
+            last[one["who"]] = (i, one)
+    return joined
+
+
 def climbing(seen: list[dict], size: float, min_frames: int, up: float | None = None) -> float:
     """How far someone's hands went on the rock while they were followed, if they could be a climber; 0 if there's
     no telling; -1 if they weren't one.
@@ -1160,17 +1216,40 @@ def chosen(frames: list[list[dict]], score: dict[int, float], footed_: set | Non
     behind them going up and down with the rope, climbed further than the lead climber did as each of the pieces they
     were followed in (TS_Climb_-_1 on Johnny can't lead, Dec 5, 2026: 169 frames of 375). Of those there's no telling
     of, too, the highest is chosen (a lead climber high up, not someone at its foot), and nobody lower than most
-    climbers were (sitting on a boulder below, while the climber's lost)."""
+    climbers were (sitting on a boulder below, while the climber's lost).
+    Where a frame's climber would be someone other than one chosen before them who isn't found in it, but was within
+    REJOIN_SECONDS before and is again within as long after, nobody is: the climber, missed for a frame or two low in
+    the dark, hasn't become the spotter standing by, whose hands went up too (Chasen Sugimoto on Vanishing Point: 10
+    of its first 30 frames). Someone there's no telling of is still chosen there, as before."""
     has = any(far > 0 for far in score.values())
+
+    def key(who: int) -> tuple:
+        return (score.get(who, 0.0) > 0 and who in (footed_ or ()),
+                (height or {}).get(who, -math.inf) if score.get(who, 0.0) > 0 else -math.inf, score.get(who, 0.0))
+    at: dict[int, list[int]] = {}       # the frames each is found in
+    for i, found in enumerate(frames):
+        for one in found:
+            if one["who"] not in away:
+                at.setdefault(one["who"], []).append(i)
+    reach = REJOIN_SECONDS * FPS
+
+    def around(who: int, i: int) -> bool:
+        """Whether someone not in frame i was found shortly before it and is again shortly after."""
+        import bisect
+        seen = at[who]
+        k = bisect.bisect_left(seen, i)
+        return 0 < k < len(seen) and seen[k] != i and i - seen[k - 1] <= reach and seen[k] - i <= reach
     import statistics
     up = [(height or {})[who] for who, far in score.items() if far > 0 and who in (height or {})]
     lowest = statistics.median(up) if up else -math.inf     # (scramblers on the boulders below count as climbers too)
     out, was = [], None
     for found in frames:
         found = [one for one in found if one["who"] not in away]
-        best = max(found, key=lambda one: (score.get(one["who"], 0.0) > 0 and one["who"] in (footed_ or ()),
-                                           (height or {}).get(one["who"], -math.inf) if score.get(one["who"], 0.0) > 0 else -math.inf,
-                                           score.get(one["who"], 0.0)), default=None)
+        best = max(found, key=lambda one: key(one["who"]), default=None)
+        if best is not None and score.get(best["who"], 0.0) > 0 \
+                and any(score.get(who, 0.0) > 0 and key(who) > key(best["who"]) and around(who, len(out)) for who in at):
+            out.append(None)        # the one chosen before them is only missed here
+            continue
         if best is not None and score.get(best["who"], 0.0) <= 0:
             among = [one for one in found if score.get(one["who"], 0.0) == 0 and (height or {}).get(one["who"], math.inf) >= lowest] if has else found
             best = max(enumerate(among), key=lambda io: ((height or {}).get(io[1]["who"], -math.inf), io[1]["who"] == was, -io[0]),
@@ -1616,6 +1695,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     min_frames = max(2, int(round(HOLD_SECONDS * FPS)))
     # who the climber is: of everyone followed through it, whoever's hands went furthest over feet that left the ground
     follow(everyone)
+    rejoin(everyone)
     away = behind(everyone, metres_per_unit)
     if away:
         log(f"beta: {url}: {len(away)} of those followed were off the rock, in front of it (their hands and feet's points behind them)")
