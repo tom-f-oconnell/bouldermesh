@@ -191,6 +191,10 @@ Each stage: first its steps with their models inside (purple: learned models; gr
 **Photos and videos in** · [↑ back to the summary](#flow-summary)
 
 ```mermaid
+---
+config:
+  layout: elk
+---
 flowchart TB
   subgraph intake["Harvest and uploads · server"]
     intake_m0["ffmpeg (frames by shot)"]
@@ -237,6 +241,10 @@ flowchart LR
 **Placing the photos** · [↑ back to the summary](#flow-summary)
 
 ```mermaid
+---
+config:
+  layout: elk
+---
 flowchart TB
   subgraph masks["People masks · server or machine (with meshing)"]
     masks_m0(["DeepLabV3 MobileNetV3 (people)"])
@@ -299,6 +307,10 @@ flowchart LR
 **Making the mesh** · [↑ back to the summary](#flow-summary)
 
 ```mermaid
+---
+config:
+  layout: elk
+---
 flowchart TB
   subgraph dense["Depth maps and mesh · server or machine"]
     dense_m0["OpenMVS DensifyPointCloud"]
@@ -371,6 +383,10 @@ flowchart LR
 **Measuring it** · [↑ back to the summary](#flow-summary)
 
 ```mermaid
+---
+config:
+  layout: elk
+---
 flowchart TB
   subgraph scale["Size (scale) · server or machine"]
     scale_m0(["YOLOX-m person detector"])
@@ -421,6 +437,10 @@ flowchart LR
 **What the viewer loads** · [↑ back to the summary](#flow-summary)
 
 ```mermaid
+---
+config:
+  layout: elk
+---
 flowchart TB
   subgraph retexture["Texture again · machine (or server)"]
     retexture_m0(["limbs: RTMPose-m (Halpe26, with feet)"])
@@ -528,6 +548,10 @@ flowchart LR
 **Beta and climbers** · [↑ back to the summary](#flow-summary)
 
 ```mermaid
+---
+config:
+  layout: elk
+---
 flowchart TB
   subgraph beta["Beta (who climbed, where they held) · server or machine"]
     beta_m0(["YOLOX-m person detector"])
@@ -609,6 +633,10 @@ flowchart LR
 **Gyms** · [↑ back to the summary](#flow-summary)
 
 ```mermaid
+---
+config:
+  layout: elk
+---
 flowchart TB
   subgraph gymlook["Gym look-over (walls and holds) · server (gyms' thread)"]
     gymlook_m0["panels: the wall's flat planes"]
@@ -704,6 +732,10 @@ flowchart LR
 [↑ back to the summary](#flow-summary)
 
 ```mermaid
+---
+config:
+  layout: elk
+---
 flowchart TB
   subgraph st_in["Photos and videos in"]
     direction TB

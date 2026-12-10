@@ -417,10 +417,17 @@ def table() -> str:
     return "\n".join(rows)
 
 
+def _block(diagram: str, elk: bool = False) -> list[str]:
+    """A diagram as a README code block; elk: laid out by ELK (GitHub's Mermaid has it), for boxes in boxes, each as big
+    as what's in it (the default, dagre, left room below a step's models). The summary and the starts diagrams keep
+    dagre, whose layout of them reads better."""
+    return ["```mermaid", *(["---", "config:", "  layout: elk", "---"] if elk else []), diagram, "```"]
+
+
 def render() -> str:
     """README.md's part made from STEPS, between BEGIN and END."""
     jump = " · ".join(f"[{title}](#{stage_anchor(stage)})" for stage, title in STAGES.items())
-    parts = [BEGIN, "", '<a name="flow-summary"></a>', "", "In short (a step's box links to its stage below):", "", "```mermaid", summary(), "```", "",
+    parts = [BEGIN, "", '<a name="flow-summary"></a>', "", "In short (a step's box links to its stage below):", "", *_block(summary()), "",
              f"Stages: {jump}", "",
              "Each stage: first its steps with their models inside (purple: learned models; grey "
              "boxes: tools and checks without one; dashed: other stages' steps), the arrows inside a step the order its "
@@ -428,9 +435,9 @@ def render() -> str:
              "and settings, on the admin page or the site; grey: what starts it again, dashed, with when).", ""]
     for stage, title in STAGES.items():
         parts += [f'<a name="{stage_anchor(stage)}"></a>', "", f"**{title}** · [↑ back to the summary](#flow-summary)", "",
-                  "```mermaid", stage_models(stage), "```", "", "```mermaid", starts(stage), "```", ""]
+                  *_block(stage_models(stage), elk=True), "", *_block(starts(stage)), ""]
     parts += ["<details>", "<summary><b>Everything in one diagram</b></summary>", "", "[↑ back to the summary](#flow-summary)",
-              "", "```mermaid", overview(), "```", "", "</details>", ""]
+              "", *_block(overview(), elk=True), "", "</details>", ""]
     parts += ["Where each runs (a machine: `remote_job.py --task ...`), and what it writes:", "", table(), "", END]
     return "\n".join(parts)
 
