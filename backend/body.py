@@ -393,6 +393,72 @@ ANYWHERE = {"sam_3d_body/sam_3d_body_estimator.py": [('recursive_to(batch, "cuda
             "sam_3d_body/utils/dist.py": [
                 ("            return x.to(target)",
                  '            return (x.float() if x.dtype == torch.float64 and str(target).startswith("mps") else x).to(target)', 1)]}
+# what a copy of it changes on every device, CUDA too, to wait on the GPU less: indexing with masks, Python lists and
+# tensors made on the CPU each made it wait for all queued work (~2,300 waits a full-size frame's pass, ~540 a frame's
+# body). Where others share a GPU each wait costs ms: on hal's busy 3090 a frame took 1.2 s, 4.8 s with its hand decoder,
+# and 0.5 s and 1.9 s with these, its outputs as near the code's own as two runs of that are to each other (Dec 10,
+# 2026: 16 full-size frames of a go). With unitquat_to_euler() and quicker() for what isn't in SAM's code
+_ON = '''
+
+_ON = {}
+
+
+def on(t, like):
+    """t (a CPU tensor of indices, or a mask) as indices on like's device, kept: indexing with it waits on nothing."""
+    key = (t.dtype, tuple(t.flatten().tolist()), like.device)
+    got = _ON.get(key)
+    if got is None:
+        got = _ON[key] = (t.nonzero().flatten() if t.dtype == torch.bool else t).to(like.device)
+    return got
+'''
+QUICKER = {
+    "sam_3d_body/models/modules/mhr_utils.py": [
+        ("def compact_cont_to_model_params_body(body_pose_cont):", _ON.lstrip("\n") + "\n\ndef compact_cont_to_model_params_body(body_pose_cont):", 1),
+        ("    body_pose_params[..., all_param_3dof_rot_idxs.flatten()] = body_params_3dofs\n",
+         "    body_pose_params[..., on(all_param_3dof_rot_idxs.flatten(), body_pose_params)] = body_params_3dofs\n", 1),
+        ("    body_pose_params[..., all_param_1dof_rot_idxs] = body_params_1dofs\n",
+         "    body_pose_params[..., on(all_param_1dof_rot_idxs, body_pose_params)] = body_params_1dofs\n", 1),
+        ("torch.zeros(*hand_cont.shape[:-1], 27).to(hand_cont)",
+         "torch.zeros(*hand_cont.shape[:-1], 27, dtype=hand_cont.dtype, device=hand_cont.device)", 1),
+        ("torch.zeros(*hand_model_params.shape[:-1], 54).to(hand_model_params)",
+         "torch.zeros(*hand_model_params.shape[:-1], 54, dtype=hand_model_params.dtype, device=hand_model_params.device)", 1),
+        ("torch.zeros(*body_pose_cont.shape[:-1], 133).to(body_pose_cont)",
+         "torch.zeros(*body_pose_cont.shape[:-1], 133, dtype=body_pose_cont.dtype, device=body_pose_cont.device)", 1),
+        ("    body_pose_params[..., all_param_1dof_trans_idxs] = body_params_trans\n",
+         "    body_pose_params[..., on(all_param_1dof_trans_idxs, body_pose_params)] = body_params_trans\n", 1)],
+    "sam_3d_body/models/heads/mhr_head.py": [
+        ("\nimport torch\n", "\nimport torch\n" + _ON, 1),
+        ("pred_pose_euler[:, mhr_param_hand_mask] = 0", "pred_pose_euler[:, on(mhr_param_hand_mask, pred_pose_euler)] = 0", 1),
+        ('"faces": self.faces.cpu().numpy(),',
+         '"faces": self.__dict__["_faces_np"] if "_faces_np" in self.__dict__ else self.__dict__.setdefault("_faces_np", self.faces.cpu().numpy()),', 1)],
+    "sam_3d_body/models/decoders/prompt_encoder.py": [
+        ("""        assert points.min() >= 0 and points.max() <= 1
+        point_embedding = self.pe_layer._pe_encoding(points.to(torch.float))
+        point_embedding[labels == -2] = 0.0  # invalid points
+        point_embedding[labels == -2] += self.invalid_point_embed.weight
+        point_embedding[labels == -1] = 0.0
+        point_embedding[labels == -1] += self.not_a_point_embed.weight
+        for i in range(self.num_body_joints):
+            point_embedding[labels == i] += self.point_embeddings[i].weight
+""", """        point_embedding = self.pe_layer._pe_encoding(points.to(torch.float))
+        point_embedding = torch.where((labels == -2)[..., None], self.invalid_point_embed.weight.to(point_embedding.dtype), point_embedding)
+        point_embedding = torch.where((labels == -1)[..., None], self.not_a_point_embed.weight.to(point_embedding.dtype), point_embedding)
+        joint = (labels >= 0) & (labels < self.num_body_joints) & (labels == labels.round())
+        weights = torch.cat([e.weight for e in self.point_embeddings]).to(point_embedding.dtype)
+        point_embedding = torch.where(joint[..., None], point_embedding + weights[labels.clamp(0, self.num_body_joints - 1).long()], point_embedding)
+""", 1)],
+    "sam_3d_body/models/meta_arch/sam3d_body.py": [
+        ("            self.hand_batch_idx = []\n            self.body_batch_idx = list(range(batch_size * num_person))\n",
+         "            self.hand_batch_idx = torch.zeros(0, dtype=torch.long, device=batch[\"img\"].device)\n"
+         "            self.body_batch_idx = torch.arange(batch_size * num_person, device=batch[\"img\"].device)\n", 1),
+        ("            self.hand_batch_idx = list(range(batch_size * num_person))\n            self.body_batch_idx = []\n",
+         "            self.hand_batch_idx = torch.arange(batch_size * num_person, device=batch[\"img\"].device)\n"
+         "            self.body_batch_idx = torch.zeros(0, dtype=torch.long, device=batch[\"img\"].device)\n", 1),
+        ("        self.hand_batch_idx = []\n        self.body_batch_idx = list(range(batch_size * num_person))\n",
+         "        self.hand_batch_idx = torch.zeros(0, dtype=torch.long, device=batch[\"img\"].device)\n"
+         "        self.body_batch_idx = torch.arange(batch_size * num_person, device=batch[\"img\"].device)\n", 1),
+        ('keypoints_prompt = torch.zeros((batch_size * num_person, 1, 3)).to(batch["img"])',
+         'keypoints_prompt = torch.zeros((batch_size * num_person, 1, 3), dtype=batch["img"].dtype, device=batch["img"].device)', 1)]}
 SAM_SAMPLE = "notebook/images/dancing.jpg"      # SAM's own sample picture, in its code
 SAM_CHECK = Path(__file__).with_name("samcheck.json")   # where a CUDA GPU put that picture's joints (Sam.check())
 SAM_CHECK_M = .03       # the median a device's may be off those by, in metres, for its bodies to be kept
@@ -402,15 +468,16 @@ SAM_CHECK_M = .03       # the median a device's may be off those by, in metres, 
 MPS_DTYPES = tuple(t for t in os.environ.get("SAM_MPS_DTYPES", "float32").split(",") if t in ("float16", "float32", "bfloat16"))
 
 
-def anywhere(code: str) -> str:
-    """A copy of SAM's code that runs on its model's device, whichever that is (ANYWHERE), in a temporary folder.
+def anywhere(code: str, device: str = "mps") -> str:
+    """A copy of SAM's code that waits on the GPU less (QUICKER) and, off CUDA, runs on its model's device, whichever
+    that is (ANYWHERE), in a temporary folder.
 
     Raises:
-        RuntimeError: the code isn't the commit ANYWHERE was written for.
+        RuntimeError: the code isn't the commit QUICKER and ANYWHERE were written for.
     """
     copy = Path(tempfile.mkdtemp(prefix="sam-anywhere-")) / "sam-3d-body"
     shutil.copytree(code, copy, ignore=shutil.ignore_patterns("assets", "notebook", ".git", "__pycache__"))
-    for name, changes in ANYWHERE.items():
+    for name, changes in [*QUICKER.items(), *(() if device.startswith("cuda") else ANYWHERE.items())]:
         text = (copy / name).read_text()
         for old, new, count in changes:
             if text.count(old) != count:
@@ -419,6 +486,64 @@ def anywhere(code: str) -> str:
             text = text.replace(old, new)
         (copy / name).write_text(text)
     return str(copy)
+
+
+def unitquat_to_euler(convention: str, quat, as_tuple: bool = False, degrees: bool = False, epsilon: float = 1e-7):
+    """roma's (1.5, which SAM's code converts with) with torch.where in place of its masked writes, which each waited on
+    the GPU (QUICKER): the same numbers."""
+    import math
+    import roma
+    import torch
+    from roma.euler import _elementary_basis_index
+    assert len(convention) == 3
+    pi, lamb = math.pi, math.pi / 2
+    extrinsic = convention.islower()
+    if not extrinsic:
+        convention = convention.lower()[::-1]
+    quat, batch_shape = roma.internal.flatten_batch_dims(quat, end_dim=-2)
+    i, j, k = (_elementary_basis_index(c) for c in convention)
+    assert i != j and j != k, "Consecutive axes should not be identical."
+    symmetric = i == k
+    if symmetric:
+        k = 3 - i - j
+    sign = (i - j) * (j - k) * (k - i) // 2
+    if symmetric:
+        a, b, c, d = quat[:, 3], quat[:, i], quat[:, j], quat[:, k] * sign
+    else:
+        a, b = quat[:, 3] - quat[:, j], quat[:, i] + quat[:, k] * sign
+        c, d = quat[:, j] + quat[:, 3], quat[:, k] * sign - quat[:, i]
+    first, third = (0, 2) if extrinsic else (2, 0)
+    angles = [torch.empty(quat.shape[0], device=quat.device, dtype=quat.dtype) for _ in range(3)]
+    angles[1] = 2 * torch.atan2(torch.hypot(c, d), torch.hypot(a, b))
+    case1 = torch.abs(angles[1]) <= epsilon
+    case2 = torch.abs(angles[1] - pi) <= epsilon
+    half_sum, half_diff = torch.atan2(b, a), torch.atan2(d, c)
+    angles[first] = half_sum - half_diff
+    angles[third] = half_sum + half_diff
+    angles[2] = torch.where(case1 | case2, torch.zeros_like(angles[2]), angles[2])
+    angles[0] = torch.where(case1, 2 * half_sum, angles[0])
+    angles[0] = torch.where(case2, 2 * (-1 if extrinsic else 1) * half_diff, angles[0])
+    if not symmetric:
+        angles[third] = angles[third] * sign
+        angles[1] = angles[1] - lamb
+    for n in range(3):
+        x = angles[n]
+        x = torch.where(x < -pi, x + 2 * pi, x)
+        x = torch.where(x > pi, x - 2 * pi, x)
+        angles[n] = roma.internal.unflatten_batch_dims(torch.rad2deg(x) if degrees else x, batch_shape)
+    return tuple(angles) if as_tuple else torch.stack(angles, dim=-1)
+
+
+def quicker(model) -> None:
+    """What QUICKER changes of a loaded model, and of roma, rather than of SAM's code: its keypoints' indices as
+    tensors on its device, not Python lists, and roma's unitquat_to_euler() as above."""
+    import roma.euler
+    import torch
+    roma.euler.unitquat_to_euler = unitquat_to_euler
+    dev = next(model.parameters()).device
+    for name in ("keypoint_embedding_idxs", "keypoint_embedding_idxs_hand", "keypoint3d_embedding_idxs", "keypoint3d_embedding_idxs_hand"):
+        if isinstance(getattr(model, name, None), list):
+            setattr(model, name, torch.tensor(getattr(model, name), dtype=torch.long, device=dev))
 
 
 def sam_device(device: str | None = None) -> str:
@@ -437,15 +562,15 @@ def sam_device(device: str | None = None) -> str:
 
 
 class Sam:
-    """SAM 3D Body, loaded once: its weights from weights_dir (SAM_FILES), its code from SAM_CODE. On a CUDA GPU, as
-    its code is; on another device, from a copy that runs there (anywhere()), and on a Mac's GPU with its backbone in
+    """SAM 3D Body, loaded once: its weights from weights_dir (SAM_FILES), its code from SAM_CODE, as a copy that waits
+    on the GPU less and, off CUDA, runs on another device (anywhere()); on a Mac's GPU with its backbone in
     the first of MPS_DTYPES that loads and puts its sample picture's joints where a CUDA GPU does (check()), so that a
     device it can't run on, or runs wrongly on, fails the job before any go is looked at."""
 
     def __init__(self, weights_dir: Path, device: str = "cuda", log=None, dtypes: tuple | None = None):
         self.device, self.dtype, self.checked = device, None, None
         dtypes = dtypes or (MPS_DTYPES if device == "mps" else None)
-        code = SAM_CODE if device.startswith("cuda") else anywhere(SAM_CODE)
+        code = anywhere(SAM_CODE, device)
         if code not in sys.path:
             sys.path.insert(0, code)
         import gc
@@ -471,6 +596,7 @@ class Sam:
                 model, cfg = load_sam_3d_body(str(weights_dir / "model.ckpt"), device=device, mhr_path=str(weights_dir / "assets" / "mhr_model.pt"))
             finally:
                 torch.hub.load, build.get_config = hub_load, get_config
+            quicker(model)
             return SAM3DBodyEstimator(sam_3d_body_model=model, model_cfg=cfg)
         if not dtypes:
             self.est = load(None)

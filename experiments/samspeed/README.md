@@ -37,3 +37,11 @@ number type. One frame of 174 had SAM's prior kept on one and not the other.
 
 Since then MHR runs on a Mac's CPU beside the rest on its GPU (`body.ANYWHERE`); tried the same way on a CUDA GPU, the
 sample's joints were as before and a frame no slower. Not yet tried on a Mac's GPU.
+
+Dec 10, 2026, on hal's 3090 while two machines' jobs shared it: SAM spent most of a frame waiting for the GPU, not
+using it (0.14 s of its kernels a frame against 1.2 s, and 0.44 s against 4.8 s with its hand decoder). Indexing with
+masks, Python lists and tensors made on the CPU made it wait for all queued work about 540 times a frame (2,300 with
+hands), each ~2 ms on a shared GPU; torch.profiler, with record_function round SAM's parts, said where. `body.QUICKER`
+(and `quicker()`, `unitquat_to_euler()`) take most of them out, on every device: 0.5 s a frame and 1.9 s with hands,
+on 16 full-size frames of a go, whose keypoints and vertices were as near the code's own as two runs of that are to
+each other (body ~1e-6 m, with hands ~1e-3 m at most). The CPU copy's sample still matched a CUDA GPU's to 1.6 mm.
