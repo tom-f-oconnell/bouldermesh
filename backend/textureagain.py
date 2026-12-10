@@ -7,7 +7,8 @@ Each step is the pipeline's own (pipeline.py), from the photos' undistortion on:
   1. the kept model (cameras placed and levelled, as the mesh was made from) out of reconstruction.tar.gz;
   2. COLMAP's image_undistorter on the project's photos, the people masks (with their bodies as the pose model found
      them taken out too, where it has: limbmask.py) moved as the photos were, and the text in them masked too
-     (textmask.py); the undistorted photos then made again sharper (undistort.py);
+     (textmask.py), as are the sky (skymask.py) and videos' bars (barmask.py); the undistorted photos then made again
+     sharper (undistort.py);
   3. OpenMVS's InterfaceCOLMAP, for a scene of those cameras;
   4. the mesh's faces, read back from its GLB in the same order (its vertices welded again where TextureMesh split them
      along texture seams), as a PLY;
@@ -39,6 +40,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
+import barmask
 import limbmask
 import meshclean
 import occlusion
@@ -698,6 +700,7 @@ def prepare(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, log: L
             log(f"occlusion: failed ({type(e).__name__}: {e}); texturing without the people masks")
     mask_args = textmask.for_texturing(dense / "images", mask_args, log)
     mask_args = skymask.for_texturing(dense / "images", mask_args, log)
+    mask_args = barmask.for_texturing(dense / "images", mask_args, log)
     say("import", STEPS["import"][0])
     pipeline.import_scene(dense, work, log)     # tidied and tried again where it can't take a camera (613617c81fe7, Dec 2)
 

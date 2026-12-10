@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+import barmask
 import camalign
 import densecloud
 import diagnostics
@@ -539,10 +540,10 @@ def limbs_for_texturing(work: Path, images: Path, masks: Path | None, model: Pat
 
 def texture_record(images: Path, mask_args: list[str], limbs: int | None = None, fit: bool = False) -> dict:
     """How a mesh was textured, for its pipeline record: TEXTURE_VERSION, whether people and text were masked (text
-    if textmask.add_to_masks() ran over these photos: its shares beside them), how many of the photos it was
-    textured from were made again sharper, of those asked for (sharper_photos(); None if none was), limbs: the
-    limbmask.VERSION its people's bodies were masked by too, where they were (texturing again, once poses are found),
-    and fit: FIT_SIDE, where its photos were held to that only as a patch of one fitted no texture (undistort_fit()'s
+    if textmask.add_to_masks() ran over these photos: its shares beside them), bars: the barmask.VERSION videos' bars
+    were masked by, where they were looked for, how many of the photos it was textured from were made again sharper,
+    of those asked for (sharper_photos(); None if none was), limbs: the limbmask.VERSION its people's bodies were
+    masked by too, where they were (texturing again, once poses are found), and fit: FIT_SIDE, where its photos were held to that only as a patch of one fitted no texture (undistort_fit()'s
     always)."""
     try:
         sharp = json.loads((images.parent / undistort.RECORD).read_text())
@@ -551,6 +552,7 @@ def texture_record(images: Path, mask_args: list[str], limbs: int | None = None,
         sharp = None
     return {"version": TEXTURE_VERSION, "masked": bool(mask_args), "text": (images.parent / textmask.SHARES).exists(),
             "sky": (images.parent / skymask.SHARES).exists(),
+            **({"bars": barmask.VERSION} if (images.parent / barmask.SHARES).exists() else {}),
             "max_size": MAX_TEXTURE, "every": int(meshopts.mapper().get("texture_every") or 1), "sharp": sharp,
             **({"limbs": limbs} if limbs else {}), **({"fit": FIT_SIDE} if fit else {})}
 
@@ -2756,6 +2758,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
         limbs = limbs_for_texturing(work, images, masks, model, dense, mask_args, log)
         mask_args = textmask.for_texturing(dense / "images", mask_args, log)
         mask_args = skymask.for_texturing(dense / "images", mask_args, log)
+        mask_args = barmask.for_texturing(dense / "images", mask_args, log)
         try:
             # ReconstructMesh only writes the .ply, so texture it against the dense scene. GLB loads
             # directly in the viewer (and OpenMVS 2.3's OBJ writer segfaults); its texture images are

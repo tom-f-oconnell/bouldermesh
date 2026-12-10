@@ -152,6 +152,25 @@ try:
     assert server.pipeline_existing_meshes() == 0, "once"
     print("tiers OK")
 
+    # ---- textured from videos' bars (barmask.py): looked for in a video's first and last placed frames, counted for all
+    # of its frames; in the texture tier unless it was textured with them masked
+    import cv2
+    import numpy as np
+    rock = np.random.default_rng(2).integers(40, 220, (270, 480), dtype=np.uint8)
+    boxed = np.zeros((270, 480), np.uint8)
+    boxed[:, 165:315] = rock[:, 165:315]
+    for name, tex in (("barred", tex_now), ("barsmasked", {**tex_now, "bars": server.barmask.VERSION})):
+        pid = mesh(name, made=current, tex=tex, photos=("yt_ab12_000.jpg", "yt_ab12_004.jpg", "yt_ab12_009.jpg", "plain.jpg"))
+        for p, im in (("yt_ab12_000.jpg", rock), ("yt_ab12_004.jpg", boxed), ("yt_ab12_009.jpg", boxed), ("plain.jpg", rock)):
+            cv2.imwrite(str(server.PROJECTS / pid / "photos" / p), im)
+        (server.MESHES / name / server.orientation.CAMERAS_FILE).write_text(json.dumps(
+            [{"name": p} for p in ("plain.jpg", "yt_ab12_000.jpg", "yt_ab12_004.jpg", "yt_ab12_009.jpg")]))
+        assert server.bars_check(name, queue=False) == 3, "all of the video's placed frames"
+        assert meshinputs.load(server.MESHES / name)["bars"] == {"v": server.barmask.VERSION, "n": 3}
+    t = server.mesh_tiers(fresh=True)
+    assert "barred" in t["ids"]["texture"] and "barsmasked" not in t["ids"]["texture"], t["ids"]["texture"]
+    print("videos' bars tier OK")
+
     # ---- before it's meshed, a harvest's photos kept before the CLIP check are judged by it, other verdicts standing
     pid = "punclipped"
     asked = []

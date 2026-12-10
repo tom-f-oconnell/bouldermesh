@@ -113,6 +113,7 @@ import links as links_mod  # noqa: E402
 import thumbs as thumbs_mod  # noqa: E402
 import joinmodels  # noqa: E402
 import limbmask  # noqa: E402
+import barmask  # noqa: E402
 import meshinputs  # noqa: E402
 import memreport  # noqa: E402
 import meshmetrics  # noqa: E402
@@ -8225,7 +8226,8 @@ def startup_records() -> None:
     """What the server works out of the meshes as it starts, one after another, each only for those it hasn't yet: what
     they were made from, what made them, whether OpenMVS cropped them, whether they placed photos collapsed. The admin
     page's out-of-date counts, and their buttons, wait for all of it (_records_state). Then, not waited for, which
-    meshes' people masks miss their limbs (limbs_existing_meshes())."""
+    meshes' people masks miss their limbs (limbs_existing_meshes()), and which were textured from videos' bars
+    (bars_existing_meshes())."""
     _records_state["state"] = "running"
     try:
         for step in (inputs_existing_meshes, pipeline_existing_meshes, roi_existing_meshes, collapsed_existing_meshes):
@@ -8237,7 +8239,8 @@ def startup_records() -> None:
         _records_state["state"] = "done"
         tiers_changed()
         climbers_changed()
-        threading.Thread(target=limbs_existing_meshes, name="limbs", daemon=True).start()    # minutes: not waited for
+        threading.Thread(target=lambda: (limbs_existing_meshes(), bars_existing_meshes()), name="limbs",
+                         daemon=True).start()    # minutes: not waited for
 
 
 def limbs_check(mid: str, queue: bool = True) -> int | None:
@@ -8282,6 +8285,64 @@ def limbs_existing_meshes() -> int:
             n += limbs_check(m["id"]) is not None
         except Exception as e:  # noqa: BLE001 - only this mesh's
             print(f"{m['id']}: its climbers' limbs: {type(e).__name__}: {e}", flush=True)
+    if n:
+        tiers_changed()
+    return n
+
+
+def bars_check(mid: str, queue: bool = True) -> int | None:
+    """How many of a mesh's placed photos have bars round their picture (barmask.py: a video's blurred or black sides),
+    kept in its inputs.json ("bars": {v, n, asked}); and, where that's any and it wasn't textured with them masked, it
+    queued to be textured again (low), once for each barmask.VERSION. A video's frames all have its bars or none, so
+    only its first and last placed frames are looked at. None where that can't be told: no photos here."""
+    mesh_dir = MESHES / mid
+    m = q("SELECT source, replaced_by FROM meshes WHERE id=?", mid, one=True)
+    rec = meshinputs.load(mesh_dir)
+    if not m or m["replaced_by"] or not m["source"].startswith("project:") or rec is None or rec.get("kind") == "rest":
+        return None
+    got = rec.get("bars") or {}
+    if got.get("v") != barmask.VERSION:
+        try:
+            placed = sorted({c["name"] for c in json.loads((mesh_dir / orientation.CAMERAS_FILE).read_text())})
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        photos = PROJECTS / m["source"].split(":", 1)[1] / "photos"
+        videos: dict[str, list[str]] = {}
+        for name in placed:
+            vid = re.fullmatch(r"(yt_[0-9a-f]+)_\d+\.\w+", name)
+            videos.setdefault(vid[1] if vid else name, []).append(name)
+        import cv2
+        n, seen = 0, False
+        for frames in videos.values():
+            for name in dict.fromkeys((frames[0], frames[-1])):
+                gray = cv2.imread(str(photos / name), cv2.IMREAD_GRAYSCALE)
+                seen |= gray is not None
+                if gray is not None and barmask.bars(gray):
+                    n += len(frames)
+                    break
+        if not seen:        # in the backup: told when they're back
+            return None
+        got = {"v": barmask.VERSION, "n": n}
+        rec = meshinputs.save(mesh_dir, {**rec, "bars": got})
+    if queue and got["n"] and ((rec.get("texture") or {}).get("bars") or 0) < barmask.VERSION \
+            and got.get("asked") != barmask.VERSION and (mesh_dir / reconstruction.FILE).exists():
+        queue_texture_again(mid, low=True)
+        meshinputs.save(mesh_dir, {**rec, "bars": {**got, "asked": barmask.VERSION}})
+    return got["n"]
+
+
+def bars_existing_meshes() -> int:
+    """bars_check() each current mesh not yet checked under barmask.VERSION, at low priority, queueing to be textured
+    again those whose photos have bars. Returns how many were checked."""
+    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
+    n = 0
+    for m in background.each("Videos' bars in meshes' textures", q("SELECT id FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%'")):
+        if ((meshinputs.load(MESHES / m["id"]) or {}).get("bars") or {}).get("v") == barmask.VERSION:
+            continue
+        try:
+            n += bars_check(m["id"]) is not None
+        except Exception as e:  # noqa: BLE001 - only this mesh's
+            print(f"{m['id']}: its videos' bars: {type(e).__name__}: {e}", flush=True)
     if n:
         tiers_changed()
     return n
@@ -8557,8 +8618,8 @@ def mesh_tiers(fresh: bool = False) -> dict:
     """The current meshes areas and projects made, by what's out of date: made under older rules (MESH_RULES: remade
     as their areas run), by an older pipeline (pipeline.PIPELINE_VERSION), from the CPU's SIFT for a reason other than
     its being judged better (pipeline.fallback_tier()), textured by an older texturing (pipeline.TEXTURE_VERSION, or
-    without the people's limbs limbmask.py would mask more of; only those whose reconstruction was kept can be textured
-    again), and with new photos they weren't made from. A mesh is
+    without the people's limbs limbmask.py would mask more of, or from videos' bars barmask.py would mask; only those
+    whose reconstruction was kept can be textured again), and with new photos they weren't made from. A mesh is
     counted in the first of rules, pipeline and fallback that it's in; texture, new photos, OpenMVS's cropping, VGGT
     not run where its photos needed it (pipeline.vggt_tier()), other models of its photos that might be joined to its own
     now (joinmodels.could_join(): "split") and photos its filter now rejects (filtered_from(); with
@@ -8609,7 +8670,8 @@ def mesh_tiers(fresh: bool = False) -> dict:
         elif roi.get("affected") and roi.get("kept") != "made":
             cropped.append((m["id"], roi.get("share")))
         if ((tex.get("version") or 0) < pipeline.TEXTURE_VERSION or (rec.get("limbs") or {}).get("adds")
-                and (tex.get("limbs") or 0) < limbmask.VERSION) and rec.get("kind") != "rest":
+                and (tex.get("limbs") or 0) < limbmask.VERSION or (rec.get("bars") or {}).get("n")
+                and (tex.get("bars") or 0) < barmask.VERSION) and rec.get("kind") != "rest":
             if not (MESHES / m["id"] / reconstruction.FILE).exists():
                 unkept += 1
             else:
