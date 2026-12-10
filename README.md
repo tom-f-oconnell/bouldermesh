@@ -1,11 +1,10 @@
-# [boulderme.sh](https://boulderme.sh) — photogrammetry web app for boulders
+# [boulderme.sh](https://boulderme.sh) — making 3D models of boulders
 
 Upload photos or a video, or take them with the capture apps (Android and iPhone: [Phone apps](#phone-apps)) →
 reconstruct a mesh ([COLMAP](https://github.com/colmap/colmap) + [OpenMVS](https://github.com/cdcseacave/openMVS)) → view it in the browser.
-Import climbs from Mountain Project / climbing-history.org / OpenBeta / Kaya, put them on a map, link meshes to
+Import climbs from Mountain Project / climbing-history.org / OpenBeta (or note Kaya links), put them on a map, link meshes to
 the problems on them, and try **rough photogrammetry from publicly available photos**
-of a boulder (source-page photos, Google Images, geotagged Commons/Flickr photos, beta
-video frames).
+of a boulder (source-page photos, beta video frames).
 
 <!-- contents: made by backend/flow.py from the headings; python3 backend/flow.py --write -->
 <details open><summary>Contents</summary>
@@ -549,13 +548,13 @@ mesh from the first photo (tagged `demo`) so every other feature can be exercise
 | | Mountain Project | OpenBeta | Kaya |
 |---|---|---|---|
 | access | public HTML, parsed one page per import | open GraphQL API (`api.openbeta.io`), CC BY-SA data | **none** — JS-only web app, no public API, ToS forbids scraping |
-| problem name / grade / FA / type | ✓ | ✓ | manual / your own export |
+| problem name / grade / FA / type | ✓ | ✓ | entered by hand, or from an export you hold (a pasted link gives only a name guessed from its last part) |
 | coordinates | route-level GPS when set, else the boulder (area) GPS, with elevation | climb-level lat/lng when set, else the parent area | manual |
 | boulder name | lowest area in the breadcrumb (e.g. "Big Columbia Boulder") | parent area with `isBoulder` | manual |
 | photos | user photos (`…/assets/photos/climb/{id}_{size}_{ts}.jpg`; harvest takes `_large_`, ~4× `_medium_`) | user uploads, CC BY-SA | — |
-| videos | the route's beta-video gallery + YouTube/Vimeo links in comments | links found in descriptions | paste a link |
+| videos | the route's beta-video gallery + YouTube/Vimeo links in comments | links found in descriptions | entered by hand, or an export's video links |
 | bulk | Route-Finder CSV export (`cli.py mp-csv <area_id>`, MP's own feature; area coords only) | name search, `cragsNear` proximity search | ask KAYA (support@kayaclimb.com) |
-| cross-refs | `mp_id` | `mp_id` on climbs and areas → MP↔OpenBeta matching | — |
+| cross-refs | `mp_id` | `mp_id` on climbs and areas (kept with each record; `openbeta.find_by_mp_id()` can match an MP climb given its area's name, but nothing calls it yet) | — |
 
 Terms: the Adventure Projects (Mountain Project) terms disallow automated/bulk scraping,
 so that adapter is deliberately low-volume — one page per import, disk cache, robots.txt
@@ -568,7 +567,10 @@ the same requests at the same pace, but done by the time a harvest gets there. *
 imported on its own counts as the area's that lists it, and an area's job that comes to it
 uses its mesh, or carries on from its harvest, rather than doing them again. KAYA's terms
 prohibit scraping and circumventing their app, so the Kaya adapter only records links
-and imports files you already hold.
+and imports files you already hold: a pasted Kaya link becomes a climb named from the link alone, with no grade,
+position, photos or links to other sources. Kaya's photos are its users', not open to use here. OpenBeta's adapter was
+checked against its live API on 2026-12-10 (the Big Columbia Boulder's 9 climbs, with grades, position, MP ids and
+photos); its name search finds areas only, not climbs, and the site itself has imported nothing from it yet.
 
 **climbing-history.org** is a fourth source, for hard climbs anywhere (Mountain Project is thin outside the US). *Import*
 (*Jobs*, *Climbs*) takes a climb's link (`climbing-history.org/climb/826/burden-of-dreams`): its name, grade, crag,
@@ -2587,7 +2589,7 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
                                                         area or grade), with meshes, or whose coordinates look wrong; multi: those
                                                         with more than one mesh first
     GET  /api/climbs/count · GET|PATCH|DELETE /api/climbs/{id}
-    POST /api/climbs/import {url}                       one climb's MP / climbing-history.org / OpenBeta / Kaya URL (areas
+    POST /api/climbs/import {url}                       one climb's MP / climbing-history.org / OpenBeta URL, or a Kaya link (recorded only) (areas
                                                         and lists of the hardest: an area's job)
     POST /api/climbs/search {q, lat, lng, radius_m}     OpenBeta live search
     POST /api/climbs/manual {...} · POST /api/climbs/kaya-export (multipart csv/json)
