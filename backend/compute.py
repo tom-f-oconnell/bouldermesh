@@ -201,7 +201,7 @@ def take_results(back: Path, out_dir: Path, project: Path, result: dict) -> Path
         (project / "masks").mkdir(exist_ok=True)
         for f in (back / "masks").iterdir():
             if f.is_file():
-                os.replace(f, project / "masks" / f.name)
+                shutil.move(str(f), project / "masks" / f.name)
     return out_dir / mesh
 
 

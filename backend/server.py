@@ -2849,7 +2849,7 @@ def pack_away(mid: str, src: Path, textures: list[Path], urgent: bool, preview_f
                     if g.read(3) != b"\xff\xd8\xff":
                         raise RuntimeError("a texture's copy isn't a JPEG")
                 (src.parent / "smaller").mkdir(exist_ok=True)
-                f.replace(src.parent / "smaller" / f.name)
+                offload_mod.move_in(f, src.parent / "smaller" / f.name)
     except Exception:
         shutil.rmtree(back, ignore_errors=True)
         raise
@@ -3125,9 +3125,9 @@ def take_bake(mid: str, src: Path, began: list[int], wants: dict[str, int], out:
             name = copybake.texture_name(src, lod)
             for c in (src.parent / "smaller").glob(f"{Path(name).stem}-[0-9]*.jpg"):
                 c.unlink()
-            (out / name).replace(src.parent / name)
+            offload_mod.move_in(out / name, src.parent / name)
             for part in ("glb", "faces.bin"):
-                (out / f"{lod}.{part}").replace(src.parent / glbpack.DIR / f"{src.stem}.{lod}.{part}")
+                offload_mod.move_in(out / f"{lod}.{part}", src.parent / glbpack.DIR / f"{src.stem}.{lod}.{part}")
             side, copies = shrink_texture(src.parent / name)
             with Image.open(src.parent / name) as im:
                 info["baked"].update({"size": list(im.size), "bytes": {str(s): c.stat().st_size for s, c in copies.items()}})
@@ -16375,8 +16375,8 @@ def take_bowl(out: Path, mid: str) -> dict:
             im.verify()
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"the picture that came back isn't a backdrop's ({e})") from e
-    os.replace(out / bowl_mod.FILE, MESHES / mid / bowl_mod.FILE)
-    os.replace(out / bowl_mod.RECORD, MESHES / mid / bowl_mod.RECORD)
+    offload_mod.move_in(out / bowl_mod.FILE, MESHES / mid / bowl_mod.FILE)
+    offload_mod.move_in(out / bowl_mod.RECORD, MESHES / mid / bowl_mod.RECORD)
     return record
 
 
@@ -16620,12 +16620,12 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
         if not go or go.get("version") != body_mod.VERSION or go.get("url") != asked[k]["url"] or not isinstance(go.get("frames"), list):
             continue
         body_set_aside(d, d / body_mod.GO_FILE.format(key=k))       # made again in place: the one it replaces kept a while
-        os.replace(out / body_mod.GO_FILE.format(key=k), d / body_mod.GO_FILE.format(key=k))
+        offload_mod.move_in(out / body_mod.GO_FILE.format(key=k), d / body_mod.GO_FILE.format(key=k))
         seen = body_mod.SEEN_FILE.format(key=k)
         if not asked[k].get("seen"):        # one it was made again from stays as it is
             body_set_aside(d, d / seen)
             if (out / seen).is_file():
-                os.replace(out / seen, d / seen)
+                offload_mod.move_in(out / seen, d / seen)
         record["goes"][k] = {**info, "made": time.time(), "version": body_mod.VERSION, "url": go["url"], "grips": go.get("grips") or [],
                              "size": go.get("size"), "code": go.get("code"), "poses": poses_hash(mid, go["url"])}
     unseen = {k: str(v)[:300] for k, v in (back.get("failed") or {}).items() if k in asked and asked[k].get("seen") and k in record["goes"]}
@@ -17283,7 +17283,7 @@ def take_made(back: Path, mid: str, kind: str) -> list[str]:
     moved = []
     for f in (back / "out").iterdir() if (back / "out").is_dir() else []:
         if f.is_file() and remote_job.MADE[kind].fullmatch(f.name):
-            os.replace(f, MESHES / mid / f.name)
+            offload_mod.move_in(f, MESHES / mid / f.name)    # a job's folder may be on another disk (to-system-disk.sh)
             moved.append(f.name)
     return moved
 
@@ -26707,8 +26707,8 @@ def draw_away(mid: str, query: str, out: Path, urgent: bool) -> float | None:
                 if f.is_symlink() or im.format != "JPEG" or im.size != size:
                     raise RuntimeError("it isn't a picture of the size asked for")
                 im.load()
-        (back / "out" / thumbs_mod.SMALL_FILE).replace(out.with_name(thumbs_mod.SMALL_FILE))
-        (back / "out" / thumbs_mod.LARGE).replace(out)
+        offload_mod.move_in(back / "out" / thumbs_mod.SMALL_FILE, out.with_name(thumbs_mod.SMALL_FILE))
+        offload_mod.move_in(back / "out" / thumbs_mod.LARGE, out)
         return time.time() - began
     except Exception as e:  # noqa: BLE001 - drawn here instead
         print(f"{mid}: the picture a machine drew wasn't used ({type(e).__name__}: {e})", flush=True)
