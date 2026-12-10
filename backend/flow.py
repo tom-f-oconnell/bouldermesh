@@ -258,14 +258,62 @@ def _q(s: str) -> str:
     return '"' + s.replace('"', "#quot;").replace("<", "#lt;").replace(">", "#gt;") + '"'
 
 
+REPO_README = "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md"
+
+
+def stage_anchor(stage: str) -> str:
+    return f"stage-{stage}"
+
+
 def summary() -> str:
-    """The steps alone in their stages, and what each hands on to: the flow at a glance, without models or triggers."""
+    """The steps alone in their stages, and what each hands on to: the flow at a glance, without models or triggers.
+    Each step links to its stage's details below (where GitHub lets a diagram's links through)."""
     out = ["flowchart TB"]
     for stage, title in STAGES.items():
         out.append(f"  subgraph {_id('st_' + stage)}[{_q(title)}]")
         out += [f"    {_id(s.key)}[{_q(s.name)}]" for s in STEPS if s.stage == stage]
         out.append("  end")
     out += [f"  {_id(s.key)} --> {_id(f)}" for s in STEPS for f in s.feeds]
+    out += [f'  click {_id(s.key)} href "{REPO_README}#{stage_anchor(s.stage)}" "{s.name}: its models and what starts it" _top'
+            for s in STEPS]
+    return "\n".join(out)
+
+
+def stage_models(stage: str) -> str:
+    """A stage's steps with their models inside, in the order they run, and the steps of other stages each hands on
+    to or takes from, as plain boxes."""
+    mine = [s for s in STEPS if s.stage == stage]
+    keys = {s.key for s in mine}
+    other = {f for s in mine for f in s.feeds if f not in keys} | {s.key for s in STEPS if s.key not in keys
+                                                                    and keys & set(s.feeds)}
+    out = ["flowchart TB"]
+    for s in mine:
+        label = f"{s.name} · {s.where}"
+        if s.models:
+            out.append(f"  subgraph {_id(s.key)}[{_q(label)}]")
+            for i, m in enumerate(s.models):
+                shape = f"[{_q(m.name)}]" if m.tool else f"([{_q(m.name)}])"
+                out.append(f"    {_id(s.key)}_m{i}{shape}")
+            for a, b, how in s.steps_in():
+                out.append(f"    {_id(s.key)}_m{a} -->{f'|{_q(how)}|' if how else ''} {_id(s.key)}_m{b}")
+            out.append("  end")
+        else:
+            out.append(f"  {_id(s.key)}[{_q(label)}]")
+    for s in STEPS:
+        if s.key in other:
+            out.append(f"  {_id(s.key)}[{_q(s.name + ' (' + STAGES[s.stage] + ')')}]")
+    for s in STEPS:
+        for f in s.feeds:
+            if s.key in keys or f in keys:
+                out.append(f"  {_id(s.key)} --> {_id(f)}")
+    out.append("  classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030")
+    out.append("  classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a")
+    out.append("  classDef away fill:none,stroke:#888,stroke-dasharray:4 3")
+    ml = [f"{_id(s.key)}_m{i}" for s in mine for i, m in enumerate(s.models) if not m.tool]
+    tools = [f"{_id(s.key)}_m{i}" for s in mine for i, m in enumerate(s.models) if m.tool]
+    for names, cls in ((ml, "ml"), (tools, "tool"), ([_id(k) for k in sorted(other)], "away")):
+        if names:
+            out.append(f"  class {','.join(names)} {cls}")
     return "\n".join(out)
 
 
@@ -337,13 +385,16 @@ def table() -> str:
 
 def render() -> str:
     """README.md's part made from STEPS, between BEGIN and END."""
-    parts = [BEGIN, "", "In short:", "", "```mermaid", summary(), "```", "",
-             "The whole flow, each step's models inside it (purple: learned models; grey boxes: tools and checks without "
-             "one). Arrows: what each hands on to; inside a step, the order its models run in (\"else\": only where the one "
-             "before fell short).", "", "```mermaid", overview(), "```", ""]
+    parts = [BEGIN, "", "In short (a step's box links to its stage below):", "", "```mermaid", summary(), "```", "",
+             "Each stage, opened by its name: first its steps with their models inside (purple: learned models; grey "
+             "boxes: tools and checks without one; dashed: other stages' steps), the arrows inside a step the order its "
+             "models run in (\"else\": only where the one before fell short); then what starts each step (blue: buttons "
+             "and settings, on the admin page or the site; grey: what starts it again, dashed, with when).", ""]
     for stage, title in STAGES.items():
-        parts += [f"**{title}: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what "
-                  "starts it again, dashed, with when.", "", "```mermaid", starts(stage), "```", ""]
+        parts += [f'<a name="{stage_anchor(stage)}"></a>', "<details>", f"<summary><b>{title}</b></summary>", "",
+                  "```mermaid", stage_models(stage), "```", "", "```mermaid", starts(stage), "```", "", "</details>", ""]
+    parts += ["<details>", "<summary><b>Everything in one diagram</b></summary>", "", "```mermaid", overview(), "```",
+              "", "</details>", ""]
     parts += ["Where each runs (a machine: `remote_job.py --task ...`), and what it writes:", "", table(), "", END]
     return "\n".join(parts)
 
