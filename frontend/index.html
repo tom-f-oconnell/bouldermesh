@@ -9906,7 +9906,9 @@ function meshScrollRestore(){
 function renderMeshes(filter = true){
   meshScrollMark();
   // a capture taken to add holds to a gym's library: its holds are on the gym's page, its mesh only kept
-  const listed = meshesCache.filter(m => !m.gym_holds);
+  // and one to be split into tiles, too big to see whole on many devices till it is (server.py's tiles_coming()): only a
+  // link opens it, for editors (visitors aren't sent it)
+  const listed = meshesCache.filter(m => !m.gym_holds && !m.tiles_coming);
   const el = $('#meshes'); el.innerHTML = listed.length ? '' : '<div class="status">No meshes yet.</div>';
   const older = listed.filter(m => m.replaced_by).length;
   const all = listed.filter(m => $('#m-older').checked || !m.replaced_by);
@@ -14457,7 +14459,7 @@ function randomMesh(ev){
   return guardedPress(ev, async () => {
     const card = meshesCache?.length ? null : await listedWithCard('a random mesh');
     try {
-      const current = (meshesCache || []).filter(m => !m.replaced_by && !m.demo);
+      const current = (meshesCache || []).filter(m => !m.replaced_by && !m.demo && !m.tiles_coming);
       if (!current.length) return toast('No meshes yet.');
       const m = pickWeighted(current.length > 1 ? current.filter(m => m.id !== lastRandom) : current);   // not the same one twice running
       lastRandom = m.id;

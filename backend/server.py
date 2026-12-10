@@ -3167,6 +3167,19 @@ _tiles_now: dict[str, float] = {}
 _tiles_failed = failmemo.Failed(DATA / "failed-tiles.json", tiles_mod.TILES)    # meshes whose tiles failed, and the version of the GLB they failed for
 
 
+def tiles_coming(mid: str) -> bool:
+    """Whether a mesh is to be split into tiles and isn't yet: its tiles queued or being made (queue_tiles()), or its
+    textures being grouped by place first (repack_rank()), which they follow. Till then it's left out of the lists
+    (_mesh_list()): seen whole, an 8M-face gym wall held 2.2 GB in a laptop's background tab till Linux killed it (Dec
+    10, 2026). From what the queues hold, so nothing is read."""
+    if mid in _tiles_busy:
+        return True
+    if mid not in _repack_busy:
+        return False
+    group, faces = repack_rank(mid)
+    return group == 0 and -faces >= tiles_mod.LEAST
+
+
 def tiles_wanted(mid: str) -> Path | None:
     """A mesh's GLB, if it's to be tiled (tiles.wanted()) and its tiles aren't made of it as it is now. Not while its
     textures are hidden (an untextured mesh's tiles would be another mesh's)."""
@@ -21595,6 +21608,11 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
     rows = q("SELECT * FROM meshes ORDER BY created DESC")
     if not editor:    # hidden as failures (hide_mesh()): only editors see them, tagged so
         rows = [r for r in rows if not r["hidden"]]
+    # to be split into tiles (tiles_coming()): left out for visitors, and out of editors' list and Random (tagged so)
+    rows = [r for r in rows if editor or r["replaced_by"] or not tiles_coming(r["id"])]
+    for r in rows:
+        if editor and not r["replaced_by"] and tiles_coming(r["id"]):
+            r["tiles_coming"] = True
     if waiting:     # kept back: not yet approved, of no climbing area, or the owner's alone
         rows = [r for r in rows if may_see(waiting.get(r["id"]), me)]
         unapproved = unapproved_meshes()

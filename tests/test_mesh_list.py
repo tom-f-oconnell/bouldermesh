@@ -186,6 +186,16 @@ def answer_forgets() -> None:
         server.forget_mesh_list = real
     assert [o[0] for o in order] == ["forget", "answer", "answer", "answer"], order
 
+    # a mesh to be split into tiles: its tiles queued, or its textures being grouped by place first (a big one's alone)
+    real_rank = server.repack_rank
+    server.repack_rank = lambda mid: {"g": (0, -server.tiles_mod.LEAST), "small": (0, -10), "plain": (1, -10**7)}[mid]
+    try:
+        server._tiles_busy.add("t"); server._repack_busy.update({"g", "small", "plain"})
+        assert [server.tiles_coming(m) for m in ("t", "g", "small", "plain", "none")] == [True, True, False, False, False]
+    finally:
+        server.repack_rank = real_rank
+        server._tiles_busy.discard("t"); server._repack_busy.difference_update({"g", "small", "plain"})
+
 
 if __name__ == "__main__":
     main()
