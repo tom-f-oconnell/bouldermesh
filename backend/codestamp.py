@@ -50,10 +50,10 @@ ALSO = {"seen": ("body", "looking")}
 # killed for memory; on Linux all is read and counted as before.
 # a413e0d8a26b and 89103328c460 are from before SAM's body model (MHR) ran on a Mac's CPU beside the rest on its GPU,
 # and a device's failure was logged whole (Dec 9, 2026): on CUDA it runs as before.
-SAME: dict[str, set[str]] = {"found": {"cc9d351d820d", "faf22e56310c", "8507d4dfa441", "3ec11b79931f"},
-                             "body": {"5489af37a00a", "30bf379c4864", "33f4985360c9", "c62e4b415e5e", "d9871ad9699e", "45d5e86493db",
+SAME: dict[str, set[str]] = {"found": {"cc9d351d820d", "377aebb56501", "faf22e56310c", "8507d4dfa441", "3ec11b79931f"},
+                             "body": {"5489af37a00a", "c99fd4dc722d", "30bf379c4864", "33f4985360c9", "c62e4b415e5e", "d9871ad9699e", "45d5e86493db",
                                       "8393a480ad37", "7230ee8fa299", "17903c2c00ba", "a413e0d8a26b", "4e642ab902cc"},
-                             "seen": {"@@FIRST@@", "21ae8d5e4a4e", "397410434c77", "411102ed66ef", "2d3df226633b", "8f9a3ac347f3", "8f7c53895317", "24c538410cf3", "89103328c460", "60f80e59712b"}}
+                             "seen": {"@@FIRST@@", "21ae8d5e4a4e", "c003f173c3ac", "397410434c77", "411102ed66ef", "2d3df226633b", "8f9a3ac347f3", "8f7c53895317", "24c538410cf3", "89103328c460", "60f80e59712b"}}
 _SKIP = ("ctx", "type_comment", "kind")
 
 

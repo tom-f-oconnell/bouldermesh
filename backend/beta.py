@@ -338,7 +338,8 @@ def geometry_or_copy(mesh_dir: Path):
     import glbpack
     import meshclean
     try:
-        return (*geometry(mesh_dir), None)
+        with meshclean.quietly():
+            return (*geometry(mesh_dir), None)
     except MemoryError:
         src = meshclean.mesh_file(mesh_dir)
         for lod in ("middle", "preview"):

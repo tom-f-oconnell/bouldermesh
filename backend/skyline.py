@@ -174,11 +174,12 @@ def mesh_points(mesh_dir: Path):
     f = meshclean.mesh_file(mesh_dir)
     if f is None:
         return None
-    j, bufs = meshclean._read_glb(f)
-    V, F, _ = meshclean._geometry(j, bufs)
+    V, F, origin = beta.geometry_or_copy(mesh_dir)     # its copy for phones, if it's too big to read here
     clean = meshclean.load(mesh_dir)
     if clean and clean.get("removed") and (mesh_dir / meshclean.FACES_FILE).exists():
         labels = np.frombuffer((mesh_dir / meshclean.FACES_FILE).read_bytes(), {2: "<u2", 4: "<u4"}[clean["label_bytes"]])
+        if origin is not None:
+            labels = labels[origin]
         V = V[np.unique(F[~np.isin(labels, clean["removed"])])]
     return V[np.random.default_rng(0).choice(len(V), min(len(V), 60000), replace=False)]
 

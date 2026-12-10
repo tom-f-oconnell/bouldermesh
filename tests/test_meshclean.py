@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import pathlib
@@ -155,7 +156,21 @@ with tempfile.TemporaryDirectory() as td:
         finally:
             meshclean.memory_free = free
             meshclean.on_too_big = None
-        assert told == [d2 / "mesh.glb"], "whatever step wanted it, the server is told"
+        assert told == [], "refused only for want of what's free now: not told of"
+        meshclean.on_too_big = lambda path, why: told.append(path)
+        meshclean.READ_MOST = 100_000
+        try:
+            for quiet in (True, False):
+                try:
+                    with meshclean.quietly() if quiet else contextlib.nullcontext():
+                        meshclean.check_room(d2 / "mesh.glb")
+                    raise AssertionError("read a mesh over READ_MOST")
+                except MemoryError as e:
+                    assert "any one read may take" in str(e), e
+                assert told == ([] if quiet else [d2 / "mesh.glb"]), "over READ_MOST, the server is told, unless the step has a copy to turn to"
+        finally:
+            meshclean.READ_MOST = None
+            meshclean.on_too_big = None
         assert meshclean.load(d2) is None and not (d2 / meshclean.FACES_FILE).exists()
         assert meshclean.clean(d2, logged.append)["faces"] == 5448, "with the memory free, it's cleaned"
 

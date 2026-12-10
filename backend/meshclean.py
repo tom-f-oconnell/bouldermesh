@@ -51,7 +51,7 @@ MENDED_FILE = "cleanup-mended.json"     # (apart from the cleanup, so that one w
 MEND_MOST = 20       # faces: the most a piece the rule hid may have for mend() to show it as part of the surface it's in
 MEND_NEAR = 0.05     # a corner this share of the median edge from a shown one is in the same place, for mend()
 MEND_SHARE = 0.5     # and a piece whose corners are this share or more so is part of that surface
-on_too_big: Callable[[Path, str], None] | None = None     # told of each GLB refused by check_room(): the path, and why
+on_too_big: Callable[[Path, str], None] | None = None     # told of each GLB check_room() refuses as over READ_MOST: the path, and why
 BYTES_PER_FACE = 300  # what finding a mesh's pieces needs at its peak, measured, besides the GLB read whole
 READ_MOST: int | None = None  # bytes: the most one read may need (room()), whatever's free; the server sets it, machines don't
 CLAIM_OVER = 200 * 2**20     # bytes: a read needing this much or more is claimed (room()) for CLAIM_FOR seconds
@@ -156,17 +156,39 @@ def room(need: int, faces: int, claim: bool = True) -> str | None:
     return None
 
 
+def _need(path: Path) -> tuple[int, int]:
+    """What finding a GLB's pieces needs at its peak, in bytes, and its faces."""
+    faces = faces_in(path)
+    return path.stat().st_size + faces * BYTES_PER_FACE, faces
+
+
 def too_big(path: Path, claim: bool = False) -> str | None:
     """Why a GLB is too big to find its pieces here without running out of memory (room()), or None if it isn't.
     claim: as room()'s, for a caller about to read it (check_room()); a question of where to do a step claims nothing."""
-    faces = faces_in(path)
-    return room(path.stat().st_size + faces * BYTES_PER_FACE, faces, claim)
+    return room(*_need(path), claim)
+
+
+_quiet = threading.local()
+
+
+@contextlib.contextmanager
+def quietly():
+    """check_room() tells on_too_big of nothing in this thread meanwhile: for a caller with somewhere else to turn."""
+    was = getattr(_quiet, "on", False)
+    _quiet.on = True
+    try:
+        yield
+    finally:
+        _quiet.on = was
 
 
 def check_room(path: Path) -> None:
-    """Raise MemoryError, telling on_too_big first, if a GLB is too big to read and work on here (too_big())."""
-    if why := too_big(path, claim=True):
-        if on_too_big:
+    """Raise MemoryError if a GLB is too big to read and work on here (too_big()); telling on_too_big first if it's over
+    READ_MOST, as it then always will be. One refused only for want of what's free now isn't told of: other reads just
+    begun claim it all for a while, and 390 meshes of 0.1-3M faces were told of as too big in two days (Dec 10, 2026)."""
+    need, faces = _need(path)
+    if why := room(need, faces, True):
+        if on_too_big and READ_MOST is not None and need > READ_MOST and not getattr(_quiet, "on", False):
             try:
                 on_too_big(path, why)
             except Exception:  # noqa: BLE001 - only the telling is lost

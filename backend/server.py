@@ -15867,17 +15867,18 @@ _ground_lock = threading.Lock()
 @one_big
 def find_ground(mid: str, pid: str | None) -> None:
     """Find the ground by a capture's mesh (ground.py), from the points its phone tracked, unless that's known: for where the
-    viewer's person stands. Nothing that goes wrong with it matters to the mesh. One at a time: reading a big mesh takes memory."""
+    viewer's person stands. Nothing that goes wrong with it matters to the mesh. One at a time: reading a big mesh takes memory.
+    Of its copy for phones where it's too big to read here: 20,000 of its faces are all it takes."""
     d = MESHES / mid
     if not pid or not (PROJECTS / pid / CAPTURE_POINTS_FILE).exists() or ground_mod.load(d):
         return
     try:
         with _ground_lock:
             import numpy as np
-            pos, faces = meshclean._geometry(*meshclean._read_glb(meshclean.mesh_file(d)))[:2]
+            pos, faces, origin = beta_mod.geometry_or_copy(d)     # its copy for phones, if it's too big to read here
             faces = np.asarray(faces).reshape(-1, 3)
-            kept = scale_mod.kept_faces(d, len(faces))
-            faces = faces if kept is None else faces[kept]
+            kept = scale_mod.kept_faces(d, len(faces) if origin is None else meshclean.faces_in(meshclean.mesh_file(d)))
+            faces = faces if kept is None else faces[kept if origin is None else kept[origin]]
             V = np.asarray(pos)[faces[::max(1, len(faces) // 20000), 0]]
             del pos, faces, kept
             rec = ground_mod.find(d, PROJECTS / pid, V)
@@ -27812,9 +27813,9 @@ _too_big_lock = threading.Lock()
 
 
 def too_big_here(path: Path, why: str) -> None:
-    """meshclean.on_too_big: a mesh too big for this server's memory was left unread, by whatever step wanted it, rather than
-    have the server killed for running out (and again at every start). Logged each time; the admin's phone is told once a
-    mesh file, as the steps that read it (its cleanup, ground, backdrop...) are then left undone for it."""
+    """meshclean.on_too_big: a mesh too big for any one read here (READ_MOST) was left unread, by a step with no copy of it
+    to turn to (meshclean.quietly()), rather than have the server killed for running out (and again at every start).
+    Logged each time; the admin's phone is told once a mesh file, as that step is then left undone for it."""
     print(f"too big to read here: {path} ({why}); the step that wanted it is left undone", flush=True)
     st = path.stat()
     key, mark = str(path), [st.st_size, int(st.st_mtime)]
@@ -27833,8 +27834,8 @@ def too_big_here(path: Path, why: str) -> None:
     except ValueError:
         which = str(path)
     TOO_BIG_NOTES.add("A mesh too big for the server's memory",
-                      f"{which}: {why}. Steps that read the whole mesh here (cleanup, ground, backdrop, ...) are skipped "
-                      f"for it, so the server isn't killed for running out of memory.")
+                      f"{which}: {why}. A step that reads the whole mesh here, with no smaller copy of it to use, was left "
+                      f"undone for it, so the server isn't killed for running out of memory.")
 
 
 # many meshes can be told of at once (a start's reads all at a time): dozens of notifications used up ntfy.sh's allowance

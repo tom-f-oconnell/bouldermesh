@@ -109,12 +109,13 @@ def mesh_points(mesh_dir: Path, most: int = MAX_POINTS, seed: int = 0):
     """The mesh's vertices, less those only of pieces its cleanup hides (which are mostly scraps of the surroundings,
     for the bowl to show), thinned to most at most."""
     import numpy as np
+    import beta
     import meshclean
     path = meshclean.mesh_file(mesh_dir)
     if not path:
         raise Unusable("it has no mesh to read")
     try:
-        V, F, _ = meshclean._geometry(*meshclean._read_glb(path))
+        V, F, origin = beta.geometry_or_copy(mesh_dir)     # its copy for phones, if it's too big to read here
     except (ValueError, MemoryError) as e:
         raise Unusable(f"its mesh can't be read ({e})") from e
     V = np.asarray(V, np.float64)
@@ -122,6 +123,7 @@ def mesh_points(mesh_dir: Path, most: int = MAX_POINTS, seed: int = 0):
     try:
         if rec and rec.get("removed") and (mesh_dir / meshclean.FACES_FILE).exists():
             labels = meshclean._read_labels(mesh_dir, rec)
+            labels = labels if origin is None else labels[origin]
             if len(labels) == len(F):
                 used = np.zeros(len(V), bool)
                 used[F[~np.isin(labels, list(rec["removed"]))].ravel()] = True

@@ -180,8 +180,13 @@ with tempfile.TemporaryDirectory() as td:
     import beta  # noqa: E402
     real_geometry = beta.geometry
     beta.geometry = lambda mesh_dir: (_ for _ in ()).throw(MemoryError("too big"))
+    import bowl  # noqa: E402
+    import skyline  # noqa: E402
     try:
         GV, GF, gorigin = beta.geometry_or_copy(d)
+        # as the skyline and the backdrop read it, its cleanup's hidden faces left out by the GLB's faces they come from
+        for got in (skyline.mesh_points(d), bowl.mesh_points(d)):
+            assert len(got) and np.isin(got.astype(np.float32).view("V12"), MV.astype(np.float32).view("V12")).all()
     finally:
         beta.geometry = real_geometry
     assert GF.shape == MF.shape and np.array_equal(gorigin, morigin)
