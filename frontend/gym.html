@@ -465,7 +465,8 @@ function card(h, i, editor) {
   const when = t => new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const made = editor && h.made?.at ? `Found ${when(h.made.at)}${h.made.mesh ? ` in mesh ${h.made.mesh}` : ''}${h.made.code ? ` (build ${h.made.code.slice(0, 7)})` : ''}` : '';
   const said = editor && st !== 'shown' && h.state_said?.at ? `<div class="mute" style="font-size:12px">${st === 'deleted' ? 'Deleted' : 'Hidden'}${h.state_said.by ? ` by ${esc(h.state_said.by)}` : ''}, ${when(h.state_said.at)}</div>` : '';
-  return `<div class="card${st === 'shown' ? '' : ' put'}${editor ? ' pickable' : ''}" data-i="${i}"${made ? ` title="${esc(made)}"` : ''}><canvas width="8" height="8"></canvas><div class="body">${about(h)}${waiting}${said}</div>${tools}</div>`;
+  const coarse = editor && h.coarse != null ? `<div class="mute" style="font-size:12px" title="Model faces for each square centimetre of the hold's footprint: under 60 is hidden as coarse">${h.coarse} faces/cm²${h.kept ? ', shown by an editor' : ''}</div>` : '';
+  return `<div class="card${st === 'shown' ? '' : ' put'}${editor ? ' pickable' : ''}" data-i="${i}"${made ? ` title="${esc(made)}"` : ''}><canvas width="8" height="8"></canvas><div class="body">${about(h)}${waiting}${said}${coarse}</div>${tools}</div>`;
 }
 let TYPES = [];
 const typeOptions = h => `<option value="auto"${h.typed ? '' : ' selected'}>${esc(TYPE_ONE[h.type_auto])} (by its shape)</option>` + TYPES.filter(([t]) => t !== 'unsorted').map(([t]) => `<option value="${t}"${h.typed && h.type === t ? ' selected' : ''}>${esc(TYPE_ONE[t])}</option>`).join('');
@@ -481,17 +482,34 @@ function grouped(holds, lib, editor) {
     }).join('');
   }).join('');
 }
+// Holds by when they were added to the library (the hour of the look-over that found them), newest first: each group
+// with a button that picks all of it, so what's said of one look-over's holds is said at once
+const addedHour = h => h.made?.at ? Math.floor(h.made.at / 3600) : -1;
+function byAdded(holds, lib) {
+  const hours = [...new Set(holds.map(addedHour))].sort((a, b) => b - a);
+  return hours.map(hr => {
+    const these = holds.filter(h => addedHour(h) === hr), ix = these.map(h => lib.indexOf(h)).join(',');
+    const said = hr < 0 ? 'When added not known' : `Added ${new Date(hr * 3600e3).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric' })}`;
+    return `<div class="colour">${esc(said)} (${these.length}) <button data-pick="${ix}" title="Pick these holds, to hide, show, delete, mark bad or sort them all at once">Pick these</button></div>
+      <div class="grid">${these.map(h => card(h, lib.indexOf(h), true)).join('')}</div>`;
+  }).join('');
+}
+const pickAll = (holds, lib) => holds.length ? ` <button data-pick="${holds.map(h => lib.indexOf(h)).join(',')}" title="Pick all of these holds">Pick all ${holds.length}</button>` : '';
 function libraryHtml(g) {
-  const of = st => g.library.filter(h => (h.state || 'shown') === st), shown = of('shown'), hidden = of('hidden'), deleted = of('deleted');
+  const of = st => g.library.filter(h => (h.state || 'shown') === st), shown = of('shown'), deleted = of('deleted');
+  const coarse = of('hidden').filter(h => h.state_said?.rule), hidden = of('hidden').filter(h => !h.state_said?.rule);
   if (!g.library.length) return `<p class="mute">No holds yet: they come from ${isBoard ? 'gym captures said to be of this board' : 'this gym\'s captures'}, once meshed.</p>`;
   return `${g.editor ? `<div id="bulk"><span id="picked" class="mute">Shift-click or long-press holds to hide, show, delete, mark bad or sort several at once.</span>
       <span id="bulkdo" hidden><button data-do="hidden">Hide</button> <button data-do="shown">Show</button> <button data-do="deleted">Delete</button> <button data-bad title="Not good holds: deleted, with why (optional) said next">Bad…</button>
       <select id="bulktype"><option value="">Sort as…</option><option value="auto">by its shape</option>${TYPES.filter(([t]) => t !== 'unsorted').map(([t]) => `<option value="${t}">${esc(TYPE_ONE[t])}</option>`).join('')}</select>
       <button id="unpick">Pick none</button></span></div>` : ''}
     ${grouped(shown, g.library, g.editor) || '<p class="mute">None shown.</p>'}
-    ${hidden.length ? `<h2>Hidden holds <small class="mute">(${hidden.length}): only editors see these</small></h2>${grouped(hidden, g.library, true)}` : ''}
-    ${deleted.length ? `<details style="margin-top:22px"><summary><b>Deleted holds</b> <span class="mute">(${deleted.length}): nobody else sees these, and nothing uses them</span></summary>
-      <div class="grid" style="margin-top:8px">${deleted.map(h => card(h, g.library.indexOf(h), true)).join('')}</div></details>` : ''}`;
+    ${hidden.length ? `<h2>Hidden holds <small class="mute">(${hidden.length}): only editors see these</small>${pickAll(hidden, g.library)}</h2>${grouped(hidden, g.library, true)}` : ''}
+    ${coarse.length ? `<details style="margin-top:22px"><summary><b>Coarse holds</b> <span class="mute">(${coarse.length}): hidden by themselves, as their models have under
+      60 faces to a square centimetre (the mesh was too coarse there to show a hold's shape). Only editors see them; one shown stays shown</span>${pickAll(coarse, g.library)}</summary>
+      ${byAdded(coarse, g.library)}</details>` : ''}
+    ${deleted.length ? `<details style="margin-top:22px"><summary><b>Deleted holds</b> <span class="mute">(${deleted.length}): nobody else sees these, and nothing uses them</span>${pickAll(deleted, g.library)}</summary>
+      ${byAdded(deleted, g.library)}</details>` : ''}`;
 }
 async function gymPage(id) {
   const g = await api(`/api/gyms/${id}`);
@@ -584,6 +602,14 @@ function wireLibrary(g, again) {
   if (bulkBad) bulkBad.onclick = () => bad([...document.querySelectorAll('.card.picked')].map(c => g.library[+c.dataset.i]));
   if ($('#bulktype')) $('#bulktype').onchange = () => { if ($('#bulktype').value) say(picked(), { type: $('#bulktype').value }); };
   if ($('#unpick')) $('#unpick').onclick = () => { document.querySelectorAll('.card.picked').forEach(c => { c.classList.remove('picked'); }); showPicked(); };
+  // a group's Pick button: all of its holds picked (or, all picked already, unpicked)
+  document.querySelectorAll('button[data-pick]').forEach(b => { b.onclick = ev => {
+    ev.preventDefault(); ev.stopPropagation();      // in a <summary>: not opened or closed by it
+    const cards = b.dataset.pick.split(',').map(i => document.querySelector(`.card[data-i="${i}"]`)).filter(Boolean);
+    const all = cards.every(c => c.classList.contains('picked'));
+    cards.forEach(c => c.classList.toggle('picked', !all));
+    showPicked();
+  }; });
   // each card's picture, as it comes into view
   const todo = [];
   let busy = false;

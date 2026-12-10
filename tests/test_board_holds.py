@@ -392,4 +392,22 @@ def fetch(path, token=None):
     except urllib.error.HTTPError as err:
         return err.code, b""
 assert fetch(h["was"][0]["glb"], "s3cret") == (200, holdlib.was_path(bdir, one, v_now - 1).read_bytes()) and fetch(h["was"][0]["glb"])[0] in (401, 403, 404)
+# coarse models: the startup pass hides them as the coarse check, and the page tells them apart for an editor
+lib = holdlib.Library(bdir)
+for x in lib.holds:
+    x.pop("coarse_v", None)
+lib.save()      # (with the made-up models' density far over 1, nothing's hidden)
+free = [x["id"] for x in holdlib.Library(bdir).holds if not (holdtypes.marks(bdir).get(x["id"]) or {}).get("state") and x.get("faces")]
+assert free, "some hold to hide"
+was_coarse, holdtypes.COARSE_PER_CM2 = holdtypes.COARSE_PER_CM2, 1e9
+lib = holdlib.Library(bdir)
+for x in lib.holds:
+    x.pop("coarse_v", None)
+    x["area_m2"] = x.get("area_m2") or 0.005       # (the made-up entries have none)
+(bdir / holdlib.FILE).write_text(json.dumps({"v": holdlib.VERSION, "holds": lib.holds}))     # as before the check: the startup pass does it
+server._gym_job(("coarse",))
+page = {x["id"]: x for x in call("/api/boards/moonboard", token="s3cret")[1]["library"]}
+assert all(page[i]["state"] == "hidden" and page[i]["state_said"]["rule"] and page[i]["coarse"] is not None for i in free if i in page), [page[i] for i in free if i in page][:1]
+assert call("/api/boards/moonboard/holds", "POST", {"ids": free[:1], "state": "shown"}, "s3cret")[0] == 200 and holdtypes.marks(bdir)[free[0]].get("kept")
+holdtypes.COARSE_PER_CM2 = was_coarse
 print("ok")

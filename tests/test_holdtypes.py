@@ -64,6 +64,23 @@ assert [(x["said"], x["was"]) for x in told] == [({"state": "hidden"}, None), ({
                                                 ({"state": "shown", "type": "auto", "fixed": None}, "deleted"), ({"bad": {}}, None),
                                                 ({"bad": False}, "deleted"), ({"state": "shown"}, "deleted")], told
 assert told[1]["by"]["name"] == "Jo" and told[3]["by"]["name"] == "Ed" and len((gym / holdtypes.MARKS_LOG).read_text().splitlines()) == 8
+# coarse models: hidden by the rule once per model, shown again when fine, never against an editor's say
+cg = pathlib.Path(tempfile.mkdtemp(prefix="bouldermesh-coarse-"))
+ents = [{"id": "c1", "model_v": 1, "faces": 100, "area_m2": 4e-4}, {"id": "f1", "model_v": 1, "faces": 900, "area_m2": 4e-4},
+        {"id": "d1", "model_v": 1, "faces": 50, "area_m2": 4e-4}, {"id": "nm"}]
+holdtypes.mark(cg, ["d1"], state="deleted")
+assert holdtypes.hide_coarse(cg, ents) == {"hidden": ["c1"], "shown": []} and ents[0]["coarse"] == 25.0 and "coarse" not in ents[1] and ents[2]["coarse"] == 12.5
+got = holdtypes.marks(cg)
+assert got["c1"]["state"] == "hidden" and got["c1"]["state_by"]["role"] == "rule" and got["d1"]["state"] == "deleted"
+assert holdtypes.hide_coarse(cg, ents) == {"hidden": [], "shown": []}, "once per model"
+ents[0].update(model_v=2, faces=3000)
+assert holdtypes.hide_coarse(cg, ents) == {"hidden": [], "shown": ["c1"]} and "c1" not in holdtypes.marks(cg) and "coarse" not in ents[0]
+ents[0].update(model_v=3, faces=100)
+assert holdtypes.hide_coarse(cg, ents)["hidden"] == ["c1"]
+holdtypes.mark(cg, ["c1"], state="shown", who={"id": 1, "name": "Ed", "role": "editor"})
+assert holdtypes.marks(cg)["c1"] == {"kept": True}, holdtypes.marks(cg)
+ents[0].update(model_v=4)
+assert holdtypes.hide_coarse(cg, ents)["hidden"] == [], "an editor showed it: kept shown"
 for wrong in ({"state": "gone"}, {"kind": "bucket"}, {"bad": {"reasons": ["meh"]}}, {"bad": {"reasons": "wall"}}):
     try:
         holdtypes.mark(gym, ["aa"], **wrong)

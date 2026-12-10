@@ -30,8 +30,11 @@ from PIL import Image  # noqa: E402
 import beta  # noqa: E402
 import gyms  # noqa: E402
 import holdlib  # noqa: E402
+import holdtypes  # noqa: E402
 import phonedata  # noqa: E402
 import server  # noqa: E402
+
+holdtypes.COARSE_PER_CM2 = 0.0      # the made-up holds' models are coarse: the check's tested in test_holdtypes and test_board_holds
 from gym_fixture import below, front, wall, write_mesh  # noqa: E402
 
 server.init_db()
@@ -281,7 +284,6 @@ for missing in ("/api/meshes/bbbb0000ffff/gym", "/api/gyms/00000000", "/gyms/000
         assert e.code == 404, (missing, e.code)
 # a gym's address is the site's page (with it in the right side, in a frame of its own page, which only this site may frame)
 # ---- holds sorted into types; an editor's marks: hidden, deleted, a type, a volume fixed; the photos a hold is seen in ---------------
-import holdtypes  # noqa: E402
 lib_view = get(f"/api/gyms/{g['id']}")
 assert lib_view["editor"] and [t for t, _ in lib_view["types"]] == list(holdtypes.TYPES) and all(h["type"] in holdtypes.TYPES and h["type"] == h["type_auto"] and h["state"] == "shown" for h in lib_view["library"])
 print("types:", sorted((h["type"], h["type_why"], h["grip"]) for h in lib_view["library"]))

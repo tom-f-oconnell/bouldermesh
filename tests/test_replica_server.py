@@ -29,6 +29,9 @@ import beta  # noqa: E402
 import phonedata  # noqa: E402
 import replica  # noqa: E402
 import server  # noqa: E402
+import holdtypes  # noqa: E402
+
+holdtypes.COARSE_PER_CM2 = 0.0      # the made-up holds' models are coarse: the check's tested in test_holdtypes and test_board_holds
 from gym_fixture import front, wall, write_mesh  # noqa: E402
 
 server.init_db()

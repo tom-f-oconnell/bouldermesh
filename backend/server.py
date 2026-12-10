@@ -5092,6 +5092,12 @@ def _gym_job(job: tuple) -> None:
     if job[0] == "board-holds":
         board_identify(job[1])
         return
+    if job[0] == "coarse":      # every library's holds not yet checked for coarse models (holdtypes.hide_coarse())
+        for d in [GYMS / g["id"] for g in gyms_mod.load(GYMS) if not g.get("demo")] + list(gyms_mod.board_libraries(BOARD_LIBS)):     # a made-up gym's holds aren't
+            lib = holdlib.Library(d)
+            if any(e.get("model_v") and e.get("coarse_v") != e["model_v"] for e in lib.holds):
+                lib.save()
+        return
     if job[0] == "shapes":
         if not _gyms_wanted.empty():       # after what's waiting: it's all done again then
             _gyms_wanted.put(job)
@@ -5485,7 +5491,9 @@ def library_hold(e: dict, mark: dict, sightings: list[dict], lib_dir: Path, glb:
             "type": mark.get("type") or auto, "type_auto": auto, "type_why": why, "typed": bool(mark.get("type")),
             **({"fixed": mark.get("fixed")} if (mark.get("type") or auto) == "volume" else {}),
             **({"state": mark.get("state") or "shown"} if editor else {}),
-            **({"state_said": {"at": mark.get("state_at"), "by": (mark.get("state_by") or {}).get("name")}} if editor and mark.get("state_at") else {}),
+            **({"state_said": {"at": mark.get("state_at"), "by": (mark.get("state_by") or {}).get("name"), "rule": (mark.get("state_by") or {}).get("role") == "rule"}}
+               if editor and mark.get("state_at") else {}),
+            **({"coarse": e["coarse"]} if editor and e.get("coarse") is not None else {}), **({"kept": True} if editor and mark.get("kept") else {}),
             **({"made": {"at": e.get("created"), "code": e.get("code"), "mesh": (e.get("source") or {}).get("mesh")
                          or next((i.get("mesh") for i in e.get("instances") or []), None)}} if editor else {}),
             **({"model": {"v": int(e.get("model_v") or 1), "at": e.get("made_at"), "code": e.get("made_code"), "mesh": (e.get("source") or {}).get("mesh")},
@@ -29954,6 +29962,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=lines_worker, daemon=True, name="climb-lines").start()
     threading.Thread(target=lines_existing_meshes, daemon=True, name="beta-lines-backfill").start()
     threading.Thread(target=gym_worker, daemon=True, name="gyms").start()
+    _gyms_wanted.put(("coarse",))
     threading.Thread(target=board_joint_worker, daemon=True, name="board-joints").start()
     threading.Thread(target=detail_worker, daemon=True, name="board-details").start()
     threading.Thread(target=gym_names_worker, daemon=True, name="gym-names").start()

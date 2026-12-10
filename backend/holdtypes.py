@@ -22,6 +22,12 @@ the gyms' thread writes. A hold's mark keeps who last set its state and when (st
 anything, a restore or a sort undone too, is added to `<gym>/marks.jsonl` (MARKS_LOG: {at, by, ids, said, was: each
 hold's state before}), which nothing takes back either: history() reads a hold's.
 
+**Coarse** (COARSE_PER_CM2): a hold whose model has fewer faces than this for each square centimetre of its footprint
+is of a part of its mesh made too coarse to show its shape (seen from far off): hidden by hide_coarse() (state_by the
+rule, coarse: its faces per cm²) once its model's made, and shown again if a later model is fine enough. An editor who
+shows one keeps it shown (kept). Set from the TB1 labels of Dec 10: the 5 holds editors kept had 65 to 533, and 38 of
+46 labelled rough under 60.
+
 **Upright** (UPRIGHT): the types drawn with their one edge, or the one face a hand grabs, at the top (grip.upright()).
 """
 from __future__ import annotations
@@ -35,6 +41,8 @@ TYPES = ("jug", "crimp", "edge", "pinch", "sloper", "pocket", "chip", "volume", 
 PLURAL = {"jug": "Jugs", "crimp": "Crimps", "edge": "Edges", "pinch": "Pinches", "sloper": "Slopers", "pocket": "Pockets", "chip": "Chips",
           "volume": "Volumes", "unsorted": "Not sorted yet"}
 STATES = ("shown", "hidden", "deleted")
+COARSE_PER_CM2 = 60.0
+RULE = {"id": None, "name": "the coarse check", "role": "rule"}      # who hid a hold hide_coarse() hid
 BAD_REASONS = (("wall", "Wall or floor, not a hold"), ("joined", "Two or more holds as one"), ("part", "Only part of a hold"),
                ("rough", "Model too rough or holey"), ("twice", "A hold already in the library (a doubled or offset copy)"),
                ("elsewhere", "Not of this wall or board (a mat, a person, another wall's)"), ("other", "Something else (see the note)"))
@@ -158,6 +166,8 @@ def mark(gym_dir: Path, ids: list[str], state: str | None = None, kind: str | No
             elif (bad is False or state == "shown") and m.get("bad"):
                 m.pop("bad")
                 cleared.append(hid)
+            if state == "shown" and was == "hidden" and (m.get("state_by") or {}).get("role") == "rule" and (by or {}).get("role") != "rule":
+                m["kept"] = True        # shown by an editor: not hidden again for being coarse
             if m.get("state") != was:
                 m.update(state_at=at, state_by=by)
             if not m.get("state"):
@@ -209,4 +219,40 @@ def history(gym_dir: Path, hid: str) -> list[dict]:
                     out.append({"at": r.get("at"), "by": r.get("by"), "said": r.get("said"), "was": (r.get("was") or {}).get(hid)})
     except OSError:
         pass
+    return out
+
+
+def per_cm2(entry: dict) -> float | None:
+    """A library entry's model's faces for each square centimetre of its footprint; None with no model."""
+    faces, area = entry.get("faces"), entry.get("area_m2")
+    return faces / (area * 1e4) if faces and area else None
+
+
+def hide_coarse(gym_dir: Path, entries: list[dict]) -> dict[str, list[str]]:
+    """Hide the entries whose models are coarse (COARSE_PER_CM2), as the coarse check (RULE), and show again those it hid
+    whose models are fine now. Each entry is looked at once per model (its coarse_v, set here: the caller saves the
+    library). Not one an editor hid, deleted or kept shown. Returns {hidden: ids, shown: ids}."""
+    todo = [e for e in entries if e.get("model_v") and e.get("coarse_v") != e["model_v"]]
+    out = {"hidden": [], "shown": []}
+    if not todo:
+        return out
+    said = marks(gym_dir)
+    for e in todo:
+        e["coarse_v"] = e["model_v"]
+        d, m = per_cm2(e), said.get(e["id"]) or {}
+        if d is None:
+            continue
+        ruled = m.get("state") == "hidden" and (m.get("state_by") or {}).get("role") == "rule"
+        if d < COARSE_PER_CM2 and not m.get("state") and not m.get("kept"):
+            out["hidden"].append(e["id"])
+        elif d >= COARSE_PER_CM2 and ruled:
+            out["shown"].append(e["id"])
+        if d < COARSE_PER_CM2:
+            e["coarse"] = round(d, 1)
+        else:
+            e.pop("coarse", None)
+    if out["hidden"]:
+        mark(gym_dir, out["hidden"], state="hidden", who=RULE)
+    if out["shown"]:
+        mark(gym_dir, out["shown"], state="shown", who=RULE)
     return out

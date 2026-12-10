@@ -1425,7 +1425,9 @@ class Library:
         self._maps: dict[str, dict] = {}
 
     def save(self) -> None:
+        import holdtypes
         self.dir.mkdir(parents=True, exist_ok=True)
+        holdtypes.hide_coarse(self.dir, self.holds)       # models too coarse to show a hold's shape: hidden
         tmp = self.dir / (FILE + ".tmp")
         tmp.write_text(json.dumps({"v": VERSION, "updated": time.time(), "holds": self.holds}))
         tmp.replace(self.dir / FILE)
