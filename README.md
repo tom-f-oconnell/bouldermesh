@@ -1292,6 +1292,12 @@ page of its own, until its Delete. They send it over SSH from any checkout, need
 It goes in `debug/dev/` on the server (`bouldermesh` in `~/.ssh/config`, or `BM_SERVER`); only the admin page serves it. How fast each
 send went, and how its SSH connection did, is kept where it's run: `python3 deploy/show.py --log`.
 
+**A mesh made outside the queue** (an experiment's, on another machine) can be taken in as a project's mesh:
+`python3 deploy/intake.py send <project id> <mesh folder> "Title" --note "how it was made"` copies the folder into
+`debug/intake/` over SSH, and the server takes it in as it would a mesh it made: judged against the project's mesh
+before, which it replaces or becomes an older version of. The folder is one as the pipeline leaves it, with at least
+`mesh.glb` and `reconstruction.tar.gz`; every photo it places must be among the project's. `status` says how it went.
+
 **YouTube for an experiment on another machine** goes through the server's volunteers too, as nothing else may fetch
 it: `python3 deploy/ask.py new "Title" --video <id or address> --search "words"` writes an ask into `debug/asks/` over
 SSH, the server asks its volunteers (after harvests' videos), and `python3 deploy/ask.py get <id> <folder>` copies what
@@ -1968,6 +1974,7 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/devshow.py             the admin page's Dev tab; deploy/show.py puts things on it
     backend/marks.py               areas of meshes editors mark as bad (the editor's Mark bad tool), kept for review
     backend/devasks.py             what the owner's tools ask of volunteers (videos, searches); deploy/ask.py asks and copies
+    backend/devintake.py           meshes made outside the queue, taken in as a project's; deploy/intake.py sends one
     backend/settings.py            the admin page's settings, and credentials kept encrypted
     backend/volunteers.py          volunteers fetching YouTube videos: their tokens, the queue, and their port
     backend/splat.py               splats of the scene around a mesh, for the viewer's Scene background (off: SPLATS=1)
@@ -2217,6 +2224,7 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
     python3 tests/test_devshow.py     # offline: the admin page's Dev tab, and what's put up on it
     python3 tests/test_marks.py       # offline: areas marked bad, from any copy, given back in another's order, ticked off
     python3 tests/test_devasks.py     # offline: asks of volunteers from the owner's tools, their statuses, and deploy/ask.py
+    python3 tests/test_intake.py      # offline: a mesh made outside the queue taken in as a project's, refused or kept as older
     python3 tests/test_boards.py      # offline: a made-up board lined up with its layout from a known camera (experiments/boards)
     python3 tests/test_board_models.py  # offline: a made-up board's heights, its holds cut out by shape, and a board put together again
     python3 tests/test_board_jobs.py  # offline: the boards listed, a layout from a hold table, a job's searches and ranking, /api/boards

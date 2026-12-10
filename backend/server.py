@@ -67,6 +67,7 @@ import admin as admin_mod  # noqa: E402
 import boardholds  # noqa: E402
 import boards as boards_mod  # noqa: E402
 import devasks  # noqa: E402
+import devintake  # noqa: E402
 import devshow  # noqa: E402
 import fullclips  # noqa: E402
 import areamatch  # noqa: E402
@@ -8813,6 +8814,119 @@ def roi_note(mid: str, **how) -> None:
         tiers_changed()
 
 
+def take_in(src: Path):
+    """What stands in for the pipeline where a mesh made outside the queue is taken in (run_reconstruct()'s taken): its
+    folder's files become the new mesh's, linked where they can be and copied where not."""
+    def build(images: Path, work: Path, out_dir: Path, log, use_gpu: bool, **_) -> tuple[Path, bool]:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        n = size = 0
+        for f in sorted(src.iterdir()):
+            if not f.is_file() or f.is_symlink():
+                continue
+            try:
+                os.link(f, out_dir / f.name)
+            except OSError:
+                shutil.copyfile(f, out_dir / f.name)
+            n, size = n + 1, size + f.stat().st_size
+        log(f"== taken in: {n} files ({size / 1e9:.2f} GB) of a mesh made outside the queue (intake {src.parent.name}); nothing built here")
+        return out_dir / devintake.MESH_FILE, False
+    return build
+
+
+def intake_photos(pid: str) -> set[str]:
+    photos = PROJECTS / pid / "photos"
+    return {p.name for p in photos.iterdir() if p.is_file()} if photos.is_dir() else set()
+
+
+def dev_intake_step() -> int:
+    """Meshes made outside the queue and sent with deploy/intake.py (devintake.py): each one whole and not yet looked at
+    is checked against its project, and queued to become its mesh (run_intake()); one whose project has a job going
+    waits for that. One that can't be its project's mesh is refused, saying why, with nothing changed. Returns how many
+    it queued."""
+    root, n = DEBUG / "intake", 0
+    for rec in devintake.due(root):
+        id_, pid = rec["id"], rec["project"]
+        proj = q("SELECT status FROM projects WHERE id=?", pid, one=True)
+        if not proj:
+            devintake.say(root, id_, "refused", error=f"there is no project {pid}")
+            continue
+        if proj["status"] in ("queued", "running") or photos_away(pid):
+            if (devintake.status(root, id_) or {}).get("state") != "waiting":
+                devintake.say(root, id_, "waiting", error="its project has a job going" if proj["status"] in ("queued", "running")
+                              else "its project's photos are in the backup")
+                if proj["status"] not in ("queued", "running"):
+                    try:
+                        need_back([pid], "taking a mesh in")
+                    except (PhotosAway, LostData):
+                        pass
+            continue
+        why = devintake.problem(root / id_ / devintake.MESH, intake_photos(pid))
+        if why:
+            devintake.say(root, id_, "refused", error=why)
+            print(f"intake {id_}: refused ({why})", flush=True)
+            continue
+        devintake.say(root, id_, "queued")
+        append_log(pid, f"-- a mesh made outside the queue is to be taken in as its mesh: {rec['title']}"
+                        + (f" ({rec['by']})" if rec["by"] else "") + (f": {rec['note']}" if rec["note"] else ""))
+        q("UPDATE projects SET status='queued' WHERE id=?", pid, write=True)
+        queue_job({"type": "intake", "pid": pid, "intake": id_})
+        n += 1
+    return n
+
+
+def run_intake(job: dict) -> None:
+    """Take a mesh made outside the queue in as its project's (dev_intake_step() queued it): what its folder lacks of a
+    mesh's records made from its model (devintake.fill()), then all that follows a mesh's making
+    (run_reconstruct()'s taken). Its intake's status says how it ended; its folder is removed once it's a mesh."""
+    root, id_, pid = DEBUG / "intake", job["intake"], job["pid"]
+    src = root / id_ / devintake.MESH
+    log = lambda s: append_log(pid, s)  # noqa: E731
+    was = (devintake.status(root, id_) or {}).get("state")
+    if was in devintake.ENDED:      # asked again after a restart that it had ended before
+        q("UPDATE projects SET status='done' WHERE id=? AND status='queued'", pid, write=True)
+        return
+    before = made_already(pid) if was == "running" else None    # a restart cut it short after its mesh was noted: carried on
+    devintake.say(root, id_, "running")
+    made = None
+    try:
+        if not before:
+            why = devintake.problem(src, intake_photos(pid))
+            if why:
+                raise ValueError(why)
+            filled = devintake.fill(src, intake_photos(pid))
+            if filled:
+                log(f"intake: {', '.join(filled)} made from its kept model, as its folder had none")
+        made = run_reconstruct(pid, internet=True, resume=bool(before), taken=src)
+    except compute.ComputeUnavailable:
+        raise
+    except Exception as e:  # noqa: BLE001: said in its status, and its project as it was
+        log(f"intake: not taken in ({type(e).__name__}: {e})")
+        devintake.say(root, id_, "refused" if isinstance(e, ValueError) else "failed", error=str(e)[:500])
+        q("UPDATE projects SET status=CASE WHEN mesh_id IS NULL THEN 'failed' ELSE 'done' END WHERE id=? AND status IN ('queued','running')",
+          pid, write=True)
+        return
+    if made:
+        current = (q("SELECT mesh_id FROM projects WHERE id=?", pid, one=True) or {}).get("mesh_id")
+        devintake.say(root, id_, "done", mesh=made, current=current,
+                      error=None if current == made else f"mesh {current} stays its project's current one: this is kept as an older version of it")
+        shutil.rmtree(src, ignore_errors=True)
+    else:       # run_reconstruct() said why in its log; a project with a mesh is as it was
+        devintake.say(root, id_, "failed", error=last_failure(pid) or "its project's log says how")
+        q("UPDATE projects SET status='done' WHERE id=? AND status='failed' AND mesh_id IS NOT NULL", pid, write=True)
+
+
+INTAKE_EVERY = 20       # seconds between looks at what the owner's tools sent to be taken in (devintake.py)
+
+
+def dev_intake_worker() -> None:
+    while True:
+        try:
+            dev_intake_step()
+        except Exception as e:  # never let the thread die
+            print(f"intake: {type(e).__name__}: {e}", flush=True)
+        time.sleep(INTAKE_EVERY)
+
+
 def run_kept(job: dict) -> None:
     """Make a mesh again from its cameras as they were (run_reconstruct()'s from_kept), as queue_kept() asked, unless
     something else made it again meanwhile. Where its cameras can't be taken (KeptUnusable: it needs its photos placed
@@ -9631,10 +9745,12 @@ def made_already(pid: str) -> dict | None:
 
 def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = None, resume: bool = False,
                     keep_better: bool = True, add_to: str | None = None, from_kept: str | None = None, fresh: bool = False,
-                    carry: str | None = None) -> str | None:
+                    carry: str | None = None, taken: Path | None = None) -> str | None:
     """Make a project's mesh.
 
     Args:
+        taken: a mesh's folder made outside the queue (devintake.py), whole: it becomes the mesh, with nothing built,
+            and all that follows a mesh's making goes as for one made here.
         resume: carry on from the last step an interrupted run finished, rather than from scratch.
         add_to: a mesh whose model the project's photos it lacks are added to (incremental.py), where it kept its
             reconstruction and features (asked back from the backup first, if offloaded); else every photo is placed.
@@ -9663,7 +9779,7 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
     added_to = None
     try:
         need_back([pid], "meshing it")
-        if not from_kept:   # photos judged before the CLIP check, by it first; not those of cameras taken as they were
+        if not from_kept and not taken:     # photos judged before the CLIP check, by it first; not those of cameras taken as they were
             clip_unchecked(pid, log)
         if (pdir / CAPTURE_FILE).exists():      # photos taken with the app, perhaps to add to a mesh: with that mesh's photos
             added_to = merge_capture(pid, log)
@@ -9680,13 +9796,15 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
             (pdir / MADE_FILE).unlink(missing_ok=True)
         made_before = made_already(pid) if resume else None
         mid = made_before["mesh"] if made_before else new_id()
-        remote = bool(_executor) and (current_worker().remote or not _local_meshing)
-        if not remote and not _local_meshing:
+        remote = not taken and bool(_executor) and (current_worker().remote or not _local_meshing)
+        if not remote and not _local_meshing and not taken:
             raise compute.ComputeUnavailable("this server meshes nothing itself (Reconstructions at once on this server is 0), "
                                              "and no other machines are set up")
-        build = _executor.reconstruct if remote else pipeline.reconstruct
+        build = take_in(taken) if taken else _executor.reconstruct if remote else pipeline.reconstruct
         inputs = (kept_inputs(from_kept) if from_kept else None) or inputs_record(pid, log)
-        if add_to is None and not from_kept and not fresh and not (resume and made_before):
+        if inputs and taken:
+            inputs = {**inputs, "taken": taken.parent.name}     # which intake it came by: nothing here made it
+        if add_to is None and not from_kept and not fresh and not taken and not (resume and made_before):
             add_to = add_default(pid, inputs, log, added_to)
             if add_to:
                 log(f"it has photos mesh {add_to} wasn't made from: they're added to its model, its cameras as they were")
@@ -18812,6 +18930,8 @@ def _run_job(job: dict, low: bool) -> None:
         run_texture_again(job["mid"])
     elif job["type"] == "from-cameras":
         run_kept(job)
+    elif job["type"] == "intake":
+        run_intake(job)
     elif job["type"] == "feed":
         run_feed(job["pid"])
     elif job["type"] == "reconstruct":
@@ -27629,7 +27749,7 @@ RESEARCH_WORK = background.queue("research", "YouTube searched again for areas' 
 # jobs' kinds: those whose project's card shows how far they've got have no bar here, and any other kind gets one by itself
 JOBS_WITH_CARDS = ("reconstruct", "harvest", "retry", "boulder", "feed")
 JOB_LABELS = {"scale": "Meshes' sizes", "texture-again": "Meshes textured again", "retexture": "Textures from only the photos free to copy",
-              "from-cameras": "Meshes made again from their cameras"}
+              "from-cameras": "Meshes made again from their cameras", "intake": "Meshes made elsewhere, taken in"}
 _job_works: dict[str, background.Queue] = {}
 
 
@@ -29065,6 +29185,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=frames_worker, daemon=True).start()
     threading.Thread(target=research_worker, daemon=True, name="youtube-research").start()
     threading.Thread(target=dev_asks_worker, daemon=True, name="dev-asks").start()
+    threading.Thread(target=dev_intake_worker, daemon=True, name="dev-intake").start()
     threading.Thread(target=boards_worker, daemon=True, name="boards").start()
     if DOWNLOAD_AHEAD:
         threading.Thread(target=download_ahead_worker, daemon=True, name="download-ahead").start()

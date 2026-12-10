@@ -24,6 +24,10 @@
   for this Dec 1). It sends over SSH at once, with no deploy. The note says what each column is and which commit, in the
   user's local time. Only what's for them to look at, not every screenshot taken; never secrets or others' private data.
   Delete nothing there: the user does.
+- A mesh made offline in an experiment, to show in the viewer or keep: `python3 deploy/intake.py send <project id>
+  <mesh folder> "Title" --note "how it was made"`, then `status <id>` (over SSH, no token). It becomes the project's
+  mesh as one made there would (or an older version, if it places fewer photos), so it's a change to the live site: only
+  when the user asked for that mesh to go there.
 - YouTube videos, their details or searches for an experiment: ask the server's volunteers with `python3 deploy/ask.py
   new "Title" --video <id> --search "words"`, then `status` and `get <id> <folder>` (it goes over SSH, needs no token,
   and `close <id>` when done). Never fetch from YouTube on hal or the server itself. A volunteer brings 15 videos an hour
