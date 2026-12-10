@@ -501,4 +501,20 @@ with tempfile.TemporaryDirectory() as tmp:
     code, last = Quiet().stream("", ["sh", "-c", "echo before; echo 'FAILED: only 2 image(s)'; exit 1"], "first")
     assert last == "FAILED: only 2 image(s)", last
 print("the tools' own folder and Python, and a crash's last lines OK")
+# --- tools it couldn't fetch are said to the server for TOOLS_RETRY, then not, so that it's told to fetch once more -------
+import time as _time
+
+
+class Unfetched(worker.Worker):
+    def __init__(self):
+        self.unfetched = None
+
+
+u = Unfetched()
+assert u.unfetched_now() == {}
+u.unfetched = (2, _time.time())
+assert u.unfetched_now() == {"unfetched": 2}
+u.unfetched = (2, _time.time() - worker.TOOLS_RETRY - 1)
+assert u.unfetched_now() == {} and u.unfetched is None
+print("tools that couldn't be fetched OK")
 print("ALL WORKER SETUP TESTS PASSED")

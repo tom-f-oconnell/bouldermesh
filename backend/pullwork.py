@@ -809,8 +809,19 @@ class Board:
                 return {"wait": APPROVAL_WAIT, "why": f"nothing for it: {why}"}
             has = native.get("tools") if isinstance(native.get("tools"), list) else []
             if tools["version"] not in has:    # it fetches them, and asks again
-                self._state(m, "idle", f"fetching the tools jobs run with (version {tools['version']})")
-                return {"wait": POLL, "why": f"it needs version {tools['version']} of the tools jobs run with", "tools": tools}
+                # but one that says it couldn't (worker script 59 on: "unfetched", as where a version is deployed before
+                # its build is published) carries on with the newest it has that this build's jobs still run with
+                # (native.py's MAC_TOOLS_OLDEST), or waits, asking again; it tries the fetch again every half hour
+                older = max((v for v in has if isinstance(v, int) and int(tools.get("oldest") or tools["version"]) <= v < tools["version"]),
+                            default=None)
+                if native.get("unfetched") != tools["version"]:
+                    self._state(m, "idle", f"fetching the tools jobs run with (version {tools['version']})")
+                    return {"wait": POLL, "why": f"it needs version {tools['version']} of the tools jobs run with", "tools": tools}
+                if older is None:
+                    why = f"it couldn't fetch version {tools['version']} of the tools jobs run with (not published yet?), and has none they'd run with"
+                    self._state(m, "idle", why)
+                    return {"wait": POLL * 4, "why": f"nothing for it: {why}"}
+                tools = {**tools, "version": older}
         fault = str(client.get("gpu_fault") or "")[:200] or None     # worker script 39 on
         if fault != self._faults.get(m["id"]) and (fault or m["id"] in self._faults):
             if fault:

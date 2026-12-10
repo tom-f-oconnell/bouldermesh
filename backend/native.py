@@ -26,6 +26,11 @@ from pathlib import Path
 # version or patches, a Python package they import), so that a Mac fetches the new build before taking jobs whose
 # code needs it. The build stamps it into tools.json, and names its release by it (macos-tools-v<N>).
 MAC_TOOLS = 2
+# The oldest version this build's jobs still run with, for a Mac that can't fetch MAC_TOOLS's (deployed before its
+# build was published, or its link down): it carries on with what it has, from this version on, less the kinds of job
+# its script knows need a newer (the worker's NATIVE_FROM: bodies need 2). Raise it to MAC_TOOLS when a change to the
+# jobs' code needs the new build for the kinds an older one did; then publish before deploying, or Macs wait.
+MAC_TOOLS_OLDEST = 1
 PLATFORM = "macos-arm64"
 FILE = "tools.json"
 PACKED = "bouldermesh-tools-{platform}-v{version}.tar.gz"     # the build's name, with its SHA-256 in <name>.sha256 beside it
@@ -50,7 +55,7 @@ def offered(image: str | None, where: str | None = None) -> dict:
         if not got:
             return {}
         url = f"https://github.com/{got[1]}/{got[2]}/releases/download/macos-tools-v{MAC_TOOLS}/{name}"
-    return {PLATFORM: {"version": MAC_TOOLS, "url": url}}
+    return {PLATFORM: {"version": MAC_TOOLS, "url": url, "oldest": MAC_TOOLS_OLDEST}}
 
 
 def read(tools: Path) -> dict | None:

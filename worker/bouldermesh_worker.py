@@ -153,12 +153,15 @@ from pathlib import Path
 # 50: --skip-tasks: every kind of job it would take but those, so that kinds added later are taken too
 # 51: meshes a board's holds again at their photos' full size (--task detail), on machines with a GPU
 # 52: --native: jobs without Docker on an Apple Silicon Mac, from tools it fetches and the server's own job code
+# 59: a Mac that can't fetch the tools the server names (not published yet) says so and carries on with those it has,
+#     trying again every half hour, where it stopped asking for work meanwhile
 # 58: a Mac without Docker takes climbers' bodies too, on its own GPU, once it has version 2 of the tools and 16 GB of memory
 # 57: a tools folder that can't be on PATH (a URL given to --native, a ':' in it) is refused, and one remembered is
 #     forgotten; a job's Python is the tools' own, never the account's; a job that dies without saying why sends its last lines
 # 56: an Apple Silicon Mac set up anew runs jobs without Docker (--native) unasked; --setup there says there's nothing to install
 # 53: a Mac's jobs without Docker are fenced off from the account's files by macOS's sandbox, with a home of their own
-VERSION = 58
+VERSION = 59
+TOOLS_RETRY = 30 * 60       # seconds between tries to fetch tools that couldn't be fetched (not published yet)
 TAIL_LINES, TAIL_CHARS = 6, 900     # of a job that dies without a "FAILED:" line: what's sent as why (stream())
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
@@ -1469,6 +1472,7 @@ class Worker:
         self.tools_root = Path(args.native or self.settings / "tools").expanduser().resolve() if self.native else None
         self.tools = tools_here(self.tools_root, self.native) if self.native else {}
         self.total_gb: float | None = None      # a Mac's memory in all, once asked (tasks_now())
+        self.unfetched: tuple[int, float] | None = None     # the tools' version it couldn't fetch, and when (TOOLS_RETRY)
         # a Mac's jobs are fenced off from the account's files (fence_profile()), unless BOULDERMESH_SANDBOX=0 says not
         self.fence = bool(self.native) and sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC) \
             and os.environ.get("BOULDERMESH_SANDBOX") != "0"
@@ -1631,6 +1635,14 @@ class Worker:
             self.total_gb = mac_total_gb() or 0.0
         return native_tasks(self.tasks, max(self.tools, default=0), self.total_gb)
 
+    def unfetched_now(self) -> dict:
+        """{"unfetched": the version of the tools it couldn't fetch}, for TOOLS_RETRY after it tried: the server then
+        gives it jobs the tools it has can do, rather than telling it to fetch again. After that, nothing: it's told
+        to fetch once more."""
+        if self.unfetched and time.time() - self.unfetched[1] >= TOOLS_RETRY:
+            self.unfetched = None
+        return {"unfetched": self.unfetched[0]} if self.unfetched else {}
+
     def client(self) -> dict:
         if self.in_image:
             runs = f"in {self.in_image}"
@@ -1648,7 +1660,7 @@ class Worker:
                 + ("" if getattr(self.args, "diagnostics", None) is not False else "; sends no diagnostics"),
                 "gpu": bool(self.gpu), "cpus": self.args.cpus, "gpu_name": self.watch.name if self.watch else None, "gpu_small": self.small_gpu,
                 "tasks": list(self.tasks_now()), "gpu_info": self.gpu_info, **({"in_image": self.in_image} if self.in_image else {}),
-                **({"native": {"platform": self.native, "tools": sorted(self.tools)}} if self.native else {})}
+                **({"native": {"platform": self.native, "tools": sorted(self.tools), **self.unfetched_now()}} if self.native else {})}
 
     # -- one job --------------------------------------------------------------------------------------------------------
     def do(self, job: dict) -> None:
@@ -2230,13 +2242,21 @@ class Worker:
                     updates = False     # it carries on as it is, and the server gives it climbs again
                 continue
             if self.native and "tools" in r and "job" not in r:     # the tools this server's jobs need aren't here yet
+                version = r["tools"].get("version") if isinstance(r["tools"], dict) else None
+                if self.unfetched and self.unfetched[0] == version:     # a server that doesn't heed "unfetched": not
+                    time.sleep(max(15, min(float(r.get("wait") or 15), 300)))   # fetched again each time it asks
+                    client = self.client()
+                    continue
                 try:
                     self.fetch_tools(r["tools"])
+                    self.unfetched = None
                 except RuntimeError as e:
                     if self.args.once:
                         raise SystemExit(str(e)) from None
-                    log(f"{e}; trying again in 30 min")
-                    time.sleep(1800)
+                    # nothing here is changed by a fetch that fails: the tools it has stay, and their jobs go on
+                    self.unfetched = (version if isinstance(version, int) else 0, time.time())
+                    log(f"{e}; trying again in {TOOLS_RETRY // 60} min" + (", and carrying on meanwhile with the tools here "
+                        f"(version {max(self.tools)}), if the server's jobs run with them" if self.tools else ""))
                 client = self.client()
                 continue
             if r.get("newer") and r["newer"] != getattr(self, "newer", None):

@@ -1638,8 +1638,9 @@ machine. *Run more on* adds up to that many machines (2 by default):
   without it. The tools are a release of this repository
   (`.github/workflows/macos-tools.yml`, started by hand, builds and checks them, and publishes `macos-tools-v<N>` when
   asked to); a server whose machines' image isn't in GitHub's registry says where its own are with
-  `BOULDERMESH_MAC_TOOLS_URL`. Raise `MAC_TOOLS` in `backend/native.py` when the build changes, and publish that
-  version before deploying.
+  `BOULDERMESH_MAC_TOOLS_URL`. Raise `MAC_TOOLS` in `backend/native.py` when the build changes. A Mac that can't fetch a version
+  (deployed before it's published) carries on with the tools it has, for the jobs they can do, and tries again every
+  half hour; `MAC_TOOLS_OLDEST` there says from which version the jobs' code still runs.
 
   **EC2 machines that connect here**: with this choice, *Start an EC2 machine* (under *Machines*) starts an EC2 GPU
   instance of the AWS settings' type (or the one typed beside the button; both have a list to pick g4dn.xlarge, g4dn.2xlarge or g6.xlarge from, with the vCPUs of quota each needs) if the AWS settings' *EC2 machines at once* (1 by default) aren't already running; machines that join on their own aren't counted in it that runs this script as a service, with a

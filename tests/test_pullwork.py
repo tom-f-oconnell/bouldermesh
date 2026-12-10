@@ -549,6 +549,20 @@ assert "an earlier build's" in board.work(m, ip, asks).get("why", ""), "only thi
 image[0] = "ghcr.io/me/bouldermesh:abc123"
 assert board.work(m, ip, {**asks, "native": {"platform": KIND, "tools": [1]}}).get("tools", {}).get("version") == 2, "told to fetch the tools first"
 assert "no tools" in board.work(m, ip, {**asks, "native": {"platform": "plan9-mips", "tools": [2]}}).get("why", "")
+# one that couldn't fetch them (not published yet) is given a job the older tools it has can do, from the oldest this
+# build's jobs run with; with none of those, it waits, and isn't told to fetch again until it stops saying so
+was, board.native = board.native, lambda: {KIND: {**was()[KIND], "oldest": 1}}
+old_tools = {**asks, "native": {"platform": KIND, "tools": [1], "unfetched": 2}}
+took = board.work(m, ip, old_tools)
+assert took.get("job", {}).get("native", {}).get("tools") == 1, took
+with board.cond:        # as if it hadn't been taken, for the machine below
+    j = board.jobs[took["job"]["id"]]
+    j.state, j.machine, j.machine_name, j.taken = "queued", None, None, None
+board.native = lambda: {KIND: {**was()[KIND], "oldest": 2}}
+none = board.work(m, ip, old_tools)
+assert "job" not in none and "tools" not in none and "couldn't fetch version 2" in none.get("why", ""), none
+assert "tools" not in board.work(m, ip, {**asks, "native": {"platform": KIND, "tools": [], "unfetched": 2}})
+board.native = was
 r = worker(hal["token"], "--once", *mac, env={**ENV, "FAKE_JOB": native_job})
 got["thread"].join(30)
 assert "value" in got and "fetching the jobs' code" not in r.stdout + r.stderr and "fetching version" not in r.stdout + r.stderr, \
