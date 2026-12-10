@@ -19455,7 +19455,16 @@ def compute_state() -> dict:
     return {"workers": [{"name": w.name, "remote": w.remote, "error": w.error, "busy": slot_doing(w)}
                         for w in _workers if not w.retired],
             "pool": _pool.status() if _pool else None, "local_meshing": _local_meshing,
-            "machines": {**MACHINES.state(), "served": bool(WORKER_PORT), "url": WORKER_URL}, "ec2": FLEET.state(), "vast": VAST.state()}
+            "machines": {**machines_named(MACHINES.state()), "served": bool(WORKER_PORT), "url": WORKER_URL}, "ec2": FLEET.state(), "vast": VAST.state()}
+
+
+def machines_named(st: dict) -> dict:
+    """The machines' state, with the projects each is sent first (firsts) as [{id, name}] rather than their ids."""
+    for m in st.get("machines") or []:
+        if m.get("firsts"):
+            rows = {r["id"]: r["name"] for r in q(f"SELECT id, name FROM projects WHERE id IN ({','.join('?' * len(m['firsts']))})", *m["firsts"])}
+            m["firsts"] = [{"id": i, "name": rows.get(i) or i} for i in m["firsts"]]
+    return st
 
 
 # ----------------------------------------------------------------- machines that connect here for work
@@ -21945,6 +21954,24 @@ def describe_job(task: str, label: str) -> dict:
     return {"what": f"{kind} {re.sub(r'^(?:filter|texture test): ', '', label or '')}".strip()}
 
 
+def job_project(label: str) -> str | None:
+    """The project a machine's job is of, from its label (describe_job()'s): a project's id, "<what>: <mesh>" (the
+    project that made the mesh), or "filter: <name>" (the newest project of that name); None if none."""
+    label = label or ""
+    if re.fullmatch(r"[0-9a-f]{12}", label):
+        return label if q("SELECT 1 FROM projects WHERE id=?", label, one=True) else None
+    m = re.fullmatch(r"[^:]+: ([0-9a-f]{12})", label)
+    if m:
+        row = q("SELECT source FROM meshes WHERE id=?", m[1], one=True)
+        if row and (row["source"] or "").startswith("project:"):
+            return row["source"][len("project:"):]
+        return m[1] if q("SELECT 1 FROM projects WHERE id=?", m[1], one=True) else None
+    if label.startswith("filter: "):
+        row = q("SELECT id FROM projects WHERE name=? ORDER BY created DESC LIMIT 1", label[len("filter: "):], one=True)
+        return row["id"] if row else None
+    return None
+
+
 def machine_work() -> dict[str, list]:
     """What machines are doing or waiting to do for each project, by its id: [{task, what, state, machine, minutes}] for
     its meshing, its harvest's filtering, and finding its mesh's beta, size or scenery or packing its textures, so that the projects tab shows a
@@ -22255,6 +22282,7 @@ MACHINES = pullwork.Board(DATA / "compute" / "machines.sqlite", DATA / "compute"
                           gpu_fault=lambda m, fault: machine_gpu_fault(m, fault), models=MODELS,
                           native=lambda: native_tools.offered(compute_settings()["compute.image"], os.environ.get("BOULDERMESH_MAC_TOOLS_URL")))
 MACHINES.refingerprint = kept_fingerprint
+MACHINES.project_of = lambda label: job_project(label)
 redolog.FILE = DATA / "redone.jsonl"
 
 
@@ -28548,6 +28576,27 @@ def admin_machine_reserve(body: dict) -> dict:
     return {"result": f"{m['name']} is kept for {names or 'nothing'} only" if isinstance(tasks, list) else f"{m['name']} takes any work again"}
 
 
+def admin_machine_first(body: dict) -> dict:
+    """Send some projects' jobs to a machine first (pullwork.Board.send_first()): {"id", "projects": [project ids, mesh
+    ids or links to meshes, each meaning the project that made it]}; an empty list sends none."""
+    pids, names = [], []
+    for item in body.get("projects") or []:
+        key = str(item).strip().rstrip("/").rsplit("/", 1)[-1]
+        if not key:
+            continue
+        row = q("SELECT id, name FROM projects WHERE id=?", key, one=True)
+        if not row:
+            mesh = q("SELECT source FROM meshes WHERE id=?", key, one=True)
+            src = (mesh["source"] or "") if mesh else ""
+            row = q("SELECT id, name FROM projects WHERE id=?", src[len("project:"):], one=True) if src.startswith("project:") else None
+        if not row:
+            raise ValueError(f"{item}: no such project, or mesh made by one")
+        pids.append(row["id"])
+        names.append(row["name"])
+    m = MACHINES.send_first(str(body.get("id") or ""), pids)
+    return {"result": f"{m['name']} is sent {', '.join(names)}'s jobs first" if pids else f"{m['name']} is sent no project's jobs first"}
+
+
 COMPARE_FACES = 500_000     # about how many faces each of two meshes compared has (compare_shape())
 COMPARE_DIR = DATA / "cache" / "compare"
 _compare_lock = threading.Lock()
@@ -29220,7 +29269,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     admin_mod.start(admin_mod.Context(settings(), admin_state, apply_settings,
                                       {"test": admin_test, "end-nodes": admin_end_nodes, "retexture": admin_retexture, "rejected-check": rejected_check, "backup-now": admin_backup_now, "texture-again": admin_texture_again, "texture-keep": admin_texture_keep, "texture-put-back": admin_texture_put_back, "repack": admin_repack, "rest": admin_rest,
                                        "remesh-untied": admin_remesh_untied, "inputs-check": admin_inputs_check,
-                                       "old-decide": admin_old_decide, "lost-decide": admin_lost_decide, "remake-tier": admin_remake_tier, "frames-check": admin_frames_check, "asks": admin_asks, "ask-set": admin_ask_set, "channels": admin_channels, "channel-set": admin_channel_set, "channel-climbers": admin_channel_climbers, "channel-climber-set": admin_channel_climber_set, "holders": admin_holders, "holder-set": admin_holder_set, "holders-thumbs": admin_holders_thumbs, "abtest": admin_abtest, "texture-test": admin_texture_test, "machine-reserve": admin_machine_reserve,
+                                       "old-decide": admin_old_decide, "lost-decide": admin_lost_decide, "remake-tier": admin_remake_tier, "frames-check": admin_frames_check, "asks": admin_asks, "ask-set": admin_ask_set, "channels": admin_channels, "channel-set": admin_channel_set, "channel-climbers": admin_channel_climbers, "channel-climber-set": admin_channel_climber_set, "holders": admin_holders, "holder-set": admin_holder_set, "holders-thumbs": admin_holders_thumbs, "abtest": admin_abtest, "texture-test": admin_texture_test, "machine-reserve": admin_machine_reserve, "machine-first": admin_machine_first,
                                        "volunteer-add": admin_volunteer_add, "volunteer-revoke": admin_volunteer_revoke,
                                        "volunteer-limits": admin_volunteer_limits,
                                        "volunteer-trial": admin_volunteer_trial, "volunteer-trust": admin_volunteer_trust,

@@ -208,6 +208,7 @@ class Job:
     queued_at: float = 0.0          # when it was last queued (made, or given back by a machine lost or revoked): 0, created
     cpu_image: str | None = None    # the image it runs in on a machine without a GPU, where not cpu_image()'s choice
     not_on: list[str] = field(default_factory=list)   # machines (ids) that handed it back for another (HANDED_BACK_OTHER)
+    prefer: str | None = None       # the machine (id) its project's jobs are sent to first (Board.send_first()): None, any
 
     @property
     def lasting(self) -> bool:
@@ -276,6 +277,7 @@ class Board:
         self.died: dict[str, int] = {}      # by machine: jobs that died at once on it (DIED_WITHIN), since one it finished
         self.rested: dict[str, tuple[float, int, str]] = {}   # by machine: until when it's given nothing, the script
                                             # it had, and why: DIED_MOST jobs died at once on it
+        self.project_of: Callable[[str], str | None] | None = None    # the project a job's label is of, for send_first()
         db_path.parent.mkdir(parents=True, exist_ok=True)
         with self.db() as con:
             con.executescript("""
@@ -304,10 +306,12 @@ class Board:
             # and the most memory it's said it had free lately, and when (script 43 on: most_memory()), and how fast its
             # link to here has been, bytes a second each way, as it measures its jobs' transfers (script 43 on), and the
             # GPU fault last told of (kept so that a restart doesn't tell it again), and the only kinds of job it's kept for
-            # (reserve(): a JSON list; NULL, any), and what it last said it takes (self.takes: a JSON list, or null for all)
+            # (reserve(): a JSON list; NULL, any), and what it last said it takes (self.takes: a JSON list, or null for all),
+            # and the projects whose jobs it's sent first (send_first(): a JSON list of their ids; NULL, none)
             for col, kind in (("gpu_info", "TEXT"), ("diag", "TEXT"), ("diag_at", "REAL"), ("diag_asked", "REAL"),
                               ("sent_bytes", "INTEGER DEFAULT 0"), ("got_bytes", "INTEGER DEFAULT 0"), ("mem_gb", "REAL"), ("mem_at", "REAL"),
-                              ("up_bps", "REAL"), ("down_bps", "REAL"), ("gpu_fault", "TEXT"), ("reserve", "TEXT"), ("takes", "TEXT")):
+                              ("up_bps", "REAL"), ("down_bps", "REAL"), ("gpu_fault", "TEXT"), ("reserve", "TEXT"), ("takes", "TEXT"),
+                              ("firsts", "TEXT")):
                 if col not in {r[1] for r in con.execute("PRAGMA table_info(machines)")}:
                     con.execute(f"ALTER TABLE machines ADD COLUMN {col} {kind}")
             registration.migrate(con, "machines")
@@ -331,7 +335,7 @@ class Board:
                 "machine": j.machine, "machine_name": j.machine_name, "taken": j.taken, "out_size": j.out_size, "error": j.error,
                 "version": j.version, "gpu_mb": j.gpu_mb, "gpu_least": j.gpu_least, "same": j.same, "result_line": j.result_line, "prio": j.prio,
                 "orphaned": j.orphaned, "mem_gb": j.mem_gb, "steps": j.steps, "on": j.on, "cpu_image": j.cpu_image,
-                "queued_at": j.queued_at, "not_on": j.not_on}
+                "queued_at": j.queued_at, "not_on": j.not_on, "prefer": j.prefer}
         j.steps_saved = time.time()
         self.q("UPDATE machine_jobs SET live=1, spec=? WHERE id=?", json.dumps(spec), j.id)
 
@@ -362,7 +366,7 @@ class Board:
                         gpu_least=int(s.get("gpu_least") or 0), owner=0, same=s.get("same"), result_line=s.get("result_line"), orphaned=s.get("orphaned") or now, prio=float(s.get("prio") or 0),
                         mem_gb=float(s.get("mem_gb") or 0), steps=dict(s.get("steps") or {}), on=s.get("on"),
                         cpu_image=s.get("cpu_image"), queued_at=float(s.get("queued_at") or 0),
-                        not_on=[str(x) for x in s.get("not_on") or []])
+                        not_on=[str(x) for x in s.get("not_on") or []], prefer=s.get("prefer"))
             except (TypeError, ValueError, KeyError):
                 self.q("UPDATE machine_jobs SET live=0, outcome=COALESCE(outcome, 'gone'), ended=COALESCE(ended, ?) WHERE id=?", now, r["id"])
                 continue
@@ -506,6 +510,58 @@ class Board:
             raise ValueError("no such machine")
         self.q("UPDATE machines SET reserve=? WHERE id=?", json.dumps(tasks) if tasks is not None else None, mid)
         return {**m, "reserve": json.dumps(tasks) if tasks is not None else None}
+
+    def send_first(self, mid: str, projects: list[str]) -> dict:
+        """Send these projects' jobs to a machine first, as to try a new machine on chosen climbs: others take one only
+        while it isn't there, couldn't take it, handed it back, or hasn't taken it within PREFER_WAIT (_waits_for()).
+        An empty list sends none. Jobs already waiting are sent too. Returns its row."""
+        m = self.q("SELECT * FROM machines WHERE id=? AND revoked IS NULL", mid, one=True)
+        if not m:
+            raise ValueError("no such machine")
+        projects = list(dict.fromkeys(str(p) for p in projects if p))
+        firsts = json.dumps(projects) if projects else None
+        with self.db() as con:      # a project goes to one machine first: the last given it
+            for r in con.execute("SELECT id, firsts FROM machines WHERE firsts IS NOT NULL AND id!=?", (mid,)).fetchall():
+                kept = [p for p in _json(r[1]) or [] if p not in projects]
+                con.execute("UPDATE machines SET firsts=? WHERE id=?", (json.dumps(kept) if kept else None, r[0]))
+            con.execute("UPDATE machines SET firsts=? WHERE id=?", (firsts, mid))
+        with self.cond:
+            queued = [j for j in self.jobs.values() if j.state == "queued"]
+        for j in queued:
+            prefer = self._preferred(j.label)
+            with self.cond:
+                if j.prefer != prefer:
+                    j.prefer = prefer
+                    self._save(j)
+        with self.cond:
+            self.cond.notify_all()
+        return {**m, "firsts": firsts}
+
+    def _preferred(self, label: str) -> str | None:
+        """The machine a job of this label is sent first (send_first()), if any."""
+        if not self.project_of:
+            return None
+        try:
+            pid = self.project_of(label)
+        except Exception as e:  # noqa: BLE001 - it goes to any machine
+            print(f"machines: which project {label!r} is of couldn't be told ({type(e).__name__}: {e})", flush=True)
+            return None
+        if not pid:
+            return None
+        return next((r["id"] for r in self.q("SELECT id, firsts FROM machines WHERE firsts IS NOT NULL AND revoked IS NULL")
+                     if pid in (_json(r["firsts"]) or [])), None)
+
+    def _waits_for(self, j: Job, mid: str) -> bool:
+        """Whether a job is kept from this machine for the one it's sent first (Job.prefer): while that one is there,
+        hasn't handed it back or been rested, could take it as it last asked, and PREFER_WAIT hasn't passed."""
+        p = j.prefer
+        if not p or p == mid or p in j.not_on or p in self.rested:
+            return False
+        now = time.time()
+        if now - (j.queued_at or j.created) > PREFER_WAIT or self.seen.get(p, 0) <= now - CONNECTED:
+            return False
+        a = self.asked.get(p)
+        return bool(a) and self._could_take(j, a)
 
     def revoke(self, mid: str, status: str | None = None) -> None:
         """Its token stops working at once, and what it was doing goes to another machine; what it made and is held
@@ -816,7 +872,7 @@ class Board:
                 # but beta and size that have waited AGE_FIRST go ahead of meshing
                 def rank(j):
                     aged = j.task in ("beta", "scale") and now - j.created > AGE_FIRST
-                    return j.task != "filter", j.prio, 0 if aged else 1 if j.task == "reconstruct" else 2, j.created
+                    return j.prefer != m["id"], j.task != "filter", j.prio, 0 if aged else 1 if j.task == "reconstruct" else 2, j.created
                 total = _number(client.get("gpu_total_mb"))
                 mine = min((j for j in could if free is None or gpu_need_on(j, total) <= free), key=rank, default=None)
                 if not mine and could:      # none fits in the GPU memory free there now
@@ -882,7 +938,8 @@ class Board:
                 and (not a["waiting"] or j.task == "reconstruct") and (a["tasks"] is None or j.task in a["tasks"])
                 and (a["short"] is None or j.task in a["short"])
                 and (not j.mem_gb or a["memory_gb"] >= j.mem_gb) and a["id"] not in j.not_on
-                and (not self.paused or j.task in DRAIN_TASKS))     # paused: only short jobs, as a harvest's filtering
+                and (not self.paused or j.task in DRAIN_TASKS)     # paused: only short jobs, as a harvest's filtering
+                and not self._waits_for(j, a["id"]))
 
     def _give_way(self, j: Job) -> bool:
         """Whether a YIELDING job is to give way to another more urgent (of a lower prio) its machine could take (as it
@@ -1536,7 +1593,9 @@ class Board:
                   task=kind, version=max(2 if told else 1, version or 1), gpu_mb=max(gpu_need_mb(kind, photos), sift),
                   gpu_least=max(MESH_GPU_MB, sift) if kind == "reconstruct" else 0,
                   same=dict(same) if same and kind in LASTING else None, prio=getattr(_prio, "value", PRIO_OWNER), mem_gb=mem_gb,
-                  on=on, cpu_image=cpu_image)
+                  on=on, cpu_image=cpu_image, prefer=self._preferred(label))
+        if job.prefer:
+            job.lines.append(f"remote: sent first to machine {job.prefer}, as its project's jobs are")
         with self.cond:
             self.jobs[jid] = job
         self.q("INSERT OR REPLACE INTO machine_jobs(id, task, label, created) VALUES(?,?,?,?)", jid, kind, label, job.created)
@@ -1548,6 +1607,7 @@ class Board:
         now = time.time()
         with self.cond:
             jobs = [{"id": j.id, "project": j.label, "task": j.task, "state": j.state, "machine": j.machine_name, "machine_id": j.machine,
+                     "prefer": j.prefer,
                      "minutes": round((now - (j.taken or j.created)) / 60, 1),
                      "kept": bool(j.owner == 0 and j.orphaned), "drop_at": j.orphaned + ORPHAN_AFTER if j.owner == 0 and j.orphaned else None}
                     for j in self.jobs.values()]
@@ -1576,7 +1636,7 @@ class Board:
                              "token_kept": bool(m["token"]), "gpu_info": _json(m.get("gpu_info")),
                              "diag_at": m.get("diag_at"), "diag_asked": m.get("diag_asked"),
                              "client": m["client"], "gpu": bool(m["gpu"]), "cpus": m["cpus"], "done": m["done"], "failed": m["failed"],
-                             "reserve": sorted(reserved(m)) if reserved(m) is not None else None,
+                             "reserve": sorted(reserved(m)) if reserved(m) is not None else None, "firsts": _json(m.get("firsts")) or [],
                              "mem_gb": m.get("mem_gb") if (m.get("mem_at") or 0) > now - MEM_WINDOW else None,
                              "job": doing, "provisional": waiting, "held": held.get(m["id"], 0), "created": m["created"],
                              "now": self.current(m["id"]), "day": self.shares(m["id"], now - 86400),
@@ -1620,6 +1680,7 @@ DIED_WITHIN = 120   # seconds from a job's being taken within which its failing 
 DIED_OTHERS = 2     # machines a job may die at once on and still go to another
 DIED_MOST = 3       # such deaths on a machine, with no job finished between, that rest it
 DIED_REST = 60 * 60     # seconds it's then given nothing (or until its script's version changes)
+PREFER_WAIT = 2 * 60 * 60   # seconds a job waits for the machine it's sent first (Board.send_first()) while that one is busy
 HANDED_BACK_OTHER = re.compile(r"needs_other_machine=1")    # ... for a machine other than this one (pipeline.NeedsAnotherMachine)
 OTHER_MOST = 2      # machines that may hand a job back so before it fails: two failing the same way is the job's own trouble
 HANDED_BACK_MEM = re.compile(r"needs_mem_gb=(\d+)")     # ... for a machine with this much memory free (pipeline.NeedsMoreMemory)     # in a reconstruction's error: handed back for a GPU this big

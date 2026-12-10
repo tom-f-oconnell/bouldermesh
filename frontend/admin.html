@@ -1023,13 +1023,14 @@ function render(s){
     m.diag_asked && (!m.diag_at || m.diag_at < m.diag_asked) ? `<div class="note">asked ${esc(ago(m.diag_asked))} ago</div>` : ''}`;
   $('#mach-list').innerHTML = shownMach.length ? `<table><tr><th>Machine</th><th>Now</th><th>Last 24 h <small>(7 days)</small></th><th>Last seen</th><th>Address</th><th>Done / failed</th><th></th></tr>${
     shownMach.map(m => `<tr class="mach" data-mshow="${esc(m.id)}" title="Shows the command to run on it again"><td>${esc(m.name)}${m.provisional ? '<span class="tag">waiting for approval</span>' : ''}${m.client ? `<div class="note">${esc(m.client)}${m.gpu ? ', GPU' : ''}${m.cpus ? `, ${m.cpus} cores` : ''}</div>` : ''}${gpuLine(m.gpu_info)}${m.mem_gb ? `<div class="note">up to ${Math.round(m.mem_gb)} GB of memory free lately</div>` : ''}${
-      m.reserve ? `<div><span class="tag">kept for ${esc(m.reserve.map(t => TASK_LABELS[t] || t).join(' and ') || 'nothing')}</span></div>` : ''}${m.held ? `<div class="note warn">${m.held} mesh(es) made, waiting for its approval</div>` : ''}</td>
+      m.reserve ? `<div><span class="tag">kept for ${esc(m.reserve.map(t => TASK_LABELS[t] || t).join(' and ') || 'nothing')}</span></div>` : ''}${
+      m.firsts?.length ? `<div><span class="tag" title="These projects' jobs go to it first: ${esc(m.firsts.map(f => f.id).join(', '))}">sent first: ${esc(m.firsts.map(f => f.name).join(', '))}</span></div>` : ''}${m.held ? `<div class="note warn">${m.held} mesh(es) made, waiting for its approval</div>` : ''}</td>
       <td class="${m.status === 'working' ? 'ok' : m.status === 'revoked' || m.status === 'denied' ? 'bad' : m.status === 'awaiting approval' || m.status === 'held back' ? 'warn' : ''}">${esc(m.status)}${m.job ? ` (${esc(m.job.project)}, ${m.job.minutes} min)` : ''}${
         m.now && ['held back', 'idle', 'offline'].includes(m.now.state) ? `<div class="note">${esc(m.now.state)} for ${ago(m.now.start)}${m.now.why ? `: ${esc(m.now.why)}` : ''}</div>` : ''}</td>
       <td>${shares(m.day)}<div class="note">${shares(m.week).replace(/ <small.*/, '')}</div></td>
       <td>${seen(m.last_seen)}</td><td>${esc(m.address || '')}</td><td>${m.done} / ${m.failed}</td><td>${m.status === 'revoked' || m.status === 'denied' ? '' : m.provisional
         ? `<button data-mapprove="${esc(m.id)}">Approve</button> <button class="danger" data-mdeny="${esc(m.id)}">Deny</button>`
-        : `${diagButtons(m)} <button class="danger" data-mrevoke="${esc(m.id)}">Revoke</button>${reserveSelect(m)}`}</td></tr>`).join('')}</table>`
+        : `${diagButtons(m)} <button class="danger" data-mrevoke="${esc(m.id)}">Revoke</button> <button data-mfirst="${esc(m.id)}" data-mfirsts="${esc((m.firsts || []).map(f => f.id).join(' '))}" title="Send chosen projects' jobs to it first, as to try it on chosen climbs: others take one only while it's away, couldn't take it, or busy for 2 h">Send first…</button>${reserveSelect(m)}`}</td></tr>`).join('')}</table>`
     : `<div class="note">${ms.machines.length ? 'No machines but revoked or turned-down ones.' : 'No machines yet.'}</div>`;
   $('#mach-list').innerHTML += goneLine('mach', ms.machines.filter(m => gone(m.status)), 'machine');
   const waiting = ms.jobs.filter(j => j.state === 'queued');
@@ -1657,6 +1658,12 @@ $('#mach-list').addEventListener('click', async ev => {
   }
   if (d.mdiag) {
     try { msg((await call('/api/admin/actions/machine-diagnostics', { id: d.mdiag })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); }
+    return;
+  }
+  if (d.mfirst) {
+    const given = prompt('Projects whose jobs go to this machine first: their ids, or links to meshes they made, separated by spaces (empty: none)', d.mfirsts || '');
+    if (given === null) return;
+    try { msg((await call('/api/admin/actions/machine-first', { id: d.mfirst, projects: given.split(/[\s,]+/).filter(Boolean) })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); }
     return;
   }
   const [action, id, ask] = d.mapprove ? ['machine-approve', d.mapprove] : d.mdeny ? ['machine-deny', d.mdeny, 'Turn down this machine? Its token stops working, and what it made while waiting is dropped.']

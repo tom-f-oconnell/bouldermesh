@@ -345,6 +345,43 @@ assert "held" not in board.work(m, "127.0.0.1", {**ask, "version": SCRIPT_VERSIO
 assert me not in board.rested and me not in board.died
 print("jobs that die at once OK")
 
+# --- a project's jobs sent to a machine first (send_first()): kept from others while it's there and could take them,
+# until it hands one back or PREFER_WAIT passes; and taken by it ahead of other work --------------------------------
+board.project_of = lambda label: "firstproj" if label == "first" else None
+board.send_first(me, ["firstproj"])
+assert board.state()["machines"][0]["firsts"] == ["firstproj"] or any(m["firsts"] == ["firstproj"] for m in board.state()["machines"])
+p = project("first")
+got = in_thread(board.reconstruct, p / "photos", p / "work", TMP / "out-first", print)
+for _ in range(100):
+    if any(j.state == "queued" for j in board.jobs.values()):
+        break
+    time.sleep(0.1)
+(job,) = [j for j in board.jobs.values() if j.state == "queued"]
+assert job.prefer == me, job
+board.seen[me] = time.time()
+other_ask = {**board.asked[me], "id": "another"}
+assert not board._could(job, other_ask), "kept for the machine it's sent to first"
+assert board._could(job, board.asked[me]), "which takes it"
+board.seen[me] = 0
+assert board._could(job, other_ask), "that machine away: any"
+board.seen[me] = time.time()
+job.queued_at = time.time() - pullwork.PREFER_WAIT - 1
+assert board._could(job, other_ask), "waited too long for it: any"
+job.queued_at = time.time()
+job.not_on = [me]
+assert board._could(job, other_ask), "handed back by it: any"
+job.not_on = []
+board.send_first(me, [])
+assert job.prefer is None and board._could(job, other_ask), "sent first no more"
+board.send_first(me, ["firstproj"])
+assert job.prefer == me, "jobs already waiting are sent too"
+r = worker(hal["token"], "--once", env=ENV)
+got["thread"].join(60)
+assert "value" in got, (got, r.stdout, r.stderr)
+board.send_first(me, [])
+board.project_of = None
+print("sent first OK")
+
 # --- a climb stopped here stops the job there -----------------------------------------------------------------------------
 p = project("stopped")
 logged = []
