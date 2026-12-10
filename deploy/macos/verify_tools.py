@@ -189,6 +189,17 @@ def main() -> int:
     if here is not None:
         check("torch runs on this Mac's GPU", True if here else None, "a matrix product on MPS" if here else "MPS isn't available on this machine (a virtual one's GPU often isn't)")
     check("onnxruntime's providers", None, ", ".join(onnxruntime.get_available_providers()))
+    # joining a climb's models (backend/joinmodels.py: ALIKED and LightGlue, on the CPU here) needs these of them
+    try:
+        import scipy.optimize, scipy.spatial  # noqa: E401, F401
+        import torchvision.models, torchvision.ops  # noqa: E401
+        with torch.no_grad():
+            y = torchvision.ops.DeformConv2d(3, 4, 3, padding=1)(torch.rand(1, 3, 8, 8), torch.zeros(1, 18, 8, 8))
+        has = all(hasattr(pycolmap, n) for n in ("Reconstruction", "estimate_and_refine_absolute_pose", "Sim3d", "Rotation3d"))
+        check("what joining models needs", tuple(y.shape) == (1, 4, 8, 8) and callable(torchvision.models.resnet18) and has,
+              "torchvision's DeformConv2d and ResNets, SciPy's optimize and spatial, pycolmap's poses and Sim3d")
+    except Exception as e:  # noqa: BLE001
+        check("what joining models needs", False, f"{type(e).__name__}: {str(e)[:300]}")
 
     # ---- climbers' bodies: SAM 3D Body's code is the commit body.py's changes fit, it imports, and its backbone's
     # kind of network (DINOv3, a small one, not its weights) runs on this Mac's GPU in the numbers body.py tries
