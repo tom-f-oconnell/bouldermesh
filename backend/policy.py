@@ -5,7 +5,7 @@ it: public domain, CC0, or a Creative Commons licence without No Derivatives (a 
 the photos, so ND isn't enough). Non-commercial licences count, as the site is non-commercial. The
 user's own uploads count, as do a channel's frames and thumbnails once it gave its permission
 (holders.py: "permission from ..."). Anything else (Mountain Project, OpenBeta, web images, YouTube's
-standard licence, or a licence not recorded) doesn't. license_considerations.md has why.
+standard licence, or a licence not recorded) doesn't. content_rights.md has why.
 
 The admin page sets two things the main site follows, on the server as well as in the page:
   site.textures   all | permitted: a mesh's texture only if every photo in it is permitted, or else

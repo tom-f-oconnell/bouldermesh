@@ -1282,7 +1282,7 @@ accounts, later.
 an SSH tunnel, `ssh -L 36184:127.0.0.1:36184 you@boulders.example.com`, at `http://localhost:36184`, and set
 `ADMIN_PASSWORD` in `.env` anyway. What the site may show is set there too, but the public setup already starts it as
 *Source photos and video frames: free to copy, with links to the rest*, so the copies here of photos that aren't clearly
-free to copy aren't served (most harvested photos are copyrighted: [license_considerations.md](license_considerations.md)),
+free to copy aren't served (most harvested photos are copyrighted: [content_rights.md](content_rights.md)),
 and *Mesh textures: all*. `SITE_SOURCES` and `SITE_TEXTURES` in `.env` change those starting points; choices made on its
 admin page last across `deploy/ship.sh`, which keeps the machine's own settings when it replaces the rest of its database.
 
@@ -1532,7 +1532,7 @@ every mesh, as after a change or a restart. Each says how many are done of how m
 for, and roughly how long is left; what finished in the last day is listed below. Meshing and harvests show on their projects and areas.
 
 **What the site shows.** "Free to copy" means public domain, CC0, or a Creative Commons licence without
-No Derivatives, or your own uploads ([license_considerations.md](license_considerations.md) has why).
+No Derivatives, or your own uploads ([content_rights.md](content_rights.md) has why).
 - *Mesh textures*: all of them; or only those made from photos free to copy, with a version of each
   other mesh coloured from only those photos where *Make textures from only the photos free to copy*
   has made one (else plain grey); or none. Hidden textures aren't served at all, and meshes come without them.
