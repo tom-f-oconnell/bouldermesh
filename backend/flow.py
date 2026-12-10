@@ -259,7 +259,8 @@ def _q(s: str) -> str:
     return '"' + s.replace('"', "#quot;").replace("<", "#lt;").replace(">", "#gt;") + '"'
 
 
-REPO_README = "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md"
+REPO_README = "https://github.com/tom-f-oconnell/bouldermesh"     # the repository's page, where most read it: a link to
+# its own address but for the anchor only scrolls there; GitHub lets a diagram's link only replace the whole page
 
 
 def stage_anchor(stage: str) -> str:

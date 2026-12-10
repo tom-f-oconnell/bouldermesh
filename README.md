@@ -126,34 +126,34 @@ flowchart TB
   beta --> crop
   lines --> bodies
   bodies --> effort
-  click intake href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-in" "Harvest and uploads: its models and what starts it" _top
-  click filter href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-in" "Off-topic filter: its models and what starts it" _top
-  click masks href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-place" "People masks: its models and what starts it" _top
-  click features href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-place" "Features and matching: its models and what starts it" _top
-  click mapping href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-place" "Placing (mapping): its models and what starts it" _top
-  click join href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-place" "Joining split models: its models and what starts it" _top
-  click dense href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-mesh" "Depth maps and mesh: its models and what starts it" _top
-  click texture href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-mesh" "Texture (first): its models and what starts it" _top
-  click lost href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-mesh" "Lost-surface check: its models and what starts it" _top
-  click cleanup href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-mesh" "Cleanup (stray pieces): its models and what starts it" _top
-  click scale href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-measure" "Size (scale): its models and what starts it" _top
-  click facing href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-measure" "Facing (heading, skyline): its models and what starts it" _top
-  click climbers href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-measure" "Climbers' size factors: its models and what starts it" _top
-  click retexture href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-view" "Texture again: its models and what starts it" _top
-  click repack href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-view" "Textures packed tighter: its models and what starts it" _top
-  click copies href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-view" "Viewing copies: its models and what starts it" _top
-  click bake href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-view" "Baked copies: its models and what starts it" _top
-  click tiles href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-view" "Tiles: its models and what starts it" _top
-  click thumb href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-view" "Picture: its models and what starts it" _top
-  click bowl href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-view" "Backdrop: its models and what starts it" _top
-  click splat href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-view" "Scenery splats (captures' walks): its models and what starts it" _top
-  click beta href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-beta" "Beta (who climbed, where they held): its models and what starts it" _top
-  click lines href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-beta" "Goes and climbs' lines: its models and what starts it" _top
-  click bodies href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-beta" "Climbers' bodies: its models and what starts it" _top
-  click effort href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-beta" "Muscles (effort): its models and what starts it" _top
-  click crop href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-beta" "Climber crop of uploaded videos: its models and what starts it" _top
-  click makers href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-gym" "Hold makers' catalogue: its models and what starts it" _top
-  click detail href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-gym" "Hold close-up detail: its models and what starts it" _top
+  click intake href "https://github.com/tom-f-oconnell/bouldermesh#stage-in" "Harvest and uploads: its models and what starts it" _top
+  click filter href "https://github.com/tom-f-oconnell/bouldermesh#stage-in" "Off-topic filter: its models and what starts it" _top
+  click masks href "https://github.com/tom-f-oconnell/bouldermesh#stage-place" "People masks: its models and what starts it" _top
+  click features href "https://github.com/tom-f-oconnell/bouldermesh#stage-place" "Features and matching: its models and what starts it" _top
+  click mapping href "https://github.com/tom-f-oconnell/bouldermesh#stage-place" "Placing (mapping): its models and what starts it" _top
+  click join href "https://github.com/tom-f-oconnell/bouldermesh#stage-place" "Joining split models: its models and what starts it" _top
+  click dense href "https://github.com/tom-f-oconnell/bouldermesh#stage-mesh" "Depth maps and mesh: its models and what starts it" _top
+  click texture href "https://github.com/tom-f-oconnell/bouldermesh#stage-mesh" "Texture (first): its models and what starts it" _top
+  click lost href "https://github.com/tom-f-oconnell/bouldermesh#stage-mesh" "Lost-surface check: its models and what starts it" _top
+  click cleanup href "https://github.com/tom-f-oconnell/bouldermesh#stage-mesh" "Cleanup (stray pieces): its models and what starts it" _top
+  click scale href "https://github.com/tom-f-oconnell/bouldermesh#stage-measure" "Size (scale): its models and what starts it" _top
+  click facing href "https://github.com/tom-f-oconnell/bouldermesh#stage-measure" "Facing (heading, skyline): its models and what starts it" _top
+  click climbers href "https://github.com/tom-f-oconnell/bouldermesh#stage-measure" "Climbers' size factors: its models and what starts it" _top
+  click retexture href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Texture again: its models and what starts it" _top
+  click repack href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Textures packed tighter: its models and what starts it" _top
+  click copies href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Viewing copies: its models and what starts it" _top
+  click bake href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Baked copies: its models and what starts it" _top
+  click tiles href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Tiles: its models and what starts it" _top
+  click thumb href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Picture: its models and what starts it" _top
+  click bowl href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Backdrop: its models and what starts it" _top
+  click splat href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Scenery splats (captures' walks): its models and what starts it" _top
+  click beta href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Beta (who climbed, where they held): its models and what starts it" _top
+  click lines href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Goes and climbs' lines: its models and what starts it" _top
+  click bodies href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Climbers' bodies: its models and what starts it" _top
+  click effort href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Muscles (effort): its models and what starts it" _top
+  click crop href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Climber crop of uploaded videos: its models and what starts it" _top
+  click makers href "https://github.com/tom-f-oconnell/bouldermesh#stage-gym" "Hold makers' catalogue: its models and what starts it" _top
+  click detail href "https://github.com/tom-f-oconnell/bouldermesh#stage-gym" "Hold close-up detail: its models and what starts it" _top
 ```
 
 Each stage: first its steps with their models inside (purple: learned models; grey boxes: tools and checks without one; dashed: other stages' steps), the arrows inside a step the order its models run in ("else": only where the one before fell short); then what starts each step (blue: buttons and settings, on the admin page or the site; grey: what starts it again, dashed, with when).
