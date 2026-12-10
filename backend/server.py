@@ -10597,7 +10597,7 @@ def run_harvest(pid: str, sources: set[str], reconstruct: bool, relevance_filter
                 q("UPDATE climbs SET yt_method=? WHERE id=?", summary["youtube_method"], proj["climb_id"], write=True)
         verdict = diversity_mod.judge(summary.get("diversity"))     # by the current rules, for a harvest finished earlier
         log(f"harvest complete: {summary['images']} image(s), verdict {verdict}")
-        coming = VOLUNTEERS.pending("harvest", pid)
+        coming = len(videos_moving([pid]))
         if reconstruct and ((wait and coming) or (need_youtube and not youtube_checked(summary))):
             log(f"waiting for volunteers' YouTube searches and videos ({coming} to come): it's harvested again and meshed "
                 "once they have" if coming else
@@ -11502,7 +11502,7 @@ def run_campaign_item(camp: dict, item: dict) -> None:
                             need_youtube=not camp.get("without_youtube"))
                 p = q("SELECT status,mesh_id,harvest FROM projects WHERE id=?", pid, one=True)
                 if p["status"] == "waiting" or ((pool or join or contrib) and p["status"] != "failed" and (
-                        (may_wait(item, pid) and VOLUNTEERS.pending("harvest", pid)) or unchecked(camp, pid))):
+                        (may_wait(item, pid) and videos_moving([pid])) or unchecked(camp, pid))):
                     wait_for_volunteers(cid, sid, pid, item.get("waiting_since") if may_wait(item, pid) else None)
                     return
                 fed = contrib and p["status"] != "failed" and queue_feed(contrib[1], f"the area {camp['name']} harvested {c.name}")
@@ -11820,12 +11820,12 @@ def queue_feed(pid: str, why: str) -> bool:
     return True
 
 
-def run_feed(pid: str) -> str | None:
+def run_feed(pid: str, resume: bool = False) -> str | None:
     """Add the photos of its climbs' harvests (feed_harvests()) to an upload's or capture's mesh: linked into its project,
     with their masks and where each came from, then added to its mesh's model (run_reconstruct()'s add_to, incremental.py),
     so that its own photos' cameras stay as they were, and with them what the phone found (its down, its scale). The new
     mesh takes over as its project's (or the one before stays, as keep_better judges). Returns the mesh its project has
-    after, or None if none."""
+    after, or None if none. resume: carrying on after a restart, with only the photos added before."""
     proj = q("SELECT mesh_id FROM projects WHERE id=?", pid, one=True)
     mid = proj["mesh_id"] if proj else None
     log = lambda s: append_log(pid, s)  # noqa: E731
@@ -11839,7 +11839,14 @@ def run_feed(pid: str) -> str | None:
     have = {f.name for f in (pdir / "photos").iterdir()}
     was = _read_json(pdir / FED_FILE) or {}
     joined: list[str] = []
-    for h in harvests:
+    # carrying on after a restart with photos added before: only those, so that its machine's job, kept over the
+    # restart, is taken up again rather than started over for a photo or two that came since (Dec 9, 2026: The Crack's
+    # 921-photo remake, for one); those wait for its next remake (mesh_tiers()' new_data)
+    only_before = resume and bool(was.get("pending"))
+    later = sum(1 for h in harvests for f in meshinputs.photos_in(PROJECTS / h / "photos") if f.name not in have) if only_before else 0
+    if later:
+        log(f"-- {plural(later, 'photo')} of its climbs' harvests that came since wait for its next remake")
+    for h in harvests if not only_before else []:
         src = PROJECTS / h
         new = [f for f in meshinputs.photos_in(src / "photos") if f.name not in have]
         for f in new:
@@ -12135,9 +12142,13 @@ def videos_moving(pids) -> list[dict]:
     """What volunteers are still to fetch for these harvests: what a boulder or climb waits for, however long it takes
     (each with when it last moved on: wanted, given out, or heard of from its volunteer). Nothing is given up on by time,
     so that a mesh isn't made without them and again with them; only a video failing for good, or cancelled on the
-    admin page, ends the wait without it. The phone is told of long waits (hold_alerts()). [] if nothing is coming."""
+    admin page, ends the wait without it. The phone is told of long waits (hold_alerts()). [] if nothing is coming.
+
+    What came while its harvest was still running, too late for it and not yet taken in (resettle_harvests() gives it
+    again within RESETTLE_DAYS), counts as still coming: until Dec 9, 2026 it didn't, so The Crack's capture had 14 of
+    its 15 harvested photos added to it, and its 921-photo remake was started again for the 15th."""
     try:
-        return VOLUNTEERS.pending_tasks("harvest", pids)
+        return VOLUNTEERS.pending_tasks("harvest", pids) + VOLUNTEERS.untaken_tasks("harvest", pids, time.time() - RESETTLE_DAYS * 86400)
     except Exception:  # noqa: BLE001 - nothing then holds it up
         return []
 
@@ -12402,8 +12413,8 @@ def wait_for_volunteers(cid: str, sid: str, pid: str, since: float | None) -> No
     without it, and again with it; or for its YouTube search, which its area needs before meshing it. volunteer_ready()
     queues it to harvest again and mesh once it has all come, and settle_waiting() after VOLUNTEER_WAIT. What came
     while it was still being harvested, too late for that harvest, is given again now (the broker's resettle())."""
-    n = VOLUNTEERS.pending("harvest", pid)
-    note = (f"waiting for volunteers: {n} YouTube search(es) and video(s) to come" if n else
+    n = len(videos_moving([pid]))
+    note = (f"waiting for volunteers: {n} YouTube search(es) and video(s) to come or be added" if n else
             "waiting for its YouTube search, which no volunteer has been asked for (there are none): add one, or let its "
             "area mesh without")
     set_item(cid, sid, status="waiting", waiting_since=since or time.time(), redo=None, retry=0, redo_started=0, note=note)
@@ -18933,7 +18944,7 @@ def _run_job(job: dict, low: bool) -> None:
     elif job["type"] == "intake":
         run_intake(job)
     elif job["type"] == "feed":
-        run_feed(job["pid"])
+        run_feed(job["pid"], resume=job.get("resume", False))
     elif job["type"] == "reconstruct":
         prio = contribution_prio(q("SELECT user_id, approved, next_at FROM projects WHERE id=?", job["pid"], one=True) or {})
         with pullwork.priority(max(prio, pullwork.PRIO_BACKFILL) if low and prio != PRIO_NEXT else prio):

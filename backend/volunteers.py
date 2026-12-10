@@ -561,6 +561,17 @@ class Broker:
                       f"max(t.created, COALESCE(t.assigned, 0), COALESCE(t.touched, 0)) AS moved FROM wants w JOIN tasks t ON t.id=w.task "
                       f"WHERE w.purpose=? AND w.ref IN ({','.join('?' * len(refs))}) AND t.state IN ('queued','assigned')", purpose, *refs)
 
+    def untaken_tasks(self, purpose: str, refs, since: float) -> list[dict]:
+        """What came for this purpose and any of these refs since then that ready() hasn't taken (it said not now, as
+        a harvest still running when it came): each task once, as pending_tasks() gives them, "moved" being when it
+        came. resettle() gives them again once their purpose is free."""
+        refs = list(dict.fromkeys(refs))
+        if not refs:
+            return []
+        return self.q(f"SELECT DISTINCT t.id, t.kind, t.state, t.created, t.assigned, t.touched, t.tries, t.finished AS moved "
+                      f"FROM wants w JOIN tasks t ON t.id=w.task WHERE w.purpose=? AND w.ref IN ({','.join('?' * len(refs))}) "
+                      f"AND w.applied=0 AND t.state='done' AND t.finished>=?", purpose, *refs, since)
+
     def pending(self, purpose: str, ref: str) -> int:
         """How many things wanted for this purpose and ref are still coming."""
         return self.q("SELECT count(DISTINCT t.id) AS n FROM wants w JOIN tasks t ON t.id=w.task WHERE w.purpose=? AND w.ref=? "

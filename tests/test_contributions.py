@@ -164,6 +164,15 @@ try:
     assert server._new_photos(server.meshinputs.load(server.MESHES / cap1), time.time()) == 1
     assert server.queue_remakes([cap1], "new_data")["queued"] == 1 and run_jobs() == ["feed"]
     assert "yt_v1_0001.jpg" in built[-1]["photos"] and server.unfed(cap) == 0
+    # carrying on after a restart: only the photos added before, so that the machine's job kept over it is taken up
+    # again; one that came since waits for the next remake (not resumed, it's added)
+    fed_file = server.PROJECTS / cap / server.FED_FILE
+    fed_file.write_text(json.dumps({**json.loads(fed_file.read_text()), "pending": True}))
+    (server.PROJECTS / harvest[0] / "photos" / "yt_v2_0001.jpg").write_bytes(b"frame")
+    server.run_feed(cap, resume=True)
+    assert "yt_v2_0001.jpg" not in built[-1]["photos"] and "yt_v1_0001.jpg" in built[-1]["photos"] and server.unfed(cap) == 1, built[-1]
+    server.run_feed(cap)
+    assert "yt_v2_0001.jpg" in built[-1]["photos"] and server.unfed(cap) == 0
     print("a capture's mesh takes its climb's harvest OK")
 
     # --- a withheld upload (awaiting approval) is no contribution: the climb is meshed as before ----------------------

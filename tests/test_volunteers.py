@@ -317,12 +317,14 @@ def broker_alone() -> None:
     t = b.work(dave, "203.0.113.20", kinds=kinds)["task"]
     b.finish(dave, t["id"], {"status": "ok", "results": []})
     assert ready[-1] == ("harvest", "p12") and not answers
+    assert [t["id"] for t in b.untaken_tasks("harvest", ["p12"], 0)] == [t["id"]], "came, not taken: still to wait for"
     b.want("search", "Bishop Boulder V1", "harvest", "p12")
     assert not b.resettle("harvest", "p12"), "something more is coming"
     b.cancel()
     n = len(ready)
     assert b.resettle("harvest", "p12") and ready[n:] == [("harvest", "p12")], ready
     assert not b.resettle("harvest", "p12"), "given once"
+    assert not b.untaken_tasks("harvest", ["p12"], 0), "taken once given again"
     b.ready = real_ready
     print("broker OK")
 
