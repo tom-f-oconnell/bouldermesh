@@ -2409,8 +2409,10 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
             with _gpu_turn("occlusion", log, use_gpu):
                 occlusion.write_masks(images, masks, lambda f: f"{f.name}.png", log, tracker.callback("people"), gpu=use_gpu)
             _finish(work, "people")
-        except Exception as e:  # e.g. the model can't be downloaded: only costs the masking
-            log(f"occlusion: failed ({e}); not masking people")
+        except Exception as e:  # e.g. the model can't be downloaded
+            # the job fails, where until Dec 9, 2026 it went on without masks: people then give features, are meshed as
+            # rock and painted on it, and only the last can be put right without making the mesh again
+            raise RuntimeError(f"people couldn't be found in the photos, to leave them out ({type(e).__name__}: {e})") from e
     if not _finished(work, "people"):
         masks = None
 
@@ -2633,8 +2635,8 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                                           tracker.callback("people-undistorted"), gpu=use_gpu)
             mask_args = ["--ignore-mask-label", "0"]
             _finish(work, "people-undistorted")
-        except Exception as e:
-            log(f"occlusion: failed ({e}); not masking people in the dense steps")
+        except Exception as e:      # as above: no mesh rather than one with people in it
+            raise RuntimeError(f"people couldn't be left out of the dense steps ({type(e).__name__}: {e})") from e
 
     if not _finished(work, "import"):
         if model_points(dense / "sparse") == 0:     # InterfaceCOLMAP stops with std::out_of_range (map::at) on a model with none

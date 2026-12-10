@@ -12,6 +12,10 @@ import pullwork
 from climbs.common import Cancelled
 from progress import Tracker
 
+# these tests' photos are stand-ins no model can read, and a reconstruction whose people can't be found fails (it went
+# on without masks before): no people finder here, but where a test puts its own in
+occlusion.available = lambda: False
+
 # the incremental mapper's tests below run as on a machine with no COLMAP 4, whatever this one has; the global
 # mapper's own tests (near the end) stand it in
 pipeline.COLMAP4 = None
@@ -463,11 +467,11 @@ def failing(*a, **k):
     raise OSError("no network")
 
 
-cmds, logged = commands_with(failing)
-assert "--ImageReader.mask_path" not in by_tool(cmds, "feature_extractor"), cmds
-for tool in ("DensifyPointCloud", "TextureMesh"):
-    assert "--ignore-mask-label" not in by_tool(cmds, tool), cmds
-assert any("not masking people" in l for l in logged), logged
+try:    # people that can't be found fail the job: a mesh made without masks has them in its surface for good
+    commands_with(failing)
+    raise AssertionError("a reconstruction went on without people masks")
+except RuntimeError as e:
+    assert "people couldn't be found" in str(e) and "no network" in str(e), e
 
 # the undistorted photos' masks are the first ones moved (occlusion.warp_masks()): people are looked for again only in
 # the photos that couldn't be, or in all of them if moving fails (as here above, where the stub undistorts nothing)
