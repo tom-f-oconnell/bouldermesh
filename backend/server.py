@@ -29240,12 +29240,14 @@ STAGE_PREFIXES = ("bm-beta-", "bm-filter-", "bm-scenery-", "bm-inputs-")    # jo
 def clear_stale_stages() -> int:
     """Delete the staging folders in DATA/compute that jobs cut off by the server stopping left behind (each job deletes
     its own as it ends, so at start any there are left over). Listed at once, so none made after are touched, and
-    deleted in the background. Returns how many."""
+    deleted in the background; and the files of inputs sent with jobs (bm-inputs-*, as a mesh's hidden faces), which
+    101 such cut-off jobs had left there by Dec 9, 2026. Returns how many."""
     compute_dir = DATA / "compute"
-    stale = [d for d in compute_dir.iterdir() if d.is_dir() and d.name.startswith(STAGE_PREFIXES)] if compute_dir.is_dir() else []
+    stale = [d for d in compute_dir.iterdir() if d.name.startswith(STAGE_PREFIXES) and (d.is_dir() or d.name.startswith("bm-inputs-"))] \
+        if compute_dir.is_dir() else []
     if stale:
-        threading.Thread(target=lambda: [shutil.rmtree(d, ignore_errors=True) for d in stale], daemon=True,
-                         name="clear-stages").start()
+        threading.Thread(target=lambda: [shutil.rmtree(d, ignore_errors=True) if d.is_dir() else d.unlink(missing_ok=True) for d in stale],
+                         daemon=True, name="clear-stages").start()
     return len(stale)
 
 
