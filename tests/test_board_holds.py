@@ -351,7 +351,10 @@ assert call("/api/boards/moonboard/holds", "POST", {"ids": ["000000ff"], "state"
 page = call("/api/boards/moonboard", token="s3cret")[1]
 st = {h["id"]: (h["state"], h["type"], h["typed"]) for h in page["library"]}
 assert st[one] == ("hidden", "jug", True) and st["000000ff"][0] == "deleted", st
-assert holdtypes.marks(bdir)[one] == {"state": "hidden", "type": "jug"}
+said = holdtypes.marks(bdir)[one]
+assert {k: said[k] for k in ("state", "type")} == {"state": "hidden", "type": "jug"} and said["state_at"] > 0 and said["state_by"]["role"] == "owner", said
+assert st[one] and next(h for h in page["library"] if h["id"] == one)["state_said"]["at"] == said["state_at"]
+assert holdtypes.history(bdir, one)[-1]["said"] == {"state": "hidden", "type": "jug"}, "kept, and who said it"
 assert models() == len(names) - 2, "a deleted hold's two sites have no model now"
 assert call("/api/boards/moonboard/holds", "POST", {"ids": ["000000ff"], "state": "shown"}, "s3cret")[0] == 200 and models() == len(names)
 # bad: several at once (deleted with it), why said after; editors see who said so; restoring takes it off

@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import secrets
 import struct
 import time
@@ -65,6 +66,7 @@ import gymwall
 
 VERSION = 9     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short; 7: a hold's flat top isn't wall, nor is it cut from the next band of a wall that bows, and an entry an editor deleted stays what was deleted; 8: a board's bump with two of its grid's places on it is parted into as many holds, and the TB1's places between its grid's are sites; 9: a board's grid is bent to a mesh that bows
 FILE = "library.json"
+CODE = os.environ.get("BOULDERMESH_COMMIT") or None    # the build this is (deploy/build.sh): kept with each entry and sighting it makes
 CELL = 0.004            # a height map's cell, metres
 H_MIN = 0.006           # a spot this far out from its panel is part of a hold: under it is the mesh's own roughness
 PEAK_MIN = 0.010        # and a hold stands out at least this far somewhere
@@ -1633,7 +1635,8 @@ class Library:
         if found is None and not add:
             return None
         if found is None:
-            e = {"id": secrets.token_hex(4), "v": VERSION, "kind": hold.kind, "colours": [], "instances": [], "count": 0, "created": now}
+            e = {"id": secrets.token_hex(4), "v": VERSION, "kind": hold.kind, "colours": [], "instances": [], "count": 0, "created": now,
+                 "code": CODE}
             self._colour(e, hold)
             self.holds.append(e)
             pose, new = None, True
@@ -1643,7 +1646,7 @@ class Library:
             new = False
             self._colour(e, hold)
             H, M, V = turned(hold.H, hold.M, hold.V, pose, max(hold.H.shape[0], int(e.get("n") or 0)) | 1)
-        inst = {"mesh": mesh, "project": project, "hold": hold.id, "at": now, "seen": round(hold.seen, 3), **({"site": site} if site else {}),
+        inst = {"mesh": mesh, "project": project, "hold": hold.id, "at": now, "v": VERSION, "code": CODE, "seen": round(hold.seen, 3), **({"site": site} if site else {}),
                 **({"loose": True} if pose and pose.get("loose") else {}),
                 **({"turn_deg": pose["turn_deg"], "shift": pose["shift"], "score": pose["score"]} if pose else {"turn_deg": 0.0, "shift": [0.0, 0.0]})}
         e["instances"].append(inst)

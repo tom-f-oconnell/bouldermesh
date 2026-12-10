@@ -18,7 +18,9 @@ editor's say that an entry isn't a good hold, and why (BAD_REASONS, a note), wit
 entry was then (bad_snapshot(): its size, how much was seen, its faces, holdlib's version, its sightings), for setting
 the hold finder's rules against later. A bad hold is deleted as well; restoring it (shown) takes the label back off.
 Every say of bad is also added to `<gym>/bad.jsonl`, which nothing takes back. Kept apart from library.json, which only
-the gyms' thread writes.
+the gyms' thread writes. A hold's mark keeps who last set its state and when (state_by, state_at), and every say of
+anything, a restore or a sort undone too, is added to `<gym>/marks.jsonl` (MARKS_LOG: {at, by, ids, said, was: each
+hold's state before}), which nothing takes back either: history() reads a hold's.
 
 **Upright** (UPRIGHT): the types drawn with their one edge, or the one face a hand grabs, at the top (grip.upright()).
 """
@@ -37,6 +39,7 @@ BAD_REASONS = (("wall", "Wall or floor, not a hold"), ("joined", "Two or more ho
                ("rough", "Model too rough or holey"), ("twice", "A hold already in the library (a doubled or offset copy)"),
                ("elsewhere", "Not of this wall or board (a mat, a person, another wall's)"), ("other", "Something else (see the note)"))
 BAD_LOG = "bad.jsonl"
+MARKS_LOG = "marks.jsonl"
 UPRIGHT = ("jug", "crimp", "edge", "sloper", "pocket")
 FILE = "marks.json"
 SMALL_R_M = 0.03        # a chip's footprint is at most a circle of this radius (6 cm across),
@@ -140,11 +143,12 @@ def mark(gym_dir: Path, ids: list[str], state: str | None = None, kind: str | No
         bad = {**({"reasons": list(dict.fromkeys(bad["reasons"]))} if "reasons" in bad else {}),
                **({"note": str(bad.get("note") or "").strip()[:500] or None} if "note" in bad else {})}
     at = round(time.time(), 1)
+    by = {k: who[k] for k in ("id", "name", "role") if who.get(k) is not None} if who else None
     with _lock:
-        all_marks, cleared = marks(gym_dir), []
+        all_marks, cleared, before = marks(gym_dir), [], {}
         for hid in ids:
             m = dict(all_marks.get(hid) or {})
-            was = m.get("state")
+            was = before[hid] = m.get("state")
             if state is not None:
                 m.pop("state", None) if state == "shown" else m.update(state=state)
             if isinstance(bad, dict):
@@ -154,6 +158,10 @@ def mark(gym_dir: Path, ids: list[str], state: str | None = None, kind: str | No
             elif (bad is False or state == "shown") and m.get("bad"):
                 m.pop("bad")
                 cleared.append(hid)
+            if m.get("state") != was:
+                m.update(state_at=at, state_by=by)
+            if not m.get("state"):
+                m.pop("state_at", None), m.pop("state_by", None)
             if kind is not None:
                 m.pop("type", None) if kind == "auto" else m.update(type=kind)
             if clear_fixed:
@@ -177,4 +185,28 @@ def mark(gym_dir: Path, ids: list[str], state: str | None = None, kind: str | No
             line = {"at": at, "by": who, **({"bad": ids, **bad} if isinstance(bad, dict) else {"cleared": cleared})}
             with open(Path(gym_dir) / BAD_LOG, "a") as f:
                 f.write(json.dumps(line) + "\n")
+        said = {**({"state": state} if state is not None else {}), **({"type": kind} if kind is not None else {}),
+                **({"fixed": None} if clear_fixed else {"fixed": fixed} if fixed is not None else {}),
+                **({"merge": {"project": merge[0], "ok": merge[1]}} if merge is not None else {}),
+                **({"bad": bad} if bad is not None else {})}
+        with open(Path(gym_dir) / MARKS_LOG, "a") as f:
+            f.write(json.dumps({"at": at, "by": by, "ids": list(ids), "said": said, "was": before}) + "\n")
         return all_marks
+
+
+def history(gym_dir: Path, hid: str) -> list[dict]:
+    """What editors said of a hold, oldest first (MARKS_LOG's lines naming it): each {at, by, said, was (its state
+    before: None for shown)}."""
+    out = []
+    try:
+        with open(Path(gym_dir) / MARKS_LOG) as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if hid in (r.get("ids") or []):
+                    out.append({"at": r.get("at"), "by": r.get("by"), "said": r.get("said"), "was": (r.get("was") or {}).get(hid)})
+    except OSError:
+        pass
+    return out

@@ -832,7 +832,8 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         x.prune()
         x.save()
     rows.sort(key=lambda r: int(r["id"][1:]))
-    rec = {"v": VERSION, "holdlib": holdlib.VERSION, "once": True, "gym": gym, "mesh": mesh, "project": project, "made": now or time.time(),
+    rec = {"v": VERSION, "holdlib": holdlib.VERSION, "code": holdlib.CODE, **({"looked": {"far": True, "code": looked.get("code")}} if looked.get("far") else {}),
+           "once": True, "gym": gym, "mesh": mesh, "project": project, "made": now or time.time(),
            "metres_per_unit": metres_per_unit, "floors": bool(floors), "panels": [p.record() for p in own], "holds": rows,
            # the panels only other captures of the wall saw, as lent to this one to cut its holds from (not its own: not put in the gym's walls again)
            "lent": [p.record() for p in lent], "wall_from_others": sum(1 for a, b in zip(own, panels) if int(b.mask.sum()) > int(a.mask.sum())),
@@ -980,7 +981,7 @@ def pack_look(looked: dict, out: Path, key: str | None = None) -> None:
                 arrays[f"h{i}.{a}"] = np.asarray(getattr(h, a))
         holds.append({"id": h.id, "panel": h.panel, "at": list(h.at), "p": h.p.tolist(), "seen": h.seen, "rough": h.rough, "lift": h.lift,
                       "open": h.open, "spot": list(h.spot) if h.spot is not None else None})
-    rec = {"v": VERSION, "holdlib": holdlib.VERSION, "key": key, "own": _pack_panels(looked["own"], "o", arrays),
+    rec = {"v": VERSION, "holdlib": holdlib.VERSION, "code": holdlib.CODE, "key": key, "own": _pack_panels(looked["own"], "o", arrays),
            "panels": _pack_panels(looked["panels"], "p", arrays), "holds": holds, "notes": list(looked["notes"])}
     with open(out / LOOK_NPZ, "wb") as f:
         np.savez(f, **arrays)
@@ -1016,7 +1017,7 @@ def load_look(where: Path, key: str | None = None) -> dict | None:
         raise ValueError(f"what came back of its look isn't whole ({type(e).__name__}: {e})") from e
     if any(not 0 <= h.panel < len(panels) for h in holds) or len(own) > len(panels):
         raise ValueError("what came back of its look names panels it hasn't")
-    return {"own": own, "panels": panels, "holds": holds, "notes": rec["notes"]}
+    return {"own": own, "panels": panels, "holds": holds, "notes": rec["notes"], "code": rec.get("code"), "far": True}
 
 
 def look_key(mesh_dir: Path, task: dict) -> str:

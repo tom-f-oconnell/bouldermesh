@@ -425,7 +425,11 @@ function card(h, i, editor) {
       <button data-do="${st === 'hidden' ? 'shown' : 'hidden'}" title="${st === 'hidden' ? 'Everyone sees it again' : 'Only editors see it'}">${st === 'hidden' ? 'Show' : 'Hide'}</button>
       <button data-do="deleted" title="Out of the library for everyone: the page, the apps, the viewer and the setter. It can be restored from Deleted, at the bottom">Delete</button> ${badBtn}`}</div>`;
   const waiting = h.waiting ? ` <span class="tag" style="color:var(--part)" title="Captures whose account's uploads aren't approved as they come: open the hold to say whether its model is made of them too">${h.waiting} to approve</span>` : '';
-  return `<div class="card${st === 'shown' ? '' : ' put'}${editor ? ' pickable' : ''}" data-i="${i}"><canvas width="8" height="8"></canvas><div class="body">${about(h)}${waiting}</div>${tools}</div>`;
+  // for editors: when it was found, from which capture, by which build; and who hid or deleted it, when
+  const when = t => new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const made = editor && h.made?.at ? `Found ${when(h.made.at)}${h.made.mesh ? ` in mesh ${h.made.mesh}` : ''}${h.made.code ? ` (build ${h.made.code.slice(0, 7)})` : ''}` : '';
+  const said = editor && st !== 'shown' && h.state_said?.at ? `<div class="mute" style="font-size:12px">${st === 'deleted' ? 'Deleted' : 'Hidden'}${h.state_said.by ? ` by ${esc(h.state_said.by)}` : ''}, ${when(h.state_said.at)}</div>` : '';
+  return `<div class="card${st === 'shown' ? '' : ' put'}${editor ? ' pickable' : ''}" data-i="${i}"${made ? ` title="${esc(made)}"` : ''}><canvas width="8" height="8"></canvas><div class="body">${about(h)}${waiting}${said}</div>${tools}</div>`;
 }
 let TYPES = [];
 const typeOptions = h => `<option value="auto"${h.typed ? '' : ' selected'}>${esc(TYPE_ONE[h.type_auto])} (by its shape)</option>` + TYPES.filter(([t]) => t !== 'unsorted').map(([t]) => `<option value="${t}"${h.typed && h.type === t ? ' selected' : ''}>${esc(TYPE_ONE[t])}</option>`).join('');

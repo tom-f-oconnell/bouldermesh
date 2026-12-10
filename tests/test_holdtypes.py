@@ -37,8 +37,11 @@ assert set(holdtypes.PLURAL) == set(holdtypes.TYPES)
 gym = pathlib.Path(tempfile.mkdtemp(prefix="bouldermesh-holdtypes-"))
 assert holdtypes.marks(gym) == {} and holdtypes.gone(gym) == set()
 holdtypes.mark(gym, ["aa", "bb"], state="hidden")
-holdtypes.mark(gym, ["bb"], state="deleted", kind="jug", fixed=False)
-assert holdtypes.marks(gym) == {"aa": {"state": "hidden"}, "bb": {"state": "deleted", "type": "jug", "fixed": False}} and holdtypes.gone(gym) == {"bb"}
+holdtypes.mark(gym, ["bb"], state="deleted", kind="jug", fixed=False, who={"id": 3, "name": "Jo", "role": "editor", "email": "x"})
+strip = lambda ms: {k: {x: y for x, y in v.items() if x not in ("state_at", "state_by")} for k, v in ms.items()}  # noqa: E731
+assert strip(holdtypes.marks(gym)) == {"aa": {"state": "hidden"}, "bb": {"state": "deleted", "type": "jug", "fixed": False}} and holdtypes.gone(gym) == {"bb"}
+assert holdtypes.marks(gym)["bb"]["state_by"] == {"id": 3, "name": "Jo", "role": "editor"} and holdtypes.marks(gym)["aa"]["state_by"] is None
+assert holdtypes.marks(gym)["bb"]["state_at"] >= holdtypes.marks(gym)["aa"]["state_at"]
 holdtypes.mark(gym, ["aa", "bb"], state="shown", kind="auto", clear_fixed=True)
 assert holdtypes.marks(gym) == {}
 entry = {"id": "aa", "kind": "hold", "r_m": 0.05, "faces": 900, "instances": [{"mesh": "m1", "hold": "h1", "project": "p1", "seen": 0.4}]}
@@ -54,7 +57,13 @@ assert b["reasons"] == ["part"] and b["by"]["name"] == "Ed" and b["said_by"]["na
 holdtypes.mark(gym, ["bb"], bad=False)
 assert "bad" not in holdtypes.marks(gym)["bb"] and holdtypes.marks(gym)["bb"]["state"] == "deleted", "not bad: still deleted"
 holdtypes.mark(gym, ["aa", "bb"], state="shown")
-assert holdtypes.marks(gym) == {} and len((gym / holdtypes.BAD_LOG).read_text().splitlines()) == 4
+assert holdtypes.marks(gym) == {} and len((gym / holdtypes.BAD_LOG).read_text().splitlines()) == 4, (holdtypes.marks(gym), (gym / holdtypes.BAD_LOG).read_text())
+# every say kept, a restore too, by whom and what each hold was before
+told = holdtypes.history(gym, "bb")
+assert [(x["said"], x["was"]) for x in told] == [({"state": "hidden"}, None), ({"state": "deleted", "type": "jug", "fixed": False}, "hidden"),
+                                                ({"state": "shown", "type": "auto", "fixed": None}, "deleted"), ({"bad": {}}, None),
+                                                ({"bad": False}, "deleted"), ({"state": "shown"}, "deleted")], told
+assert told[1]["by"]["name"] == "Jo" and told[3]["by"]["name"] == "Ed" and len((gym / holdtypes.MARKS_LOG).read_text().splitlines()) == 8
 for wrong in ({"state": "gone"}, {"kind": "bucket"}, {"bad": {"reasons": ["meh"]}}, {"bad": {"reasons": "wall"}}):
     try:
         holdtypes.mark(gym, ["aa"], **wrong)
