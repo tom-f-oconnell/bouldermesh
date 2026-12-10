@@ -364,7 +364,7 @@ assert call("/api/boards/moonboard/holds", "POST", {"ids": two, "bad": True}, "s
 assert call("/api/boards/moonboard/holds", "POST", {"ids": two, "bad": {"reasons": ["wall", "rough"], "note": " a bump "}}, "s3cret")[0] == 200
 page = call("/api/boards/moonboard", token="s3cret")[1]
 said = {h["id"]: h for h in page["library"]}
-assert all(said[h]["state"] == "deleted" and said[h]["bad"]["reasons"] == ["wall", "rough"] and said[h]["bad"]["note"] == "a bump" for h in two), said[one]
+assert all(said[h]["state"] == "hidden" and said[h]["bad"]["reasons"] == ["wall", "rough"] and said[h]["bad"]["note"] == "a bump" for h in two), said[one]
 assert said[one]["bad"]["by"]["role"] == "owner" and said[one]["bad"]["was"] == "hidden" and "snapshot" not in said[one]["bad"] and dict(page["bad_reasons"])["wall"]
 kept = holdtypes.marks(bdir)[one]["bad"]["snapshot"]
 assert kept["faces"] == 100 and kept["holdlib"] == holdlib.VERSION and kept["of"][0]["mesh"] == hmid, kept

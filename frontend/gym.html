@@ -455,7 +455,7 @@ function wallFigure(sec, n, names) {
 const colourOf = h => h.colours?.[0]?.name || '';
 function card(h, i, editor) {
   const st = h.state || 'shown';
-  const badBtn = `<button data-bad title="${h.bad ? 'Say why it\'s bad' : 'Not a good hold: deleted, with why (optional) said next'}">${h.bad ? 'Why bad…' : 'Bad…'}</button>`;
+  const badBtn = `<button data-bad title="${h.bad ? 'Say why it\'s bad' : 'Not a good hold: hidden, with why (optional) said next. Its model is still made again, to see if a later one is better'}">${h.bad ? 'Why bad…' : 'Bad…'}</button>`;
   const tools = !editor ? '' : `<div class="tools">${st === 'deleted' ? `<button data-do="shown">Restore</button> ${badBtn}` : `<select class="settype" title="Its type: by its shape unless an editor says">${typeOptions(h)}</select>
       ${h.type === 'volume' ? `<select class="setfixed" title="Whether setters treat it as part of the wall"><option value="">wall or movable?</option><option value="1"${h.fixed === true ? ' selected' : ''}>part of the wall</option><option value="0"${h.fixed === false ? ' selected' : ''}>movable</option></select>` : ''}
       <button data-do="${st === 'hidden' ? 'shown' : 'hidden'}" title="${st === 'hidden' ? 'Everyone sees it again' : 'Only editors see it'}">${st === 'hidden' ? 'Show' : 'Hide'}</button>
@@ -497,14 +497,16 @@ function byAdded(holds, lib) {
 const pickAll = (holds, lib) => holds.length ? ` <button data-pick="${holds.map(h => lib.indexOf(h)).join(',')}" title="Pick all of these holds">Pick all ${holds.length}</button>` : '';
 function libraryHtml(g) {
   const of = st => g.library.filter(h => (h.state || 'shown') === st), shown = of('shown'), deleted = of('deleted');
-  const coarse = of('hidden').filter(h => h.state_said?.rule), hidden = of('hidden').filter(h => !h.state_said?.rule);
+  const coarse = of('hidden').filter(h => h.state_said?.rule && !h.bad), bad = of('hidden').filter(h => h.bad), hidden = of('hidden').filter(h => !h.state_said?.rule && !h.bad);
   if (!g.library.length) return `<p class="mute">No holds yet: they come from ${isBoard ? 'gym captures said to be of this board' : 'this gym\'s captures'}, once meshed.</p>`;
   return `${g.editor ? `<div id="bulk"><span id="picked" class="mute">Shift-click or long-press holds to hide, show, delete, mark bad or sort several at once.</span>
-      <span id="bulkdo" hidden><button data-do="hidden">Hide</button> <button data-do="shown">Show</button> <button data-do="deleted">Delete</button> <button data-bad title="Not good holds: deleted, with why (optional) said next">Bad…</button>
+      <span id="bulkdo" hidden><button data-do="hidden">Hide</button> <button data-do="shown">Show</button> <button data-do="deleted">Delete</button> <button data-bad title="Not good holds: hidden, with why (optional) said next">Bad…</button>
       <select id="bulktype"><option value="">Sort as…</option><option value="auto">by its shape</option>${TYPES.filter(([t]) => t !== 'unsorted').map(([t]) => `<option value="${t}">${esc(TYPE_ONE[t])}</option>`).join('')}</select>
       <button id="unpick">Pick none</button></span></div>` : ''}
     ${grouped(shown, g.library, g.editor) || '<p class="mute">None shown.</p>'}
     ${hidden.length ? `<h2>Hidden holds <small class="mute">(${hidden.length}): only editors see these</small>${pickAll(hidden, g.library)}</h2>${grouped(hidden, g.library, true)}` : ''}
+    ${bad.length ? `<details style="margin-top:22px"><summary><b>Marked bad</b> <span class="mute">(${bad.length}): hidden, and their models still made again,
+      to see whether a later one is better</span>${pickAll(bad, g.library)}</summary>${byAdded(bad, g.library)}</details>` : ''}
     ${coarse.length ? `<details style="margin-top:22px"><summary><b>Coarse holds</b> <span class="mute">(${coarse.length}): hidden by themselves, as their models have under
       60 faces to a square centimetre (the mesh was too coarse there to show a hold's shape). Only editors see them; one shown stays shown</span>${pickAll(coarse, g.library)}</summary>
       ${byAdded(coarse, g.library)}</details>` : ''}
@@ -651,7 +653,7 @@ function askWhy(holds, again) {
   const el = $('#badwhy'), n = holds.length;
   const had = (holds[0].bad?.reasons || []).filter(r => holds.every(h => h.bad?.reasons?.includes(r)));
   const note = holds.every(h => (h.bad?.note || '') === (holds[0].bad?.note || '')) ? holds[0].bad?.note || '' : '';
-  el.innerHTML = `<b>${n === 1 ? 'Marked bad' : `${n} holds marked bad`}</b><span class="mute">(and deleted: restore from Deleted, at the bottom). Why? Optional${n > 1 ? ', and said of all of them' : ''}:</span>
+  el.innerHTML = `<b>${n === 1 ? 'Marked bad' : `${n} holds marked bad`}</b><span class="mute">(and hidden: under Marked bad, further down, where Show takes the label off). Why? Optional${n > 1 ? ', and said of all of them' : ''}:</span>
     ${Object.entries(BAD).map(([k, t]) => `<label><input type="checkbox" value="${esc(k)}"${had.includes(k) ? ' checked' : ''}> ${esc(t)}</label>`).join('')}
     <input type="text" id="badnote" maxlength="500" placeholder="A note (optional)" value="${esc(note)}"> <button id="badkeep">Keep</button> <button id="badskip">Skip</button> <span id="badsaid" class="mute"></span>`;
   el.hidden = false;

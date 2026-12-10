@@ -48,21 +48,21 @@ entry = {"id": "aa", "kind": "hold", "r_m": 0.05, "faces": 900, "instances": [{"
 holdtypes.mark(gym, ["aa"], state="hidden")
 holdtypes.mark(gym, ["aa", "bb"], bad={}, who={"id": 1, "name": "Ed", "role": "editor"}, snapshots={"aa": holdtypes.bad_snapshot(entry, 6)})
 got = holdtypes.marks(gym)
-assert got["aa"]["state"] == got["bb"]["state"] == "deleted" and got["aa"]["bad"]["was"] == "hidden" and got["bb"]["bad"]["was"] == "shown"
+assert got["aa"]["state"] == got["bb"]["state"] == "hidden" and got["aa"]["bad"]["was"] == "hidden" and got["bb"]["bad"]["was"] == "shown"
 assert got["aa"]["bad"]["snapshot"]["of"] == [{"mesh": "m1", "hold": "h1", "project": "p1"}] and "reasons" not in got["aa"]["bad"]
 first = got["aa"]["bad"]["at"]
 holdtypes.mark(gym, ["aa"], bad={"reasons": ["part", "part"], "note": "x"}, who={"id": 2, "name": "Al", "role": "editor"})
 b = holdtypes.marks(gym)["aa"]["bad"]
 assert b["reasons"] == ["part"] and b["by"]["name"] == "Ed" and b["said_by"]["name"] == "Al" and b["at"] == first and b["snapshot"]["faces"] == 900
 holdtypes.mark(gym, ["bb"], bad=False)
-assert "bad" not in holdtypes.marks(gym)["bb"] and holdtypes.marks(gym)["bb"]["state"] == "deleted", "not bad: still deleted"
+assert "bad" not in holdtypes.marks(gym)["bb"] and holdtypes.marks(gym)["bb"]["state"] == "hidden", "not bad: still hidden"
 holdtypes.mark(gym, ["aa", "bb"], state="shown")
 assert holdtypes.marks(gym) == {} and len((gym / holdtypes.BAD_LOG).read_text().splitlines()) == 4, (holdtypes.marks(gym), (gym / holdtypes.BAD_LOG).read_text())
 # every say kept, a restore too, by whom and what each hold was before
 told = holdtypes.history(gym, "bb")
 assert [(x["said"], x["was"]) for x in told] == [({"state": "hidden"}, None), ({"state": "deleted", "type": "jug", "fixed": False}, "hidden"),
                                                 ({"state": "shown", "type": "auto", "fixed": None}, "deleted"), ({"bad": {}}, None),
-                                                ({"bad": False}, "deleted"), ({"state": "shown"}, "deleted")], told
+                                                ({"bad": False}, "hidden"), ({"state": "shown"}, "hidden")], told
 assert told[1]["by"]["name"] == "Jo" and told[3]["by"]["name"] == "Ed" and len((gym / holdtypes.MARKS_LOG).read_text().splitlines()) == 8
 # coarse models: hidden by the rule once per model, shown again when fine, never against an editor's say
 cg = pathlib.Path(tempfile.mkdtemp(prefix="bouldermesh-coarse-"))

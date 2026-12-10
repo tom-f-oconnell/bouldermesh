@@ -16,7 +16,8 @@ true or false}: whether the hold's model may take what that capture saw of it (h
 else it may if the capture's account's uploads are approved as they come (server.py's gym_may_merge()). bad: an
 editor's say that an entry isn't a good hold, and why (BAD_REASONS, a note), with who said so and when, and what the
 entry was then (bad_snapshot(): its size, how much was seen, its faces, holdlib's version, its sightings), for setting
-the hold finder's rules against later. A bad hold is deleted as well; restoring it (shown) takes the label back off.
+the hold finder's rules against later. A bad hold is hidden as well (not deleted: its model's still made again, as a
+hidden hold's is, to see whether a later one is better); showing it takes the label back off.
 Every say of bad is also added to `<gym>/bad.jsonl`, which nothing takes back. Kept apart from library.json, which only
 the gyms' thread writes. A hold's mark keeps who last set its state and when (state_by, state_at), and every say of
 anything, a restore or a sort undone too, is added to `<gym>/marks.jsonl` (MARKS_LOG: {at, by, ids, said, was: each
@@ -134,7 +135,7 @@ def mark(gym_dir: Path, ids: list[str], state: str | None = None, kind: str | No
     """Say something of holds, all at once: state (STATES; "shown" for neither hidden nor deleted, which takes a bad
     label off too), kind (a type, or "auto" for classify()'s again), fixed (a volume's), merge ((project, whether its
     sighting may be merged; None: as its account's uploads are)), bad ({reasons?: some of BAD_REASONS' keys, note?}:
-    bad, and deleted unless state says otherwise; False: not bad, its state left as it is), said by who ({id, name,
+    bad, and hidden unless state says otherwise; False: not bad, its state left as it is), said by who ({id, name,
     role}) with snapshots (bad_snapshot() by hold) kept of what each was. Returns the marks.
 
     Raises:
@@ -162,7 +163,7 @@ def mark(gym_dir: Path, ids: list[str], state: str | None = None, kind: str | No
             if isinstance(bad, dict):
                 m["bad"] = _bad(m.get("bad"), bad, who, at, (snapshots or {}).get(hid), was)
                 if state is None:
-                    m["state"] = "deleted"
+                    m["state"] = "hidden"
             elif (bad is False or state == "shown") and m.get("bad"):
                 m.pop("bad")
                 cleared.append(hid)
