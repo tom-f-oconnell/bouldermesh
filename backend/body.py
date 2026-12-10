@@ -375,6 +375,21 @@ ANYWHERE = {"sam_3d_body/sam_3d_body_estimator.py": [('recursive_to(batch, "cuda
                 (".cuda()", ".to(next(self.parameters()).device)", 5),
                 ('recursive_to(batch_lhand, "cuda")', "recursive_to(batch_lhand, next(self.parameters()).device)", 1),
                 ('recursive_to(batch_rhand, "cuda")', "recursive_to(batch_rhand, next(self.parameters()).device)", 1)],
+            # MHR, the body model (TorchScript), multiplies by sparse matrices, which a Mac's GPU has no kernels for: it
+            # failed there in model_parameters_to_joint_parameters() (taytay, Dec 9, 2026). On a Mac it runs on the CPU,
+            # the rest on the GPU; it's small beside the backbone
+            "sam_3d_body/models/heads/mhr_head.py": [
+                ("""        curr_skinned_verts, curr_skel_state = self.mhr(
+            shape_params, model_params, expr_params
+        )
+""", """        if shape_params.device.type == "mps":
+            curr_skinned_verts, curr_skel_state = (t.to(shape_params.device) for t in self.mhr.cpu()(
+                shape_params.cpu(), model_params.cpu(), None if expr_params is None else expr_params.cpu()))
+        else:
+            curr_skinned_verts, curr_skel_state = self.mhr(
+                shape_params, model_params, expr_params
+            )
+""", 1)],
             "sam_3d_body/utils/dist.py": [
                 ("            return x.to(target)",
                  '            return (x.float() if x.dtype == torch.float64 and str(target).startswith("mps") else x).to(target)', 1)]}
@@ -470,7 +485,8 @@ class Sam:
                 self.checked = self.check()
                 break
             except Exception as e:  # noqa: BLE001 - the next kind of number is tried
-                failed.append(f"{where}, {dtype}: {type(e).__name__}: {str(e)[:300]}")
+                text = str(e)     # a TorchScript error's own reason is at its end, after its traceback
+                failed.append(f"{where}, {dtype}: {type(e).__name__}: " + (text if len(text) <= 1200 else f"{text[:300]} ... {text[-800:]}"))
                 if log:
                     log(f"body: SAM 3D Body won't run on {failed[-1]}")
                 self.est = None

@@ -23,3 +23,17 @@ SAM that way off CUDA itself (a changed copy of its code, `body.anywhere()`), an
 float32, then the CPU, holding each to the GPU's joints for the sample (`backend/samcheck.json`).
 
 Not measured: more CPU threads, an Apple Silicon CPU, MPS.
+
+**First real Mac (taytay, Apple Silicon, 18 GB), Dec 9, 2026.** SAM failed on its GPU (MPS): MHR, the body model,
+multiplies by sparse matrices, which MPS has no kernels for. It fell back to its CPU in float32: 2.5 s a frame
+(8.0 s with the hand decoder), and the body job (a go of 174 frames, mesh 1a58d42cc244) took 33 min, where GPU
+machines took 8 to 13 min for that mesh's earlier ones.
+
+Its SAM results for those 174 frames against hal's RTX 3090 on the same frames, boxes and focal lengths
+(`gpu_same.py`-style run, not kept): SAM found a body in the same 174 frames; its joints in the picture a median
+0.4 px apart (1.5 px at most); in 3D, less the hips, a median 4.7 mm a frame (15 mm at most). The 3090 with its
+backbone in float32 rather than bfloat16 was as far from the Mac (4.6 mm), so the gap is the CPU's arithmetic, not the
+number type. One frame of 174 had SAM's prior kept on one and not the other.
+
+Since then MHR runs on a Mac's CPU beside the rest on its GPU (`body.ANYWHERE`); tried the same way on a CUDA GPU, the
+sample's joints were as before and a frame no slower. Not yet tried on a Mac's GPU.
