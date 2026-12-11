@@ -64,7 +64,7 @@ from pathlib import Path
 
 import gymwall
 
-VERSION = 11    # 11: a board's hold at a site is never an entry seen set at another (find()), and the TB1's rows aren't a row low (boardholds.KICK_SURE); 10: a model's pieces apart from the hold, and what floats in front of it, left out (tidy()); 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short; 7: a hold's flat top isn't wall, nor is it cut from the next band of a wall that bows, and an entry an editor deleted stays what was deleted; 8: a board's bump with two of its grid's places on it is parted into as many holds, and the TB1's places between its grid's are sites; 9: a board's grid is bent to a mesh that bows
+VERSION = 11    # 11: a board's hold at a site is never an entry seen set at another (find()), and the TB1's rows aren't a row low (boardholds.KICK_SURE); a mirrored board's holds either side of its middle are one entry, each seen mirrored from the other side, and one in its middle is seen mirrored too (its model as symmetric as the hold); 10: a model's pieces apart from the hold, and what floats in front of it, left out (tidy()); 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short; 7: a hold's flat top isn't wall, nor is it cut from the next band of a wall that bows, and an entry an editor deleted stays what was deleted; 8: a board's bump with two of its grid's places on it is parted into as many holds, and the TB1's places between its grid's are sites; 9: a board's grid is bent to a mesh that bows
 FILE = "library.json"
 WAS_KEPT = 12           # a hold's models before its present one kept (holds/was/<id>.<model_v>.glb), the latest this many
 CODE = os.environ.get("BOULDERMESH_COMMIT") or None    # the build this is (deploy/build.sh): kept with each entry and sighting it makes
@@ -103,6 +103,8 @@ FULL = 0.8              # a hold with this share of its surface seen is known al
 PER_CELL = 4            # points taken of the mesh for each cell of a height map
 TOP_M = 0.002           # a cell's top was seen if a seen point of it is within this of its highest
 SITE_SCORE = 1.5        # a hold at a board's site is the entry seen there before if their maps differ by no more than this
+TURN_SLACK = 20.0       # degrees: a board's hold is set one way at its site, so a sighting there turned further than this from
+                        # the entry's others there (or at the mirror site, mirrored) isn't it
 SCORE_MOST = 1.0        # two holds are one shape if their maps differ by no more than this (score(): against what one hold's would),
 ALLOW = 1.6             # which is this many times what one hold's maps from two captures differ by on average (expected())
 IOU_LEAST = 0.7         # and their footprints, where both were seen, share this much
@@ -1108,18 +1110,33 @@ def turned(H, M, V, pose: dict, n: int):
     return Hn[0].astype(np.float32), Mn[0], np.stack([c * x + s * y, -s * x + c * y, P[:, 2]], axis=1).astype(np.float32)
 
 
+def mirrored(hold: Hold) -> Hold:
+    """A hold's mirror image, left for right across its own frame's up (its map's columns, its vertices' x): what the
+    same shape set mirrored across a board's middle looks like (boards.mirror_site())."""
+    import copy
+
+    import numpy as np
+    m = copy.copy(hold)
+    m.H, m.M = np.ascontiguousarray(hold.H[:, ::-1]), np.ascontiguousarray(hold.M[:, ::-1])
+    m.V = (np.asarray(hold.V, np.float32) * np.array([-1.0, 1.0, 1.0], np.float32)).astype(np.float32)
+    m.F = np.ascontiguousarray(np.asarray(hold.F, np.int32)[:, ::-1])       # its faces' winding turned, to face out still
+    m.mirror_of = hold
+    return m
+
+
 def matrix(pan: gymwall.Panel, at, pose: dict | None, metres_per_unit: float, lift: float = 0.0) -> list[float]:
     """What takes a library model's own coordinates (metres) to a mesh's, for a hold at `at` on a panel of it, its model
     turned and slid by `pose` (None: as it lies), `lift` out from the panel's plane: 16 numbers, column by column, as
-    three.js takes them."""
+    three.js takes them. A pose `mirrored` (the hold matched the model's mirror image) mirrors it too."""
     import numpy as np
     t = math.radians(pose["turn_deg"]) if pose else 0.0
     dx, dy = pose["shift"] if pose else (0.0, 0.0)
     c, s = math.cos(t), math.sin(t)
-    ax = (c * pan.u + s * pan.v) / metres_per_unit
-    ay = (-s * pan.u + c * pan.v) / metres_per_unit
+    u = -pan.u if pose and pose.get("mirrored") else pan.u     # a mirror image of its model: the hold's across a board's middle
+    ax = (c * u + s * pan.v) / metres_per_unit
+    ay = (-s * u + c * pan.v) / metres_per_unit
     az = pan.n / metres_per_unit
-    o = pan.point(at[0] + dx, at[1] + dy, lift) / metres_per_unit
+    o = (pan.point(at[0] - dx, at[1] + dy, lift) if pose and pose.get("mirrored") else pan.point(at[0] + dx, at[1] + dy, lift)) / metres_per_unit
     return [round(float(x), 6) for col in (ax, ay, az, o) for x in (*col, 1.0 if col is o else 0.0)]
 
 
@@ -1508,7 +1525,7 @@ class Library:
         """Leave out one sighting of an entry (a mesh's hold) and its piece, as forget() does all of a mesh's: the entry
         stays until prune(), its model made again by settle()."""
         e = next((x for x in self.holds if x["id"] == eid), None)
-        gone = [i for i in (e or {}).get("instances") or [] if i.get("mesh") == mesh and i.get("hold") == hold]
+        gone = [i for i in (e or {}).get("instances") or [] if i.get("mesh") == mesh and i.get("hold") in (hold, hold + "~")]
         if gone:
             e["instances"] = [i for i in e["instances"] if not any(i is g for g in gone)]
             for i in gone:
@@ -1612,7 +1629,15 @@ class Library:
         use.sort(key=lambda x: -x[1]["seen"])
         return use
 
-    def find(self, hold: Hold, seen_only: bool = False, site: str | None = None) -> tuple[dict, dict] | None:
+    def _turn_ok(self, e: dict, pose: dict | None, sites: tuple) -> bool:
+        """Whether a pose of a hold at a board's site is turned as the entry's other sightings at those sites are
+        (TURN_SLACK): a board's holds are set one way."""
+        if not pose:
+            return True
+        turns = [i.get("turn_deg") or 0.0 for i in e.get("instances") or [] if i.get("site") in sites and not i.get("copy") and not i.get("loose")]
+        return not turns or min(abs((pose["turn_deg"] - t + 180.0) % 360.0 - 180.0) for t in turns) <= TURN_SLACK
+
+    def find(self, hold: Hold, seen_only: bool = False, site: str | None = None, mirror: str | None = None) -> tuple[dict, dict] | None:
         """The entry a hold is, with how its model lies on it (align()), or None. Only entries about its size are
         tried, the nearest in size first; with seen_only, only those some mesh still has a sighting of (not one left
         empty by forget(), that a mesh looked over again would otherwise find itself in). site: where it's set on a
@@ -1621,23 +1646,35 @@ class Library:
         sighting (its pose not to be trusted, so kept out of the entry's model: _use()). Not an entry that was
         deleted (`gone`): a hold is that one only if it's its shape, as anywhere. With none seen there, it may be any
         entry but one seen set at another site: a board has a hold of its own at each (a shape found at five sites,
-        turned every way, was five holds)."""
+        turned every way, was five holds). mirror: on a mirrored board, the site across its middle (boards.mirror_site()):
+        an entry seen there is tried too, with the hold mirrored (the pose then `mirrored`)."""
         if site:
-            there = [e for e in self.holds if any(i.get("site") == site for i in e.get("instances") or [])]
-            at = [e for e in there if e["id"] not in self.gone]
+            ends = (site, mirror) if mirror else (site,)
+            there = [e for e in self.holds if any(i.get("site") in ends for i in e.get("instances") or [])]
+            at = [e for e in there if e["id"] not in self.gone and any(i.get("site") == site for i in e.get("instances") or [])]
             best = None
+            flipped = mirrored(hold) if mirror and mirror != site else None
             for e in there:
                 most = SCORE_MOST if e["id"] in self.gone else SITE_SCORE
                 model = self.map(e["id"])
-                pose = align((hold.H, hold.M), (model["H"], model["M"]), most / 2, (hold.rough, e.get("rough_m") or 0.0)) if model is not None else None
-                if pose and pose["score"] <= most and pose["iou"] >= IOU_LEAST and (best is None or pose["score"] < best[1]["score"]):
-                    best = (e, pose)
+                if model is None:
+                    continue
+                sites = {i.get("site") for i in e.get("instances") or []}
+                for h, is_mirror in ((hold, False), (flipped, True)):
+                    if h is None or (site if not is_mirror else mirror) not in sites:
+                        continue
+                    pose = align((h.H, h.M), (model["H"], model["M"]), most / 2, (h.rough, e.get("rough_m") or 0.0))
+                    if pose and is_mirror:
+                        pose = {**pose, "mirrored": True}
+                    if pose and pose["score"] <= most and pose["iou"] >= IOU_LEAST and self._turn_ok(e, pose, ends) \
+                            and (best is None or pose["score"] < best[1]["score"]):
+                        best = (e, pose)
             if best:
                 return best
             if at:
                 e = max(at, key=lambda e: sum(i.get("site") == site for i in e["instances"]))
                 return e, {"turn_deg": 0.0, "shift": [0.0, 0.0], "score": None, "cover": 0.0, "iou": 0.0, "loose": True}
-        elsewhere = {e["id"] for e in self.holds if any(i.get("site") not in (None, site) for i in e.get("instances") or [])} if site else set()
+        elsewhere = {e["id"] for e in self.holds if any(i.get("site") not in (None, site, mirror) for i in e.get("instances") or [])} if site else set()
         near = []
         for e in self.holds:
             if (seen_only and not e.get("instances")) or e["id"] in elsewhere:
@@ -1705,7 +1742,7 @@ class Library:
             was_path(self.dir, e["id"], e["was"].pop(0)["model_v"]).unlink(missing_ok=True)
 
     def take(self, hold: Hold, mesh: str, project: str | None = None, at: float | None = None, add: bool = True,
-             site: str | None = None) -> dict | None:
+             site: str | None = None, mirror: str | None = None) -> dict | None:
         """Put a hold in the library: as one more sighting of the entry it is (find()), or as a new entry. Its piece is
         kept, turned and slid into the entry's own frame, and the entry's model made again (remodel()), so that
         earlier sightings' turns still hold.
@@ -1713,6 +1750,9 @@ class Library:
         Args:
             add: whether a hold that's no entry becomes one (not one seen too little to be a model).
             site: its site on a board's grid, kept with its sighting, and asked of find().
+            mirror: on a mirrored board, the site across its middle (boards.mirror_site()), asked of find(). One in the
+                middle (its own mirror site) is kept a second time, mirrored, where that's its shape too (a `copy`
+                sighting), so that its model is as symmetric as the hold set there is.
 
         Returns:
             {lib: the entry's id, new: whether it was made now, pose: how the entry's model lies on this hold
@@ -1723,7 +1763,7 @@ class Library:
         if not hold.r_m > 0:
             return None
         now = at or time.time()
-        found = self.find(hold, site=site)
+        found = self.find(hold, site=site, mirror=mirror)
         if found is None and not add:
             return None
         if found is None:
@@ -1737,12 +1777,17 @@ class Library:
             e, pose = found
             new = False
             self._colour(e, hold)
+            if pose.get("mirrored"):
+                hold = mirrored(hold)
             H, M, V = turned(hold.H, hold.M, hold.V, pose, max(hold.H.shape[0], int(e.get("n") or 0)) | 1)
-        inst = {"mesh": mesh, "project": project, "hold": hold.id, "at": now, "v": VERSION, "code": CODE, "seen": round(hold.seen, 3), **({"site": site} if site else {}),
-                **({"loose": True} if pose and pose.get("loose") else {}),
+        inst = {"mesh": mesh, "project": project, "hold": getattr(hold, "mirror_of", hold).id, "at": now, "v": VERSION, "code": CODE, "seen": round(hold.seen, 3),
+                **({"site": site} if site else {}), **({"loose": True} if pose and pose.get("loose") else {}),
+                **({"mirrored": True} if pose and pose.get("mirrored") else {}),
                 **({"turn_deg": pose["turn_deg"], "shift": pose["shift"], "score": pose["score"]} if pose else {"turn_deg": 0.0, "shift": [0.0, 0.0]})}
         e["instances"].append(inst)
         self._keep_piece(e["id"], inst, H, M, V, hold)
+        if site and mirror == site and not (pose and pose.get("loose")):
+            self._self_mirror(e, inst, H, M, V, hold)
         if not self.remodel(e):
             # as before pieces were kept: an entry with a sighting from then takes a hold whole as its model, if it saw
             # more of it, or if it's of the mesh its model was made from (looked over again: that's out of date)
@@ -1754,11 +1799,26 @@ class Library:
                 e.pop("model_of", None)
         per_mesh: dict[str, int] = {}
         for i in e["instances"]:
-            per_mesh[i["mesh"]] = per_mesh.get(i["mesh"], 0) + 1
+            if not i.get("copy"):
+                per_mesh[i["mesh"]] = per_mesh.get(i["mesh"], 0) + 1
         e["count"], e["updated"] = max(per_mesh.values()), now
         self._dirty.discard(e["id"])
         better = key(inst) in (e.get("merged") or [])
         return {"lib": e["id"], "new": new, "pose": pose, "better": better, "filled": not new and (e.get("seen") or 0) > hold.seen + BETTER_BY}
+
+    def _self_mirror(self, e: dict, inst: dict, H, M, V, hold: Hold) -> None:
+        """A sighting of a hold in a mirrored board's middle kept again mirrored (a `copy`), laid on itself, if that's
+        its shape (SCORE_MOST): its entry's model is then made of both, as symmetric as the hold is."""
+        import numpy as np
+        flip = mirrored(Hold(hold.id, hold.panel, hold.at, hold.p, H, M, V, hold.F, hold.seen, rough=hold.rough, open_share=hold.open))
+        flip.C, flip.S = hold.C, hold.S
+        pose = align((flip.H, flip.M), (np.asarray(H), np.asarray(M)), SCORE_MOST / 2, (hold.rough, hold.rough))
+        if not pose or pose["score"] > SCORE_MOST or pose["iou"] < IOU_LEAST:
+            return
+        H2, M2, V2 = turned(flip.H, flip.M, flip.V, pose, int(np.asarray(H).shape[0]) | 1)
+        copy = {**inst, "hold": inst["hold"] + "~", "copy": True, "mirrored": True, "turn_deg": pose["turn_deg"], "shift": pose["shift"], "score": pose["score"]}
+        e["instances"].append(copy)
+        self._keep_piece(e["id"], copy, H2, M2, V2, flip)
 
     def _colour(self, e: dict, hold: Hold) -> None:
         """Count a hold's colour among its entry's: one of those it has (by name), or one more."""

@@ -465,6 +465,21 @@ def has_kickboard(vid: str) -> bool:
     return vid in ("tb1-full", "tb1-half-kickboard")
 
 
+MIRRORED = ("tb1-",)    # boards whose layout is the same, mirrored, either side of their middle column (the TB1's)
+
+
+def mirror_site(vid: str, site: str | None) -> str | None:
+    """The site across a mirrored board's middle from a site of its grid (or one between its sites), where the same
+    shape is set mirrored: the site itself in the middle column; None on a board that isn't mirrored, or no such site."""
+    if not site or not vid.startswith(MIRRORED):
+        return None
+    every = {s["id"]: (round(s["x"], 1), round(s["y"], 1)) for s in grid(vid) + grid_between(vid)}
+    if site not in every:
+        return None
+    x, y = every[site]
+    return next((k for k, at in every.items() if at == (round(-x, 1) or 0.0, y)), None)
+
+
 def grid_between(vid: str) -> list[dict]:
     """A board's sites between its grid's, as grid()'s: [{id ("F.5 7.5"), col, row (each a half more than the site's
     below it to the left), x, y}]. A Tension Board 1 has a second set in the middle of each four sites, 14 cm from each,

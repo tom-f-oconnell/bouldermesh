@@ -4662,7 +4662,7 @@ function holdGrid(h, got){
   };
   const others = [...at].filter(x => x !== h.site);
   return `<div class="hpgrid"><svg viewBox="${x0} ${-y1} ${x1 - x0} ${y1 - y0}" role="img" aria-label="Where it is on the board">${grid.map(dot).join('')}</svg>
-    <div class="mute">${h.site ? `Here: <b>${esc(h.site)}</b>` : 'Here: at none of the grid\'s sites'}${others.length ? `. Its model is also said to be the hold at ${esc(others.join(', '))}` : ''}</div></div>`;
+    <div class="mute">${h.site ? `Here: <b>${esc(h.site)}</b>${h.mirrored ? ', its model mirrored (the board is the same either side of its middle)' : ''}` : 'Here: at none of the grid\'s sites'}${others.length ? `. Its model is also the hold at ${esc(others.join(', '))}` : ''}</div></div>`;
 }
 async function openHoldPop(h){
   const dlg = $('#holdpop'), canvas = $('#hpcanvas'), got = gymGot();

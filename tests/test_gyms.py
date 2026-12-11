@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import numpy as np  # noqa: E402
 
+import boards  # noqa: E402
 import captureplan  # noqa: E402
 import frames  # noqa: E402
 import gymwall  # noqa: E402
@@ -810,6 +811,29 @@ with tempfile.TemporaryDirectory() as td:
     # a board has a hold of its own at each site: one at another isn't an entry seen set at D4, however alike
     assert holdlib.Library(gd).find(small, site="E9") is None or holdlib.Library(gd).find(small, site="E9")[0]["id"] not in (t1["lib"], t2["lib"])
     assert holdlib.Library(gd).find(small)[0]["id"] == t1["lib"], "and off a grid, it's the shape it is"
+
+# ---- a mirrored board (the TB1): the hold across its middle is the same entry, seen mirrored; one in the middle is seen both ways ----
+assert boards.mirror_site("tb1-full", "B3") == "J3" and boards.mirror_site("tb1-full", "F.5 7.5") == "E.5 7.5" and boards.mirror_site("tb1-full", "F7") == "F7"
+assert boards.mirror_site("moon-2016", "B3") is None
+with tempfile.TemporaryDirectory() as td:
+    gd = pathlib.Path(td)
+    lop = max(holds, key=lambda h: float(np.abs(h.H - h.H[:, ::-1]).sum()))      # the least symmetric
+    lib_ = holdlib.Library(gd)
+    left = lib_.take(lop, "mm", "pm", 1.0, site="B3", mirror="J3")
+    right = lib_.take(holdlib.mirrored(lop), "mm", "pm", 1.0, site="J3", mirror="B3")
+    assert left["new"] and not right["new"] and right["lib"] == left["lib"] and right["pose"].get("mirrored"), right
+    e = lib_.holds[0]
+    assert [bool(i.get("mirrored")) for i in e["instances"]] == [False, True] and e["count"] == 2
+    assert lib_.take(lop, "mm", "pm", 1.0, site="C3", mirror="I3")["lib"] != left["lib"], "unmirrored, across the middle it's another hold"
+    pan_ = pans[lop.panel]
+    M_ = np.array(holdlib.matrix(pan_, lop.at, right["pose"], 1.0)).reshape(4, 4).T
+    assert np.linalg.det(M_[:3, :3]) < 0, "drawn mirrored"
+    even = holdlib.Hold("hs", lop.panel, lop.at, lop.p, (lop.H + lop.H[:, ::-1]) / 2, lop.M & lop.M[:, ::-1], lop.V, lop.F, lop.seen)
+    mid = lib_.take(even, "mm", "pm", 1.0, site="F7", mirror="F7")
+    e = next(x for x in lib_.holds if x["id"] == mid["lib"])
+    assert [i.get("copy", False) for i in e["instances"]] == [False, True] and e["count"] == 1, e["instances"]
+    lib_.leave(mid["lib"], "mm", "hs")
+    assert not e["instances"], "its mirrored copy goes with it"
 
 # ---- a kickboard under a board: its wall isn't one plane, a hold by the fold is one hold, and what goes on beyond is none ------
 # a wall that bows 9 mm either way along its length (more than H_MIN): each of its low feet is found, as far out as it is

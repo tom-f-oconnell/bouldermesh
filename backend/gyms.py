@@ -818,6 +818,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         notes.append(f"{len(gone)} bump(s) left out as no hold: {len(swells)} with no sides (a swell of the wall itself), "
                      f"{len(floor_bumps)} on a floor that its phone didn't mark")
     site_of = board_sites(board, panels, [h for h in holds if h.panel in on_board], metres_per_unit, say) if on_board else None
+    import boards as boards_mod
     rows = []
     for h in sorted(holds, key=lambda h: -h.seen):      # the best seen first: of two of one shape, it's the model
         pan = panels[h.panel]
@@ -835,13 +836,15 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         # a capture of a board is for its board: what's on the walls beside it, seen in passing, may be a sighting of
         # an entry of the gym's but never a new one
         aside = bool(board) and h.panel not in on_board
-        took = None if spoken_for else into.take(h, mesh, project, now, add=h.seen >= SEEN_LEAST and whole and not off_site and not aside, site=site)
+        took = None if spoken_for else into.take(h, mesh, project, now, add=h.seen >= SEEN_LEAST and whole and not off_site and not aside, site=site,
+                                                 mirror=boards_mod.mirror_site(board.get("variant") or "", site) if site and board else None)
         got: dict = {"lib": None, "new": False, "full": False, "filled": False}
         if took:
             entry = next(e for e in into.holds if e["id"] == took["lib"])
             pose = took["pose"]
             got = {"lib": took["lib"], "new": took["new"], "full": bool(entry.get("full")), "filled": took["filled"],
                    "turn_deg": pose["turn_deg"] if pose else 0.0, "shift": pose["shift"] if pose else [0.0, 0.0], "score": pose["score"] if pose else None,
+                   **({"mirrored": True} if pose and pose.get("mirrored") else {}),
                    "matrix": holdlib.matrix(pan, h.at, pose, metres_per_unit, h.lift)}
             if holes.get(h.id):     # in the library model's own coordinates, for the setter to bolt it on by
                 got["holes"] = tnuts_mod.in_model(holes[h.id], h, pan, got["matrix"], metres_per_unit)
@@ -861,7 +864,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
             b = row.get("board")
             if not b or not b.get("lib") or panel_of[row["id"]] in face or row["id"] in name_of:
                 continue
-            if len(next(e for e in blib.holds if e["id"] == b["lib"])["instances"]) < KICK_SEEN:
+            if sum(not i.get("copy") for i in next(e for e in blib.holds if e["id"] == b["lib"])["instances"]) < KICK_SEEN:
                 blib.leave(b["lib"], mesh, row["id"])
                 row["board"] = {"family": board["id"], "lib": None, "new": False, "full": False, "filled": False, "once": True}
                 alone += 1

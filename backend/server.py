@@ -5398,7 +5398,7 @@ def gym_view(gid: str, hidden: set[str] | None, capture: bool = False, mod=None)
         merged = set(e.get("merged") or [])
         sightings = [{"mesh": i["mesh"], "hold": i["hold"], "turn_deg": i.get("turn_deg"),
                       **({"project": i.get("project"), "merge": gym_merge_state(mark.get("merge") or {}, i, by_default), "merged": holdlib.key(i) in merged}
-                         if hidden is None else {})} for i in e.get("instances") or [] if i.get("mesh") in shown]
+                         if hidden is None else {})} for i in e.get("instances") or [] if i.get("mesh") in shown and not i.get("copy")]
         if not sightings and not gym.get("demo"):
             continue
         if mark.get("state") and hidden is not None:      # hidden or deleted: an editor's alone to see
@@ -5940,7 +5940,7 @@ def mesh_gym(mid: str, editor: bool = False) -> dict | None:
         if b:
             v = boards.get(b["family"], {})
             return {**{k: h.get(k) for k in ("id", "p", "r_m", "h_m", "seen", "colour", "marked", "kind")},
-                    **{k: b.get(k) for k in ("lib", "new", "full", "filled", "matrix", "site")}, "board": b["family"],
+                    **{k: b.get(k) for k in ("lib", "new", "full", "filled", "matrix", "site", "mirrored")}, "board": b["family"],
                     "sites": (v.get(b.get("lib")) or {}).get("sites") or [],
                     "glb": f"/boards/{b['family']}/holds/{b['lib']}.glb?v={v[b['lib']]['v']}" if b.get("lib") in v else None, **said(v.get(b.get("lib")))}
         return {**{k: h.get(k) for k in ("id", "p", "r_m", "h_m", "seen", "colour", "lib", "new", "full", "filled", "matrix", "marked", "kind")},
@@ -27762,7 +27762,7 @@ def board_view(fam: str, may_see: Callable[[str], bool]) -> dict | None:
     marks, holds = holdtypes.marks(lib_dir), []
     for e in holdlib.Library(lib_dir).holds:
         sightings = [{"mesh": i["mesh"], "hold": i["hold"], "turn_deg": i.get("turn_deg"), "project": i.get("project")}
-                     for i in e.get("instances") or [] if i.get("project") in gym_by and i.get("mesh") and (MESHES / i["mesh"]).is_dir()]
+                     for i in e.get("instances") or [] if i.get("project") in gym_by and i.get("mesh") and (MESHES / i["mesh"]).is_dir() and not i.get("copy")]
         if not sightings:
             continue
         h = library_hold(e, marks.get(e["id"]) or {}, sightings, lib_dir, f"/boards/{fam}/holds/{e['id']}.glb", True)
