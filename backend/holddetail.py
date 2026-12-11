@@ -33,7 +33,10 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = 2     # 2: a mirrored board's hold meshed with its mirror image's photos too, flipped (add_mirrored())
+VERSION = 1
+MIRROR_PHOTOS = False   # a mirrored board's hold meshed with its mirror image's photos too, flipped (add_mirrored()):
+                        # off, as on the TB1 (Dec 11) it changed a hold's mesh by under 2% where used at all, and pooling the
+                        # two holds' models in the library (holdlib) does what it would
 try:        # the server's own limits on a hold's reach (beta.py)
     import beta as _beta
     R_DEFAULT, R_MIN, R_MAX = _beta.HOLD_R_M, _beta.HOLD_R_LEAST, _beta.HOLD_R_MOST

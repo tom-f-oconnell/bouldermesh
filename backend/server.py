@@ -4742,6 +4742,7 @@ def board_detail_holds(mid: str) -> list[dict] | None:
     capture's whose holds no other mesh speaks for (gym_spoken_for()), made with every photo of its gym's other
     captures of the board (its joint mesh, or the only one), as holddetail.run() takes them ({id: its site's name, p, r_m:
     reaching round all of it}); None for any other mesh."""
+    import holddetail
     rec = gyms_mod.record(MESHES / mid)
     board = capture_board(rec.get("project") or "") if rec else None
     if not rec or rec.get("untrusted") or rec.get("spoken_for") or not board:
@@ -4755,7 +4756,7 @@ def board_detail_holds(mid: str) -> list[dict] | None:
     # its id names its files on the machine, where what follows a dot is taken for a file's ending ("A.5 1.5", a site
     # between the grid's)
     out = [{"id": h["board"]["site"].replace(".", "_"), "p": h["p"], "r_m": round(min(0.15, max(0.03, 1.5 * h["r_m"] + 0.5 * h["h_m"])), 4),
-            **({"mirror": m} if (m := board_mirror_of(mid, rec, h)) else {})}
+            **({"mirror": m} if holddetail.MIRROR_PHOTOS and (m := board_mirror_of(mid, rec, h)) else {})}
            for h in rec.get("holds") or [] if (h.get("board") or {}).get("site")]
     return out or None
 
