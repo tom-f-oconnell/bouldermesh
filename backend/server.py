@@ -8668,6 +8668,7 @@ ROI_URGENT_RANK = 1     # a mesh OpenMVS cut over roicrop.URGENT of goes with ol
 
 def tiers_changed() -> None:
     _tiers["at"] = 0.0
+    SLOW["tiers"].stale()
 
 
 # ---- videos whose frames would be chosen differently now. Since harvest.FRAMES_VERSION 2 a video cut together from
@@ -28675,10 +28676,11 @@ def policy_counts() -> dict:
 class Slow:
     """A part of the admin page that reads a file or more for every mesh, too slow for each of its polls (10 s apart;
     together 3-5 s of each on boulderme.sh, Dec 3): counted at most every `every` seconds, in the background, while the
-    page gets the last count. The first is waited for. stale(): counted again soon, as something it counts changed."""
+    page gets the last count. The first is waited for, unless not `wait`: then the page gets None till it's counted.
+    stale(): counted again soon (`soonest` after the last), as something it counts changed."""
 
-    def __init__(self, fn, every: float = 300, soonest: float = 20):
-        self.fn, self.every, self.soonest = fn, every, soonest
+    def __init__(self, fn, every: float = 300, soonest: float = 20, wait: bool = True):
+        self.fn, self.every, self.soonest, self.wait = fn, every, soonest, wait
         self.value, self.at, self._stale = None, 0.0, False
         self._lock, self._going = threading.Lock(), False
 
@@ -28693,6 +28695,12 @@ class Slow:
             self._going = False
 
     def get(self):
+        if self.value is None and not self.wait:
+            with self._lock:
+                if not self._going:
+                    self._going = True
+                    threading.Thread(target=self._count, daemon=True, name=f"count-{self.fn.__name__}").start()
+            return None
         if self.value is None:
             with self._lock:        # the first: waited for, once for all asking
                 if self.value is None:
@@ -28709,7 +28717,22 @@ class Slow:
         self._stale = True
 
 
-SLOW = {"packing": Slow(pack_count), "policy": Slow(policy_counts), "boulder_shares": Slow(boulder_shares)}
+def tiers_count() -> dict:
+    return mesh_tiers()
+
+
+# mesh_tiers() reads every current mesh's records: 10-30 s of the server's 2 CPUs (Dec 10, two thirds of each state that
+# worked it out), and any mesh's change (tiers_changed()) had the next poll work it out again
+SLOW = {"packing": Slow(pack_count), "policy": Slow(policy_counts), "boulder_shares": Slow(boulder_shares),
+        "tiers": Slow(tiers_count, every=TIERS_EVERY, soonest=120, wait=False)}
+
+
+def tiers_state() -> dict:
+    """The admin page's tiers (mesh_tiers(), as last counted, without each tier's ids but the texture tier's), or
+    {"counting": True} till the first count after a start; with what goes on now."""
+    t = SLOW["tiers"].get()
+    return ({k: v for k, v in t.items() if k != "ids"} | {"texture_ids": t["ids"]["texture"]} if t else {"counting": True}) \
+        | {"alone_run": alone_progress(), "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}
 
 
 def _admin_state() -> dict:
@@ -28725,7 +28748,7 @@ def _admin_state() -> dict:
                       "system": _usage.get("system") and {**_usage["system"], "cap": system_cap() or None, **system_room()}}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
             "texture_again": texture_again_state(), "texture_again_counts": texture_again_counts(), "texture_carried": texture_carried(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
-            "packing": pack_progress(), "splats": splat_counts(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "texture_tests": texture_tests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "alone_run": alone_progress(), "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": SLOW["boulder_shares"].get(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
+            "packing": pack_progress(), "splats": splat_counts(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "texture_tests": texture_tests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": tiers_state(), "boulder_shares": SLOW["boulder_shares"].get(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
             "offload": offload_mod.state(DATA, q), "backup": backup_state(), "addresses": addresses().listing(),
             "manifest": {**manifest_state(), "quiet": manifest_quiet(), "hours": MANIFEST_HOURS}, "lost_blocks": lost_blocks()}
 

@@ -811,6 +811,7 @@ function aloneRun(r){
 // What's out of date, by tier (server mesh_tiers()): what each button remakes or textures again, and how many
 function tiersNote(t){
   if (!t) return '';
+  if (t.counting) return '<b>Out of date</b>: <i>being counted, as the server started (a minute or so)</i>';
   const fb = t.fallback || { n: 0, why: {} };
   const whys = Object.entries(fb.why || {}).map(([w, n]) => `${n} ${w === 'not-tried' ? 'with GPU SIFT not tried' : 'after GPU SIFT failed'}`).join(', ');
   const scan = t.collapsed_scan || {}, working = t.records && t.records.state !== 'done';

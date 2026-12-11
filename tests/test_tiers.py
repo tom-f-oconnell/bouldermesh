@@ -145,6 +145,19 @@ try:
     assert set(t["ids"]["texture"]) == {"oldtex", "oldtexone", "oldtexsplit", "before"} and t["texture_unkept"] == 1, t
     assert t["ids"]["new_data"] == ["newphotos"] and t["new_photos"] == 1, t
     assert server.mesh_tiers()["at"] == t["at"], "kept a while"
+    # the admin page's: counted in the background, "counting" till the first count is in; a change has it counted again
+    counted = server.SLOW["tiers"]
+    counted.value, counted._going = None, False
+    first = server.tiers_state()
+    assert first.get("counting") and "records" in first, first
+    for _ in range(200):
+        if counted.value:
+            break
+        time.sleep(0.05)
+    got = server.tiers_state()
+    assert got["meshes"] == 20 and "oldtex" in got["texture_ids"] and "ids" not in got and "counting" not in got, got
+    server.tiers_changed()
+    assert counted._stale and server._tiers["at"] == 0.0
     # what made a mesh from before then, from its files: its kept reconstruction's features, counted as version 1
     made, tex = server.pipeline_backfill("before")
     assert made["version"] == 1 and made["backfilled"] and made["features"] == {"kept": "cpu", "why": "not-tried"} and tex["version"] == 1
