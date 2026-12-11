@@ -656,7 +656,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   .steps .detail{grid-column:2;margin-top:-2px}
   .photoset{margin-top:10px}
   .thumbs .more{height:44px;align-self:center}
-  .pviewer{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;touch-action:none;overflow:hidden}
+  .pviewer{position:fixed;inset:0;z-index:1950;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;touch-action:none;overflow:hidden}
   .pviewer>img{max-width:100%;max-height:calc(100% - 48px);object-fit:contain;user-select:none;-webkit-user-drag:none;transform-origin:0 0;cursor:zoom-in}
   .pviewer.zoomed>img{cursor:grab} .pviewer.zoomed.drag>img{cursor:grabbing}
   .pvbar .pvz{white-space:nowrap}
@@ -8672,8 +8672,24 @@ function keptThumbs(id, th, p, n, card){
   th.innerHTML = p.photos.slice(0, n).map(x => photoThumb(id, x, access(x))).join('') +
     (left > 0 ? `<button class="sm sec more">Show ${Math.min(left, PHOTOS_MORE)} more <small>(${left} not shown)</small></button>` : '');
   th.querySelector('.more')?.addEventListener('click', () => { const c = th.closest('.card') || card; c._photosShown = n + PHOTOS_MORE; keptThumbs(id, th, p, n + PHOTOS_MORE, c); });
-  const shown = p.photos.filter(x => (access(x).show || 'show') === 'show');
-  th.querySelectorAll('a[href^="/photos/"]').forEach(a => a.addEventListener('click', ev => {
+  galleryClicks(th, () => projectGallery(id, p));
+}
+// all a project's photos that may be shown, kept and filtered out, as one gallery for photoViewer(): each labelled
+// with where it came from (and why the filter left it out), and a link to the page it came from
+function projectGallery(id, p){
+  const by = p.photo_link ? '?' + p.photo_link : '';
+  const item = (name, file, url, why) => {
+    const a = p.access?.[name] || {};
+    if ((a.show || 'show') !== 'show') return null;
+    const src = a.source ? (SOURCE_INFO[a.source] || SOURCE_INFO.other).name : '';
+    return { name, key: file, url, page: a.page, note: [why ? `filtered out: ${why}` : 'kept', src].filter(Boolean).join(' · ') };
+  };
+  return [...p.photos.map(x => item(x, x, `/photos/${id}/${encodeURIComponent(x)}${by}`)),
+          ...p.filtered.map(x => item(x.file.split('_').slice(1).join('_'), x.file, `/photos/${id}/rejected/${encodeURIComponent(x.file)}${by}`, x.why))].filter(Boolean);
+}
+// a plain click on a photo's link in el opens the gallery items() at it, rather than the photo alone in a new tab
+function galleryClicks(el, items){
+  el.querySelectorAll('a[href^="/photos/"]').forEach(a => a.addEventListener('click', ev => {
     if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;     // a new tab, as before
     ev.preventDefault();
     const name = decodeURIComponent(a.pathname.split('/').pop());
@@ -8687,7 +8703,7 @@ function photoViewer(items, at){
   if (!items.length) return;
   const v = document.createElement('div');
   v.className = 'pviewer';
-  v.innerHTML = `<img alt="" draggable="false"><div class="pvbar"><span class="pvn"></span><span class="pvz"></span><a class="pvopen" target="_blank" rel="noopener">Open ↗</a><button class="sm sec pvx" title="Close (Esc)">✕</button></div>
+  v.innerHTML = `<img alt="" draggable="false"><div class="pvbar"><span class="pvn"></span><span class="pvz"></span><a class="pvsrc" target="_blank" rel="noopener noreferrer" title="The page it came from">Source ↗</a><a class="pvopen" target="_blank" rel="noopener">Open ↗</a><button class="sm sec pvx" title="Close (Esc)">✕</button></div>
     <button class="pvgo pvprev" title="Previous (←)">‹</button><button class="pvgo pvnext" title="Next (→)">›</button>`;
   const img = v.querySelector('img'), keep = [];
   let s = 1, tx = 0, ty = 0;
@@ -8722,8 +8738,11 @@ function photoViewer(items, at){
     at = (i + items.length) % items.length;
     s = 1; draw();
     img.src = items[at].url;
-    v.querySelector('.pvn').textContent = `${at + 1} / ${items.length} · ${items[at].name}`;
+    v.querySelector('.pvn').textContent = `${at + 1} / ${items.length} · ${items[at].name}${items[at].note ? ' · ' + items[at].note : ''}`;
     v.querySelector('.pvopen').href = items[at].url;
+    const src = v.querySelector('.pvsrc');
+    src.style.display = items[at].page ? '' : 'none';
+    if (items[at].page) src.href = items[at].page;
     keep.length = 0;
     for (const d of [1, -1]) if (items.length > 1) { const pre = new Image(); pre.src = items[(at + d + items.length) % items.length].url; keep.push(pre); }
   };
@@ -8853,6 +8872,7 @@ async function loadDetail(id, card, sig = null){
         return `<div class="why"><span>${esc(why[0].toUpperCase() + why.slice(1))} (${group.length})</span>${group.length > 1 ? '<button class="sm sec all">Put all back</button>' : ''}</div>
           <div class="tiles">${group.map(x => filteredTile(id, x, { ...p.access?.[x.file.split('_').slice(1).join('_')], link: p.photo_link })).join('')}</div>`;
       }).join('')}</details>` : '';
+    galleryClicks(fl, () => projectGallery(id, p));
     fl.querySelectorAll('.tile .back').forEach(b => b.onclick = ev => { ev.stopPropagation(); putBack(id, b.closest('.card'), [b.closest('.tile')]); });
     fl.querySelectorAll('.why .all').forEach(b => b.onclick = ev => { ev.stopPropagation(); putBack(id, b.closest('.card'), [...b.parentNode.nextElementSibling.querySelectorAll('.tile:not(.back)')], b); });
   }
@@ -9283,6 +9303,8 @@ async function showPhotos(of, title){
     pop.querySelector('b').textContent = `${title} · ${plural(n, 'photo')}`;
     body.innerHTML = groups.map(g => `<h3>${esc((SOURCE_INFO[g.source] || SOURCE_INFO.other).name)} · ${g.photos.length}</h3><div class="grid">${g.photos.map(tile).join('')}</div>`).join('')
       || '<div class="status">None here now.</div>';
+    galleryClicks(body, () => groups.flatMap(g => g.photos.filter(x => x.show === 'show').map(x => ({ name: x.file, page: x.page,
+      note: (SOURCE_INFO[g.source] || SOURCE_INFO.other).name, url: `/photos/${of.project}/${encodeURIComponent(x.file)}${link ? '?' + link : ''}` }))));
   } catch (e) { body.innerHTML = `<div class="status">${esc(e.message)}</div>`; }
 }
 // the boulder or group a running climb is meshing: its project, under Projects

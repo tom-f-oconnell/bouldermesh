@@ -18836,11 +18836,12 @@ def photo_thumb(pid: str, folder: str, name: str, px: int = THUMB_PX) -> Path | 
     return dst
 
 
-def photo_groups(pid: str, climb: str | None = None, me: dict | None = None) -> list[dict]:
+def photo_groups(pid: str, climb: str | None = None, me: dict | None = None, owner: bool = False) -> list[dict]:
     """A project's photos by where they came from, in the page's order of sources (as SOURCE_INFO), each with what
     the site may show of it ({file, show, page, small: shown only as a SMALL_PX copy, site.small_thumbs}). With climb, a boulder's pooled photos of only that climb's
     harvests ("own": the boulder's own search), as boulder_panel() counts them. me: who asks (None: a visitor); an
-    upload's photos kept from them (photo_kept()) are left out."""
+    upload's photos kept from them (photo_kept()) are left out. owner: the site's owner asks, who is shown every
+    photo whatever its licence (to judge the off-topic filter by)."""
     photos = PROJECTS / pid / "photos"
     names = sorted(f.name for f in photos.iterdir() if f.suffix.lower() in PHOTO_EXT) if photos.is_dir() else []
     if climb:
@@ -18858,7 +18859,7 @@ def photo_groups(pid: str, climb: str | None = None, me: dict | None = None) -> 
         e = photo_entry(pid, n)
         if e.get("added_by") and not may_see(photo_kept(pid, n), me):    # an upload's added to a climb's, kept
             continue
-        show = policy.source_access(setting, e)
+        show = "show" if owner else policy.source_access(setting, e)
         by.setdefault(e.get("source") or "other", []).append({"file": n, "show": show, "page": e.get("page") or e.get("url"),
                                                                  "small": show != "show" and small})
     order = ["ddg", "youtube", "commons", "mountainproject", "openbeta", "flickr", "google", "upload"]
@@ -24960,11 +24961,13 @@ class Handler(BaseHTTPRequestHandler):
                 found = [(f.name.split("_", 1)[0], f.name) for f in (rejected.iterdir() if rejected.exists() else [])]
                 proj["filtered"] = [{"file": name, "why": relevance_mod.NOMATCH_CLIPPED if why == "nomatch" and clipped else relevance_mod.REASONS[why]}
                                     for why, name in sorted((x for x in found if x[0] in order), key=lambda x: (order.index(x[0]), x[1]))]
-                setting = settings().get("site.sources")     # what of each photo the page may show
+                setting = settings().get("site.sources")     # what of each photo the page may show: all, to the owner
                 proj["access"] = {}
+                owner = self.is_owner()
                 for name in proj["photos"] + [x["file"].split("_", 1)[1] for x in proj["filtered"]]:
                     e = photo_entry(m[1], name)
-                    proj["access"][name] = {"show": policy.source_access(setting, e), "page": e.get("page") or e.get("url")}
+                    proj["access"][name] = {"show": "show" if owner else policy.source_access(setting, e),
+                                            "page": e.get("page") or e.get("url"), "source": e.get("source")}
                 return self.send_json(proj)
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/harvest", p)
             if m:
@@ -24978,7 +24981,7 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 if not (PROJECTS / m[1]).is_dir():
                     return self.send_json({"error": "not found"}, 404)
-                return self.send_json({"groups": photo_groups(m[1], (qs.get("climb") or [None])[0], self.who()),
+                return self.send_json({"groups": photo_groups(m[1], (qs.get("climb") or [None])[0], self.who(), self.is_owner()),
                                        "photo_link": photos_link_for(m[1], self.who())})
             m = re.fullmatch(r"/added/([0-9a-f]+)", p)
             if m:   # what an account added, for the owner's phone (added_page())
@@ -24996,6 +24999,8 @@ class Handler(BaseHTTPRequestHandler):
                 asked = parse_qs(u.query, keep_blank_values=True)
                 thumb, view = "thumb" in asked, "view" in asked and "thumb" not in asked
                 shown = policy.source_access(settings().get("site.sources"), photo_entry(m[1], name)) == "show"
+                if not shown and self.is_owner():     # the owner sees every photo, but no cache may keep it for others
+                    shown, private = True, "private, no-store"
                 if not shown and not (thumb and settings().get("site.small_thumbs")):
                     return self.send_json({"error": "not shown: it isn't clearly free to copy"}, 403)
                 folder = "rejected" if m[2] else "photos"

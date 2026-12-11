@@ -254,6 +254,12 @@ assert raw(f"/photos/{pid}/cap_1.jpg?{links['desk']}")[0] == 200
 server.settings().update({"site.sources": "link", "site.small_thumbs": True})
 assert raw(f"/photos/{rock[0]}/ddg_1.jpg")[0] == 403
 assert max(Image.open(io.BytesIO(raw(f"/photos/{rock[0]}/ddg_1.jpg?thumb")[2])).size) == server.SMALL_PX
+st, h, body = raw(f"/photos/{rock[0]}/ddg_1.jpg", OWNER)     # the owner sees it whole, to judge the filter by
+assert st == 200 and body and h["Cache-Control"] == "private, no-store", (st, h["Cache-Control"])
+assert max(Image.open(io.BytesIO(raw(f"/photos/{rock[0]}/ddg_1.jpg?thumb", OWNER)[2])).size) > server.SMALL_PX
+assert req(f"/api/projects/{rock[0]}", OWNER)[1]["access"]["ddg_1.jpg"]["show"] == "show"
+assert req(f"/api/projects/{rock[0]}", EDITOR)[1]["access"]["ddg_1.jpg"]["show"] == "link"
+assert {x["file"]: x["show"] for g in req(f"/api/projects/{rock[0]}/photo-groups", OWNER)[1]["groups"] for x in g["photos"]}["ddg_1.jpg"] == "show"
 
 # the owner says who sees a gym: not an editor, nor for one kept from them anything else
 seen = f"/api/gyms/{wall['id']}/seen"
