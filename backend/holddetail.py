@@ -328,22 +328,45 @@ def photos_of(rec, p, mpu: float, skip=()) -> tuple[list[str], int, float | None
 # ---------------------------------------------------------------- a mirrored board's other side, as more views
 
 MIRROR_MOST = 24        # photos of the hold across a mirrored board's middle added, mirrored, as views of this one
-MIRROR_RMS_MM = 2.0     # what's left between the two, laid on each other (mirror_fit()), for its photos to be used
-MIRROR_MOVE_MM = 40.0   # and how far the fit may move it from where the board's middle puts it
+MIRROR_RMS_MM = 3.0     # what's left between the two, laid on each other (mirror_fit()), for its photos to be used
+MIRROR_ON = 0.7         # and the share of the other's surface that has to be within that of this one's
+MIRROR_MOVE_MM = 30.0   # and how far the fit may move it from where the board's middle puts it (their places, from the
+                        # look over, may each be a centimetre or two off a hold seen in part)
+PROUD_MM = 3.0          # a hold's surface stands out this far from the wall round it, for mirror_fit()
+
+
+def _proud(A: np.ndarray, mpu: float) -> np.ndarray:
+    """Which of points A round a hold stand out from the wall there (PROUD_MM): the wall's plane fitted to them, then
+    again to those nearest it, so that the hold doesn't tilt it."""
+    keep = np.ones(len(A), bool)
+    for _ in range(4):
+        c = A[keep].mean(axis=0)
+        n = np.linalg.svd(A[keep] - c, full_matrices=False)[2][2]
+        off = np.abs((A - c) @ n)
+        keep = off <= np.quantile(off, 0.6)
+    return off > PROUD_MM / 1000 / mpu
 
 
 def mirror_fit(T0: np.ndarray, rock: tuple, p, q, r: float, mpu: float) -> tuple[np.ndarray | None, str]:
     """The reflection laying the hold across a mirrored board's middle (about q) onto this one (about p), closed in on
-    from T0 (the board's middle's, slid to put q on p) by ICP of the rock mesh's surface round it: (the 4x4, mesh units;
-    None if they don't lie on each other closely enough, MIRROR_RMS_MM, MIRROR_MOVE_MM), and what was found."""
+    from T0 (the board's middle's, slid to put q on p) by ICP of the rock mesh round them: that hold's own surface
+    (what stands out from the wall, _proud()) laid on this one's place, so that the wall's plane can't slide it off
+    along the wall. (The 4x4, mesh units; None if they don't lie on each other closely enough: MIRROR_RMS_MM,
+    MIRROR_ON, MIRROR_MOVE_MM), and what was found."""
     Vr, Fr = rock
     q, p = np.asarray(q, float), np.asarray(p, float)
+    rng = np.random.default_rng(0)
     A = Vr[np.linalg.norm(Vr - q, axis=1) <= r * 1.2]
-    if len(A) > 3000:       # enough to lay one on the other; ICP here is a point at a time
-        A = A[np.random.default_rng(0).choice(len(A), 3000, replace=False)]
+    if len(A) > 20000:
+        A = A[rng.choice(len(A), 20000, replace=False)]
     near = np.linalg.norm(Vr - p, axis=1) <= r * 1.5
     if len(A) < 30 or near.sum() < 30:
         return None, "too little of the mesh round them"
+    A = A[_proud(A, mpu)]
+    if len(A) < 30:
+        return None, "no hold stands out from the wall there"
+    if len(A) > 3000:       # enough to lay one on the other; ICP here goes a point at a time
+        A = A[rng.choice(len(A), 3000, replace=False)]
     used = np.unique(Fr[near[Fr].all(axis=1)])
     remap = np.full(len(Vr), -1)
     remap[used] = np.arange(len(used))
@@ -351,26 +374,19 @@ def mirror_fit(T0: np.ndarray, rock: tuple, p, q, r: float, mpu: float) -> tuple
     T = np.array(T0, float)
     X = A @ T[:3, :3].T + T[:3, 3]
     rms = float("nan")
-    for reach in (0.03 / mpu, 0.008 / mpu, 0.003 / mpu):
+    for reach in (0.02 / mpu, 0.006 / mpu, 0.003 / mpu):
         R, t, _, rms, used_n = icp_point_to_plane(X, V, F, reach, rounds=15)
         if used_n < 30:
             return None, "the two didn't meet"
         T = np.r_[np.c_[R, t], [[0, 0, 0, 1]]] @ T
         X = A @ T[:3, :3].T + T[:3, 3]
     moved = float(np.linalg.norm(T[:3, :3] @ q + T[:3, 3] - (np.asarray(T0)[:3, :3] @ q + np.asarray(T0)[:3, 3]))) * mpu * 1000
-    # ICP leaves out what it can't lay on the other (a hold, against a bare wall): the hold's own surface, what stands
-    # out from the wall round it, has to lie on this one's
-    c = A.mean(axis=0)
-    nrm = np.linalg.svd(A - c, full_matrices=False)[2][2]
-    off = np.abs((A - c) @ nrm)
-    out = off > max(np.median(off) * 3, 0.004 / mpu)
-    if out.sum() < 20:
-        return None, "no hold stands out from the wall there"
-    d = np.abs(surface_distance(X[out], V, F, 0.006 / mpu)) * mpu * 1000
-    on = float(np.mean(np.nan_to_num(d, nan=1e9) <= 2 * MIRROR_RMS_MM))
-    if rms * mpu * 1000 > MIRROR_RMS_MM or moved > MIRROR_MOVE_MM or on < 0.8:
-        return None, f"{rms * mpu * 1000:.1f} mm RMS apart once laid on each other, {on:.0%} of the hold on it, moved {moved:.0f} mm"
-    return T, f"{rms * mpu * 1000:.1f} mm RMS apart, {on:.0%} of the hold on it, moved {moved:.0f} mm"
+    d = np.abs(surface_distance(X, V, F, 0.006 / mpu)) * mpu * 1000
+    on = float(np.mean(np.nan_to_num(d, nan=1e9) <= MIRROR_RMS_MM))
+    said = f"{rms * mpu * 1000:.1f} mm RMS apart, {on:.0%} of the hold within {MIRROR_RMS_MM:g} mm of the other, moved {moved:.0f} mm"
+    if rms * mpu * 1000 > MIRROR_RMS_MM or moved > MIRROR_MOVE_MM or on < MIRROR_ON:
+        return None, said
+    return T, said
 
 
 def _quat(R: np.ndarray) -> list[float]:
