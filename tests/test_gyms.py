@@ -834,6 +834,13 @@ with tempfile.TemporaryDirectory() as td:
     assert [i.get("copy", False) for i in e["instances"]] == [False, True] and e["count"] == 1, e["instances"]
     lib_.leave(mid["lib"], "mm", "hs")
     assert not e["instances"], "its mirrored copy goes with it"
+    # off a grid (the TB2's mirror layout), a hold's mirror image is its entry, mirrored, only where that's asked
+    lib2 = holdlib.Library(gd / "tb2")
+    first = lib2.take(lop, "mn", "pn", 1.0)
+    assert lib2.find(holdlib.mirrored(lop)) is None or lib2.find(holdlib.mirrored(lop))[0]["id"] != first["lib"]
+    other = lib2.take(holdlib.mirrored(lop), "mn", "pn", 1.0, mirrors=True)
+    assert other["lib"] == first["lib"] and other["pose"].get("mirrored"), other
+assert boards.mirrored_board("tb2-mirror-12x12") and not boards.mirrored_board("tb2-spray-12x12") and not boards.mirrored_board("kilter-homewall-7x10-full-ride")
 
 # ---- a kickboard under a board: its wall isn't one plane, a hold by the fold is one hold, and what goes on beyond is none ------
 # a wall that bows 9 mm either way along its length (more than H_MIN): each of its low feet is found, as far out as it is

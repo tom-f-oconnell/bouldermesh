@@ -4754,9 +4754,36 @@ def board_detail_holds(mid: str) -> list[dict] | None:
         return None
     # its id names its files on the machine, where what follows a dot is taken for a file's ending ("A.5 1.5", a site
     # between the grid's)
-    out = [{"id": h["board"]["site"].replace(".", "_"), "p": h["p"], "r_m": round(min(0.15, max(0.03, 1.5 * h["r_m"] + 0.5 * h["h_m"])), 4)}
+    out = [{"id": h["board"]["site"].replace(".", "_"), "p": h["p"], "r_m": round(min(0.15, max(0.03, 1.5 * h["r_m"] + 0.5 * h["h_m"])), 4),
+            **({"mirror": m} if (m := board_mirror_of(mid, rec, h)) else {})}
            for h in rec.get("holds") or [] if (h.get("board") or {}).get("site")]
     return out or None
+
+
+def board_mirror_of(mid: str, rec: dict, h: dict) -> dict | None:
+    """For a hold at a site of a mirrored board (boards.mirror_site()), the hold across its middle, whose photos,
+    flipped, are more views of this one (holddetail.add_mirrored()): {site, p, T}, T (16 numbers, row by row, the mesh's
+    units) the reflection across the board's middle (its grid as identified: boardholds' to_board), slid to put that
+    hold where this one is; holddetail.mirror_fit() closes in on it. None for any other hold, or where it's unknown."""
+    import numpy as np
+    got = next((r for r in BOARDS.identified() if r.get("mesh") == mid and r.get("ok") and r.get("to_board")), None)
+    site = (h.get("board") or {}).get("site")
+    other = boards_mod.mirror_site(got["variant"], site) if got else None
+    q = next((x["p"] for x in rec.get("holds") or [] if other and (x.get("board") or {}).get("site") == other), None)
+    mpu = float(rec.get("metres_per_unit") or 0)
+    if q is None or not mpu:
+        return None
+    T = np.array(got["to_board"], float).reshape(4, 4)
+    row = T[0, :3] * mpu        # board x (metres) = row . p + T[0, 3]: its middle where that's 0
+    k = float(np.linalg.norm(row))
+    if not k > 0:
+        return None
+    n, c = row / k, T[0, 3] / k
+    S = np.eye(4)
+    S[:3, :3] -= 2 * np.outer(n, n)
+    S[:3, 3] = -2 * c * n
+    S[:3, 3] += np.asarray(h["p"], float) - (S[:3, :3] @ np.asarray(q, float) + S[:3, 3])
+    return {"site": other, "p": q, "T": [round(float(x), 7) for x in S.ravel()]}
 
 
 def board_detail_files(mid: str) -> list[dict] | None:
@@ -4898,8 +4925,10 @@ def run_gym_look(mid: str, key: str, task: dict, arrays: dict, details: list[Pat
 
 def want_board_detail(mid: str) -> None:
     """Have a board's mesh's holds meshed in full detail on a machine (board_detail()), unless they are for this mesh
-    already, or it has none to."""
-    if (_read_json(MESHES / mid / DETAIL_DIR / "details.json") or {}).get("mesh") == mid or not board_detail_holds(mid):
+    already, by holddetail.py as it is (its VERSION), or it has none to."""
+    import holddetail
+    had = _read_json(MESHES / mid / DETAIL_DIR / "details.json") or {}
+    if (had.get("mesh") == mid and (had.get("v") or 1) >= holddetail.VERSION) or not board_detail_holds(mid):
         return
     with _gyms_lock:
         if mid in _details_queued:

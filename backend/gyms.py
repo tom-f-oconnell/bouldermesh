@@ -837,7 +837,8 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         # an entry of the gym's but never a new one
         aside = bool(board) and h.panel not in on_board
         took = None if spoken_for else into.take(h, mesh, project, now, add=h.seen >= SEEN_LEAST and whole and not off_site and not aside, site=site,
-                                                 mirror=boards_mod.mirror_site(board.get("variant") or "", site) if site and board else None)
+                                                 mirror=boards_mod.mirror_site(board.get("variant") or "", site) if site and board else None,
+                                                 mirrors=bool(board) and h.panel in on_board and boards_mod.mirrored_board(board.get("variant") or ""))
         got: dict = {"lib": None, "new": False, "full": False, "filled": False}
         if took:
             entry = next(e for e in into.holds if e["id"] == took["lib"])

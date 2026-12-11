@@ -465,13 +465,20 @@ def has_kickboard(vid: str) -> bool:
     return vid in ("tb1-full", "tb1-half-kickboard")
 
 
-MIRRORED = ("tb1-",)    # boards whose layout is the same, mirrored, either side of their middle column (the TB1's)
+MIRRORED = ("tb1-", "tb2-mirror-")     # boards whose layout is the same, mirrored, either side of their middle (the TB1's, and
+                                        # the TB2's mirror layout: its table pairs every hold with its mirror image across
+                                        # the middle, 498 of 498; its spray layout 58). Not the MoonBoard's (only its wood
+                                        # sets come in mirror pairs) nor the Kilter Board's
+
+
+def mirrored_board(vid: str) -> bool:
+    return bool(vid) and vid.startswith(MIRRORED)
 
 
 def mirror_site(vid: str, site: str | None) -> str | None:
     """The site across a mirrored board's middle from a site of its grid (or one between its sites), where the same
     shape is set mirrored: the site itself in the middle column; None on a board that isn't mirrored, or no such site."""
-    if not site or not vid.startswith(MIRRORED):
+    if not site or not mirrored_board(vid):
         return None
     every = {s["id"]: (round(s["x"], 1), round(s["y"], 1)) for s in grid(vid) + grid_between(vid)}
     if site not in every:

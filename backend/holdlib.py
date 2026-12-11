@@ -1637,7 +1637,8 @@ class Library:
         turns = [i.get("turn_deg") or 0.0 for i in e.get("instances") or [] if i.get("site") in sites and not i.get("copy") and not i.get("loose")]
         return not turns or min(abs((pose["turn_deg"] - t + 180.0) % 360.0 - 180.0) for t in turns) <= TURN_SLACK
 
-    def find(self, hold: Hold, seen_only: bool = False, site: str | None = None, mirror: str | None = None) -> tuple[dict, dict] | None:
+    def find(self, hold: Hold, seen_only: bool = False, site: str | None = None, mirror: str | None = None,
+             mirrors: bool = False) -> tuple[dict, dict] | None:
         """The entry a hold is, with how its model lies on it (align()), or None. Only entries about its size are
         tried, the nearest in size first; with seen_only, only those some mesh still has a sighting of (not one left
         empty by forget(), that a mesh looked over again would otherwise find itself in). site: where it's set on a
@@ -1647,7 +1648,9 @@ class Library:
         deleted (`gone`): a hold is that one only if it's its shape, as anywhere. With none seen there, it may be any
         entry but one seen set at another site: a board has a hold of its own at each (a shape found at five sites,
         turned every way, was five holds). mirror: on a mirrored board, the site across its middle (boards.mirror_site()):
-        an entry seen there is tried too, with the hold mirrored (the pose then `mirrored`)."""
+        an entry seen there is tried too, with the hold mirrored (the pose then `mirrored`). mirrors: off a grid, on a
+        board whose holds come in mirror-image pairs set either side of its middle (the TB2's mirror layout: "35L" and
+        "35R"), each entry is tried with the hold mirrored too, so that both of a pair are one model."""
         if site:
             ends = (site, mirror) if mirror else (site,)
             there = [e for e in self.holds if any(i.get("site") in ends for i in e.get("instances") or [])]
@@ -1687,13 +1690,15 @@ class Library:
                 continue
             near.append((math.log(big / small) + 0.5 * math.log(max(tall, 1e-6) / max(low, 1e-6)), e))
         best = None
+        tries = [(hold, False)] + ([(mirrored(hold), True)] if mirrors and not site else [])
         for _, e in sorted(near, key=lambda x: x[0])[:TRY_MOST]:
             model = self.map(e["id"])
             if model is None:
                 continue
-            pose = align((hold.H, hold.M), (model["H"], model["M"]), SCORE_MOST / 2, (hold.rough, e.get("rough_m") or 0.0))
-            if pose and pose["score"] <= SCORE_MOST and pose["iou"] >= IOU_LEAST and (best is None or pose["score"] < best[1]["score"]):
-                best = (e, pose)
+            for h, is_mirror in tries:
+                pose = align((h.H, h.M), (model["H"], model["M"]), SCORE_MOST / 2, (h.rough, e.get("rough_m") or 0.0))
+                if pose and pose["score"] <= SCORE_MOST and pose["iou"] >= IOU_LEAST and (best is None or pose["score"] < best[1]["score"]):
+                    best = (e, {**pose, "mirrored": True} if is_mirror else pose)
         return best
 
     def _keep_model(self, e: dict, H, M, V, F, C, seen: float, source: dict, rough: float = 0.0, open_share: float = 0.0) -> None:
@@ -1742,7 +1747,7 @@ class Library:
             was_path(self.dir, e["id"], e["was"].pop(0)["model_v"]).unlink(missing_ok=True)
 
     def take(self, hold: Hold, mesh: str, project: str | None = None, at: float | None = None, add: bool = True,
-             site: str | None = None, mirror: str | None = None) -> dict | None:
+             site: str | None = None, mirror: str | None = None, mirrors: bool = False) -> dict | None:
         """Put a hold in the library: as one more sighting of the entry it is (find()), or as a new entry. Its piece is
         kept, turned and slid into the entry's own frame, and the entry's model made again (remodel()), so that
         earlier sightings' turns still hold.
@@ -1753,6 +1758,7 @@ class Library:
             mirror: on a mirrored board, the site across its middle (boards.mirror_site()), asked of find(). One in the
                 middle (its own mirror site) is kept a second time, mirrored, where that's its shape too (a `copy`
                 sighting), so that its model is as symmetric as the hold set there is.
+            mirrors: on a board of mirror-image pairs with no grid, asked of find().
 
         Returns:
             {lib: the entry's id, new: whether it was made now, pose: how the entry's model lies on this hold
@@ -1763,7 +1769,7 @@ class Library:
         if not hold.r_m > 0:
             return None
         now = at or time.time()
-        found = self.find(hold, site=site, mirror=mirror)
+        found = self.find(hold, site=site, mirror=mirror, mirrors=mirrors)
         if found is None and not add:
             return None
         if found is None:

@@ -33,7 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = 1
+VERSION = 2     # 2: a mirrored board's hold meshed with its mirror image's photos too, flipped (add_mirrored())
 try:        # the server's own limits on a hold's reach (beta.py)
     import beta as _beta
     R_DEFAULT, R_MIN, R_MAX = _beta.HOLD_R_M, _beta.HOLD_R_LEAST, _beta.HOLD_R_MOST
@@ -41,6 +41,7 @@ except Exception:       # where beta.py can't be imported: the same numbers
     R_DEFAULT, R_MIN, R_MAX = 0.075, 0.03, 0.15
 MAX_TIE_SHIFT_MM, MAX_TIE_TURN_DEG, MAX_TIE_RMS_MM = 5.0, 2.0, 6.0
 TRACKING_SCALE_ERR = 0.02           # the phone's tracking's scale floor (the coordinator's 2%)
+TIE_POINTS = 20000      # of a detail mesh's vertices, at most, laid on the rock mesh to check it (tie_check())
 
 
 def radius(hold: dict) -> float:
@@ -324,6 +325,177 @@ def photos_of(rec, p, mpu: float, skip=()) -> tuple[list[str], int, float | None
     return [f[1] for f in chosen], len(views), (round(min(f[3] for f in chosen), 3) if chosen else None)
 
 
+# ---------------------------------------------------------------- a mirrored board's other side, as more views
+
+MIRROR_MOST = 24        # photos of the hold across a mirrored board's middle added, mirrored, as views of this one
+MIRROR_RMS_MM = 2.0     # what's left between the two, laid on each other (mirror_fit()), for its photos to be used
+MIRROR_MOVE_MM = 40.0   # and how far the fit may move it from where the board's middle puts it
+
+
+def mirror_fit(T0: np.ndarray, rock: tuple, p, q, r: float, mpu: float) -> tuple[np.ndarray | None, str]:
+    """The reflection laying the hold across a mirrored board's middle (about q) onto this one (about p), closed in on
+    from T0 (the board's middle's, slid to put q on p) by ICP of the rock mesh's surface round it: (the 4x4, mesh units;
+    None if they don't lie on each other closely enough, MIRROR_RMS_MM, MIRROR_MOVE_MM), and what was found."""
+    Vr, Fr = rock
+    q, p = np.asarray(q, float), np.asarray(p, float)
+    A = Vr[np.linalg.norm(Vr - q, axis=1) <= r * 1.2]
+    if len(A) > 3000:       # enough to lay one on the other; ICP here is a point at a time
+        A = A[np.random.default_rng(0).choice(len(A), 3000, replace=False)]
+    near = np.linalg.norm(Vr - p, axis=1) <= r * 1.5
+    if len(A) < 30 or near.sum() < 30:
+        return None, "too little of the mesh round them"
+    used = np.unique(Fr[near[Fr].all(axis=1)])
+    remap = np.full(len(Vr), -1)
+    remap[used] = np.arange(len(used))
+    V, F = Vr[used], remap[Fr[near[Fr].all(axis=1)]]
+    T = np.array(T0, float)
+    X = A @ T[:3, :3].T + T[:3, 3]
+    rms = float("nan")
+    for reach in (0.03 / mpu, 0.008 / mpu, 0.003 / mpu):
+        R, t, _, rms, used_n = icp_point_to_plane(X, V, F, reach, rounds=15)
+        if used_n < 30:
+            return None, "the two didn't meet"
+        T = np.r_[np.c_[R, t], [[0, 0, 0, 1]]] @ T
+        X = A @ T[:3, :3].T + T[:3, 3]
+    moved = float(np.linalg.norm(T[:3, :3] @ q + T[:3, 3] - (np.asarray(T0)[:3, :3] @ q + np.asarray(T0)[:3, 3]))) * mpu * 1000
+    # ICP leaves out what it can't lay on the other (a hold, against a bare wall): the hold's own surface, what stands
+    # out from the wall round it, has to lie on this one's
+    c = A.mean(axis=0)
+    nrm = np.linalg.svd(A - c, full_matrices=False)[2][2]
+    off = np.abs((A - c) @ nrm)
+    out = off > max(np.median(off) * 3, 0.004 / mpu)
+    if out.sum() < 20:
+        return None, "no hold stands out from the wall there"
+    d = np.abs(surface_distance(X[out], V, F, 0.006 / mpu)) * mpu * 1000
+    on = float(np.mean(np.nan_to_num(d, nan=1e9) <= 2 * MIRROR_RMS_MM))
+    if rms * mpu * 1000 > MIRROR_RMS_MM or moved > MIRROR_MOVE_MM or on < 0.8:
+        return None, f"{rms * mpu * 1000:.1f} mm RMS apart once laid on each other, {on:.0%} of the hold on it, moved {moved:.0f} mm"
+    return T, f"{rms * mpu * 1000:.1f} mm RMS apart, {on:.0%} of the hold on it, moved {moved:.0f} mm"
+
+
+def _quat(R: np.ndarray) -> list[float]:
+    """A rotation matrix's quaternion (w, x, y, z), as COLMAP's text model has them (Shepperd's: from the largest of
+    the four, so a half turn is right too)."""
+    tr = float(np.trace(R))
+    k = int(np.argmax([tr, R[0, 0], R[1, 1], R[2, 2]]))
+    if k == 0:
+        s = math.sqrt(1 + tr) * 2
+        q = [s / 4, (R[2, 1] - R[1, 2]) / s, (R[0, 2] - R[2, 0]) / s, (R[1, 0] - R[0, 1]) / s]
+    elif k == 1:
+        s = math.sqrt(1 + R[0, 0] - R[1, 1] - R[2, 2]) * 2
+        q = [(R[2, 1] - R[1, 2]) / s, s / 4, (R[0, 1] + R[1, 0]) / s, (R[0, 2] + R[2, 0]) / s]
+    elif k == 2:
+        s = math.sqrt(1 + R[1, 1] - R[0, 0] - R[2, 2]) * 2
+        q = [(R[0, 2] - R[2, 0]) / s, (R[0, 1] + R[1, 0]) / s, s / 4, (R[1, 2] + R[2, 1]) / s]
+    else:
+        s = math.sqrt(1 + R[2, 2] - R[0, 0] - R[1, 1]) * 2
+        q = [(R[1, 0] - R[0, 1]) / s, (R[0, 2] + R[2, 0]) / s, (R[1, 2] + R[2, 1]) / s, s / 4]
+    return [float(x) for x in q]
+
+
+def _rot(qw, qx, qy, qz) -> np.ndarray:
+    return np.array([[1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw), 2 * (qx * qz + qy * qw)],
+                     [2 * (qx * qy + qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw)],
+                     [2 * (qx * qz - qy * qw), 2 * (qy * qz + qx * qw), 1 - 2 * (qx * qx + qy * qy)]])
+
+
+def read_text_model(d: Path) -> tuple[dict, dict, dict]:
+    """A COLMAP text model's cameras {id: [model, w, h, params]}, images {id: {q, t, cam, name, xy [n, 2], ids [n]}}
+    and points {id: {xyz, rgb, err, track [(image, point2D)]}}."""
+    cams, ims, pts = {}, {}, {}
+    for line in (d / "cameras.txt").read_text().splitlines():
+        if line and not line.startswith("#"):
+            f = line.split()
+            cams[int(f[0])] = [f[1], int(f[2]), int(f[3]), [float(x) for x in f[4:]]]
+    lines = [x for x in (d / "images.txt").read_text().splitlines() if not x.startswith("#")]
+    for head, obs in zip(lines[0::2], lines[1::2]):
+        f = head.split()
+        o = obs.split()
+        ims[int(f[0])] = {"q": [float(x) for x in f[1:5]], "t": np.array([float(x) for x in f[5:8]]), "cam": int(f[8]), "name": " ".join(f[9:]),
+                          "xy": np.array([[float(o[k]), float(o[k + 1])] for k in range(0, len(o), 3)]).reshape(-1, 2),
+                          "ids": np.array([int(o[k + 2]) for k in range(0, len(o), 3)], np.int64)}
+    for line in (d / "points3D.txt").read_text().splitlines():
+        if line and not line.startswith("#"):
+            f = line.split()
+            tr = [int(x) for x in f[8:]]
+            pts[int(f[0])] = {"xyz": np.array([float(x) for x in f[1:4]]), "rgb": f[4:7], "err": f[7], "track": list(zip(tr[0::2], tr[1::2]))}
+    return cams, ims, pts
+
+
+def write_text_model(d: Path, cams: dict, ims: dict, pts: dict) -> None:
+    """read_text_model()'s three, back as COLMAP's text model (the binary one, if any, taken away: OpenMVS reads either)."""
+    for f in ("cameras.bin", "images.bin", "points3D.bin", "rigs.bin", "frames.bin", "rigs.txt", "frames.txt"):
+        (d / f).unlink(missing_ok=True)
+    (d / "cameras.txt").write_text("".join(f"{k} {c[0]} {c[1]} {c[2]} {' '.join(repr(float(x)) for x in c[3])}\n" for k, c in cams.items()))
+    out, kept = [], {k for k, pt in pts.items() if len(pt["track"]) >= 2}
+    for k, im in ims.items():
+        out.append(f"{k} {' '.join(repr(float(x)) for x in im['q'])} {' '.join(repr(float(x)) for x in im['t'])} {im['cam']} {im['name']}")
+        out.append(" ".join(f"{x:.3f} {y:.3f} {int(i) if int(i) in kept else -1}" for (x, y), i in zip(im["xy"], im["ids"])))
+    (d / "images.txt").write_text("\n".join(out) + "\n")
+    (d / "points3D.txt").write_text("".join(f"{k} {' '.join(repr(float(x)) for x in pt['xyz'])} {' '.join(pt['rgb'])} {pt['err']} "
+                                            f"{' '.join(f'{a} {b}' for a, b in pt['track'])}\n" for k, pt in pts.items() if len(pt["track"]) >= 2))
+
+
+def add_mirrored(dense: Path, names: list[str], keep: set[str], T: np.ndarray, near: float) -> list[str]:
+    """Add the photos named, each flipped left for right, as photos of their mirror image (T: the reflection, 4x4,
+    taking what they see onto where it's set mirrored), to an undistorted COLMAP model (dense/sparse, its images in
+    dense/images): camera i's mirror sees T X as it saw X, its picture flipped (cx -> width - cx), its pose
+    (F R L^-1, F (t - R L^-1 b)) with F = diag(-1, 1, 1), so it stays a camera (det +1). Each point it saw, put by T within
+    `near` of one of the model's, is seen by it too, so that OpenMVS finds it neighbours. The photos themselves, but
+    for those in keep, are taken out. Returns the new photos' names."""
+    import cv2
+    sp = dense / "sparse"
+    if not (sp / "images.txt").is_file():
+        import pycolmap
+        pycolmap.Reconstruction(str(sp)).write_text(str(sp))
+    cams, ims, pts = read_text_model(sp)
+    by_name = {im["name"]: k for k, im in ims.items()}
+    L, b = T[:3, :3], T[:3, 3]
+    Li = np.linalg.inv(L)
+    Fl = np.diag([-1.0, 1.0, 1.0])
+    real = [k for k in pts]
+    g = Grid(np.array([pts[k]["xyz"] for k in real]), near) if real else None
+    new_cam, new_im, made = max(cams) + 1, max(ims) + 1, []
+    for n in names:
+        k = by_name.get(n)
+        if k is None:
+            continue
+        im, cam = ims[k], cams[ims[k]["cam"]]
+        if cam[0] != "PINHOLE":
+            continue
+        pic = cv2.imread(str(dense / "images" / n))
+        if pic is None:
+            continue
+        name = f"mirror-{n.replace('/', '_')}"
+        cv2.imwrite(str(dense / "images" / name), cv2.flip(pic, 1))
+        w = cam[1]
+        fx, fy, cx, cy = cam[3]
+        cams[new_cam] = ["PINHOLE", w, cam[2], [fx, fy, w - cx, cy]]
+        R = _rot(*im["q"])
+        R2 = Fl @ R @ Li
+        t2 = Fl @ (im["t"] - R @ Li @ b)
+        xy = im["xy"].copy()
+        xy[:, 0] = w - xy[:, 0]
+        ids = np.full(len(xy), -1, np.int64)
+        seen = np.flatnonzero([int(i) in pts for i in im["ids"]]) if len(im["ids"]) else np.zeros(0, np.int64)
+        if g is not None and len(seen):
+            X = np.array([pts[int(i)]["xyz"] for i in im["ids"][seen]]) @ L.T + b
+            j, dist = g.nearest(X)
+            for s_, jj, dd in zip(seen, j, dist):
+                if jj >= 0 and dd <= near:
+                    ids[s_] = real[jj]
+                    pts[real[jj]]["track"].append((new_im, int(s_)))
+        ims[new_im] = {"q": _quat(R2), "t": t2, "cam": new_cam, "name": name, "xy": xy, "ids": ids}
+        made.append(name)
+        new_cam, new_im = new_cam + 1, new_im + 1
+    for k in [k for k, im in ims.items() if im["name"] in set(names) - keep]:    # those that see only the other side
+        for pt in pts.values():
+            pt["track"] = [(a, b_) for a, b_ in pt["track"] if a != k]
+        del ims[k]
+    write_text_model(sp, cams, ims, pts)
+    return made
+
+
 def masks(images: Path, names: list[str], log, gpu: bool = True) -> dict[str, float]:
     """run()'s mask: people (occlusion.write_masks()) and hands close up (beta.close_hands(), grown by beta.hand_mask())
     left out of each undistorted photo, as <stem>.mask.png beside it. Returns the share of each left out, by name.
@@ -387,27 +559,37 @@ def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path
         r = radius(h) / mpu
         names, views, gsd = photos_of(rec, p, mpu, skip)
         res = {"id": hid, "p": [float(x) for x in p], "r_m": radius(h), "photos": len(names), "views": views, "gsd_mm": gsd}
-        if len(names) < LEAST_PHOTOS:
+        mirror, mirror_names = None, []
+        if h.get("mirror"):     # a mirrored board's: the hold across its middle, its photos flipped, as more views of this one
+            q = np.asarray(h["mirror"]["p"], float)
+            mirror, said = mirror_fit(np.array(h["mirror"]["T"], float).reshape(4, 4), rock, p, q, r, mpu)
+            if mirror is not None:
+                mirror_names = photos_of(rec, q, mpu, skip)[0][:MIRROR_MOST]
+            res["mirror"] = {"site": h["mirror"].get("site"), "fit": said, "photos": len(mirror_names)}
+        if len(names) + len(mirror_names) < LEAST_PHOTOS:
             res.update(status="untied", why=f"{len(names)} photo(s) see it near enough")
             results.append(res)
             log(f"detail {hid}: {res['why']}")
             continue
 
-        def mesh_from(chosen, tag, texture=False):
+        def mesh_from(chosen, tag, texture=False, flipped=()):
             d = work / f"{hid}-{tag}"
             shutil.rmtree(d, ignore_errors=True)
             (d / "model").mkdir(parents=True)
             sub = pycolmap.Reconstruction(str(model))
-            keep = set(chosen)
+            keep = set(chosen) | set(flipped)
             for i in list(sub.reg_image_ids()):     # OpenMVS loads every photo the model has
                 im = sub.image(i)
                 if im.name not in keep:
                     sub.deregister_frame(im.frame_id)
             sub.write(str(d / "model"))
-            pycolmap.undistort_images(str(d / "dense"), str(d / "model"), str(photos), image_names=list(chosen),
+            pycolmap.undistort_images(str(d / "dense"), str(d / "model"), str(photos), image_names=sorted(keep),
                                       output_type="COLMAP", num_threads=threads or -1)
+            made = add_mirrored(d / "dense", list(flipped), set(chosen), mirror, 0.004 / mpu) if flipped else []
+            if flipped:
+                log(f"mirrored {hid}: {len(made)} photos of {h['mirror'].get('site') or 'its mirror image'} added flipped")
             if mask:
-                mask(d / "dense" / "images", list(chosen))
+                mask(d / "dense" / "images", list(chosen) + made)
             t = ["--max-threads", str(threads)] if threads > 0 else []
             masked = ["--ignore-mask-label", "0", "--mask-path", str(d / "dense" / "images")] if mask else []
             tool(["InterfaceCOLMAP", "-i", "dense", "-o", "scene.mvs", "--image-folder", str(d / "dense" / "images"), "-w", str(d)], d)
@@ -418,7 +600,7 @@ def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path
             return cut(V, F, p, r * 1.2), d
         t0 = time.time()
         try:
-            (V, F), d = mesh_from(names, "all")
+            (V, F), d = mesh_from(names, "all", flipped=mirror_names)
             Vc, Fc = cut(V, F, p, r)
             res["faces"] = int(len(Fc))
             if not len(Fc):
@@ -431,7 +613,12 @@ def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path
             used = np.unique(Fr[near[Fr].any(axis=1)])
             remap = np.full(len(Vr), -1)
             remap[used] = np.arange(len(used))
-            Rt, tt, rms0, rms1, _ = icp_point_to_plane(V, Vr[used], remap[Fr[near[Fr].all(axis=1)]], reach=r * 0.1)
+            # only what's near the rock mesh's piece can be laid on it (the rest finds nothing within reach): the same
+            # answer, without going through every vertex of the dense mesh, which is of all its photos see
+            A = V[np.linalg.norm(V - p, axis=1) <= r * 2.4]
+            if len(A) > TIE_POINTS:     # ICP here goes a point at a time: a full-size mesh's hold has 100,000 or more
+                A = A[np.random.default_rng(0).choice(len(A), TIE_POINTS, replace=False)]
+            Rt, tt, rms0, rms1, _ = icp_point_to_plane(A, Vr[used], remap[Fr[near[Fr].all(axis=1)]], reach=r * 0.1)
             res["status"], res["why"] = tie_check(Rt, tt, rms1, p, mpu * 1000)
             res["tie_rms_mm"] = round(rms1 * mpu * 1000, 3)
             if not solid:
