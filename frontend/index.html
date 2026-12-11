@@ -438,6 +438,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbeta[hidden],#vbadd[hidden],#vlines[hidden],#vldraw[hidden],#vholds[hidden],#vcorner>button[hidden],#vprior[hidden]{display:none}
   #vbeta[aria-pressed=true],#vbadd[aria-pressed=true],#vlines[aria-pressed=true],#vldraw[aria-pressed=true],#vholds[aria-pressed=true]{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
   /* a hold of a gym capture's, opened from Holds: its library model, over the view (which stands still till it's closed) */
+  #holdpop [hidden]{display:none!important}
   #holdpop{width:min(560px,94vw);max-height:92vh;overflow:auto;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:0}
   #holdpop::backdrop{background:rgba(0,0,0,.35)} #holdpop canvas{display:block;width:100%;height:min(360px,50vh);background:#d9d6cf;touch-action:none}
   #holdpop .body{padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:13px} #holdpop .mute{color:var(--mute)}
@@ -4608,7 +4609,7 @@ async function showHoldsView(){
   if (gymHolds) gymHolds.group.visible = false;
   showHoldsButton(); woke();
   try {
-    const wall = (await new GLTFLoader().loadAsync(got.wall)).scene;
+    const wall = (await new GLTFLoader().setRequestHeader(token ? { Authorization: 'Bearer ' + token } : {}).loadAsync(got.wall)).scene;  // as the mesh, it may be editors' only
     if (holdsView !== hv) return;
     wall.traverse(o => { if (o.isMesh) o.material = new THREE.MeshLambertMaterial({ color: 0xc8c4bc, side: THREE.DoubleSide }); });
     group.add(wall); woke();
@@ -4650,7 +4651,7 @@ async function openHoldPop(h){
   dlg.showModal();
   const lib = h.board ? `/board/${h.board}` : `/gym/${got?.gym?.id}`;
   $('#hpabout').innerHTML = `<b>${h.board ? 'Board hold' : 'Hold'} ${esc(h.lib)}</b> <span class="mute">· ${fmtLen((h.r_m || 0) * 2)} across, ${fmtLen(h.h_m || 0)} out from the wall
-    · ${Math.round((h.seen || 0) * 100)}% of it seen in this capture${h.colour ? ` · ${esc(h.colour)}` : ''}</span>
+    · ${Math.round((h.seen || 0) * 100)}% of it seen in this capture${h.colour?.name ? ` · ${esc(h.colour.name)}` : ''}</span>
     ${h.bad ? `<br><span class="bad">Marked bad${h.bad.reasons?.length ? `: ${esc(h.bad.reasons.map(k => (got?.bad_reasons || []).find(x => x[0] === k)?.[1] || k).join('; '))}` : ''}${h.bad.note ? ` (${esc(h.bad.note)})` : ''}</span>` : ''}
     ${h.state === 'hidden' ? '<br><span class="mute">Hidden: only editors see it</span>' : ''}
     <br><a href="${esc(lib)}" target="_blank" rel="noopener">Its library</a>`;
