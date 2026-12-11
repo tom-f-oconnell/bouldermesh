@@ -5869,12 +5869,16 @@ try {
     if (!tried.away) lowerBudget(tried.gpu, 'the page went as more detail came');
   }, 0);
 } catch {}
-addEventListener('pagehide', () => { tileMarkDrop(); clearTry(); });
+// pagehide has come: browsers hide a closing page after it, and marks written as it's hidden then (DETAIL_TRY, bm_live)
+// looked like a page gone without closing
+let leaving = false;
+addEventListener('pagehide', () => { leaving = true; tileMarkDrop(); clearTry(); });
+addEventListener('pageshow', ev => { if (ev.persisted) leaving = false; });
 // DETAIL_TRY, marked away while the page is hidden: iOS drops a page in the background (another app or tab in front) to
 // free memory whatever it holds, which says nothing of this device's room for detail. Three such drops took an iPhone's
 // budget to the floor, where its tiles were let go and fetched again as it turned (Dec 6, 2026)
 function setTry(mark){
-  if (glLost) return;     // (its tiles carried on, and their marks had the view lost twice over)
+  if (glLost || leaving) return;     // (its tiles carried on, and their marks had the view lost twice over)
   try { localStorage.setItem(tryKey(), JSON.stringify({ ...mark, page: PAGE, away: document.hidden || undefined })); } catch {}
 }
 document.addEventListener('visibilitychange', () => { const m = getTry(); if (m) setTry(m); });
@@ -5987,9 +5991,9 @@ if (tabsChannel) {
 // (crashed, or killed short of memory: four renderers of 1-2 GB on a laptop in two days, Dec 9-10, 2026) is told of by
 // the next of the site's pages to open here, with what it and the others held when it last wrote, and whether hidden
 const LIVE_KEY = 'bm_live:', LIVE_ASK_MS = 4000;
-let hiddenSince = document.hidden ? Date.now() : null, leaving = false;
+let hiddenSince = document.hidden ? Date.now() : null;
 function writeLive(){
-  if (!tabsChannel || leaving) return;     // browsers hide a closing page after its pagehide: written then, it looked crashed
+  if (!tabsChannel || leaving) return;
   try {
     const others = [...otherTabs.values()].map(o => ({ mb: Math.round(o.gpu / 1e6), hidden: o.hidden || undefined, let_go: o.rel || undefined }));
     localStorage.setItem(LIVE_KEY + PAGE, JSON.stringify({ t: Date.now(), path: location.pathname, mesh: shownMesh || null,
@@ -6012,14 +6016,20 @@ function tellGone(){
     if (ago > 14 * 86400) continue;     // (from before a browser's restart, long since)
     reportError('tab-gone', `a tab of ${was.path || 'the site'} went without closing (crashed, killed short of memory, or discarded by the browser)`,
                 { mesh: was.mesh || undefined, gpu: gpuName(), tab: { ...was, last_said: new Date(was.t).toISOString(), last_said_s_ago: ago } });
+    // one in view that held a good deal (a hidden one may be dropped whatever it holds, and one holding little went for
+    // other reasons): this device's budget is lowered from what the site's tabs held then, as a page lost as detail came
+    // does (DETAIL_TRY), which misses a crash after a while steady: a laptop's TB1 tab froze it and crashed holding
+    // 1.05 GB, under a budget of 1574 MB (Dec 10)
+    const all = (was.held_mb || 0) + (was.others || []).reduce((t, o) => t + (o.mb || 0), 0);
+    if (was.hidden_s == null && all * 1e6 >= 2 * GPU_LEARNT_LEAST) lowerBudget(all * 1e6, `a tab in view holding ${all} MB went without closing`);
   }
 }
 if (tabsChannel) {
   setTimeout(tellGone, LIVE_ASK_MS);
   setInterval(writeLive, 60e3);
   document.addEventListener('visibilitychange', () => { hiddenSince = document.hidden ? Date.now() : null; writeLive(); });
-  addEventListener('pagehide', () => { leaving = true; try { localStorage.removeItem(LIVE_KEY + PAGE); } catch {} });
-  addEventListener('pageshow', ev => { if (ev.persisted) { leaving = false; writeLive(); } });
+  addEventListener('pagehide', () => { try { localStorage.removeItem(LIVE_KEY + PAGE); } catch {} });
+  addEventListener('pageshow', ev => { if (ev.persisted) writeLive(); });
 }
 // ---- what a hidden tab lets go of (releaseDetail()): a big mesh's tiles but the root, a grouped texture's regions to
 // REGION_FIRST, a texture sharpened past its first side back to that. In view again, it comes back as before (tiles from
