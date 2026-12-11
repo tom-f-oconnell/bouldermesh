@@ -6016,12 +6016,6 @@ function tellGone(){
     if (ago > 14 * 86400) continue;     // (from before a browser's restart, long since)
     reportError('tab-gone', `a tab of ${was.path || 'the site'} went without closing (crashed, killed short of memory, or discarded by the browser)`,
                 { mesh: was.mesh || undefined, gpu: gpuName(), tab: { ...was, last_said: new Date(was.t).toISOString(), last_said_s_ago: ago } });
-    // one in view that held a good deal (a hidden one may be dropped whatever it holds, and one holding little went for
-    // other reasons): this device's budget is lowered from what the site's tabs held then, as a page lost as detail came
-    // does (DETAIL_TRY), which misses a crash after a while steady: a laptop's TB1 tab froze it and crashed holding
-    // 1.05 GB, under a budget of 1574 MB (Dec 10)
-    const all = (was.held_mb || 0) + (was.others || []).reduce((t, o) => t + (o.mb || 0), 0);
-    if (was.hidden_s == null && all * 1e6 >= 2 * GPU_LEARNT_LEAST) lowerBudget(all * 1e6, `a tab in view holding ${all} MB went without closing`);
   }
 }
 if (tabsChannel) {
