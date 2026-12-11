@@ -25,7 +25,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-VERSION = 4             # captures identified by an older identify() are identified again (2: the TB1 by its grid; 3: its sites between the grid's; 4: bent to a bowed mesh)
+VERSION = 5             # captures identified by an older identify() are identified again (2: the TB1 by its grid; 3: its sites between the grid's; 4: bent to a bowed mesh; 5: rows moved by the kickboard only when it's surely a row off, KICK_SURE)
 PHOTOS_MOST = 8         # photos lined up with the layout, at most: the ones that show most of the holds, spread out
 SEEN_LEAST = 5          # a photo is tried only if the mesh's cameras put this many of the holds in it
 MATCH_MM = 50.0         # a hold is the layout's hold within this of where it's put (the lattice's sites are 141 mm apart)
@@ -179,6 +179,9 @@ def identify(rec: dict, cams: list[dict], photos: Path, layout: list[dict], most
 
 GRID_ROTATE_DEG = 4.0   # the grid's turn on its panel is looked for this far either way (the mesh's up is a few degrees off at worst)
 GRID_MATCH_MM = 60.0    # a hold is the grid's site within this of where it's put
+KICK_SURE = 0.75        # the rows named from the top hold are moved to the kickboard's only when it's this many pitches or more off
+                        # the bottom row: nearer half a row it could be either (the TB1 at The Post: 0.57 from its stray top
+                        # hold's naming, which was right; moved, every site was a row low)
 GRID_BEND_PITCHES = 1.5 # a hold is moved by what the holds at sites within about this many pitches of it are off them
 GRID_BEND_LEAST = 0.5   # as though this much of a hold there were on its site: one neighbour alone moves it by two thirds
 GRID_BEND_TRIES = 4
@@ -340,7 +343,7 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
         B = uv @ R.T + t
         matched = _nearest(B, xy, GRID_MATCH_MM)
         fold = _kickboard(rec, pan, B, R, t, o, u, v, n) if kick else None
-        if fold is None or round(fold / pitch) == 0 or down:
+        if fold is None or abs(fold) < KICK_SURE * pitch or down:
             break
         down += int(round(fold / pitch))       # the bottom row is the one at the kickboard's top
     rows_by = "kickboard" if kick and fold is not None else "top"

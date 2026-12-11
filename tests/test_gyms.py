@@ -807,6 +807,9 @@ with tempfile.TemporaryDirectory() as td:
     assert not t3["new"] and t3["lib"] == t1["lib"] and (gd / "holds" / f"{t1['lib']}.npz").read_bytes() == kept_model, t3
     lib_.forget("ma")
     assert lib_.settle() == 0 and (gd / "holds" / f"{t1['lib']}.npz").read_bytes() == kept_model
+    # a board has a hold of its own at each site: one at another isn't an entry seen set at D4, however alike
+    assert holdlib.Library(gd).find(small, site="E9") is None or holdlib.Library(gd).find(small, site="E9")[0]["id"] not in (t1["lib"], t2["lib"])
+    assert holdlib.Library(gd).find(small)[0]["id"] == t1["lib"], "and off a grid, it's the shape it is"
 
 # ---- a kickboard under a board: its wall isn't one plane, a hold by the fold is one hold, and what goes on beyond is none ------
 # a wall that bows 9 mm either way along its length (more than H_MIN): each of its low feet is found, as far out as it is

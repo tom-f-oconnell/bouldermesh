@@ -439,6 +439,11 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbeta[aria-pressed=true],#vbadd[aria-pressed=true],#vlines[aria-pressed=true],#vldraw[aria-pressed=true],#vholds[aria-pressed=true]{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
   /* a hold of a gym capture's, opened from Holds: its library model, over the view (which stands still till it's closed) */
   #holdpop [hidden]{display:none!important}
+  #holdpop .hpgrid{display:flex;gap:10px;align-items:flex-end;margin-top:6px}
+  #holdpop .hpgrid svg{width:150px;flex:none;background:var(--panel2,#0001);border-radius:4px}
+  #holdpop .hpgrid circle.site{fill:var(--mute,#888)}#holdpop .hpgrid circle.half{fill:var(--mute,#888);opacity:.5}
+  #holdpop .hpgrid circle.seen{fill:none;stroke:#2ab7ca;stroke-width:14}#holdpop .hpgrid circle.here{fill:#2ab7ca}
+  #holdpop .hpgrid text{font-size:90px;fill:var(--fg)}
   #holdpop{width:min(560px,94vw);max-height:92vh;overflow:auto;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:0}
   #holdpop::backdrop{background:rgba(0,0,0,.35)} #holdpop canvas{display:block;width:100%;height:min(360px,50vh);background:#d9d6cf;touch-action:none}
   #holdpop .body{padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:13px} #holdpop .mute{color:var(--mute)}
@@ -4643,6 +4648,22 @@ renderer.domElement.addEventListener('click', ev => {
 // One hold, from Holds: its library model in a small view of its own (the main one stands still under it), what's
 // known of it, and for an editor what can be said of it (as on its library's page: hidden, deleted, or bad and why)
 const holdLibApi = h => h.board ? `/api/boards/${h.board}/holds` : `/api/gyms/${gymGot()?.gym?.id}/holds`;
+// Where a board's hold is on its grid, and every site its library model has been seen set at (a model at more than one
+// is a shape said to be the same at each): the board as you face it, its sites as dots
+function holdGrid(h, got){
+  const grid = got?.grid;
+  if (!h.board || !grid?.length) return '';
+  const at = new Set(h.sites || []), xs = grid.map(g => g[1]), ys = grid.map(g => g[2]), pad = 120;
+  const x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
+  const dot = ([id, x, y]) => {
+    const half = id.includes('.'), mine = id === h.site, seen = at.has(id);
+    return `<circle cx="${x}" cy="${-y}" r="${seen || mine ? 34 : half ? 9 : 14}" class="${mine ? 'here' : seen ? 'seen' : half ? 'half' : 'site'}"><title>${esc(id)}</title></circle>`
+      + (seen || mine ? `<text x="${x + 44}" y="${-y + 14}">${esc(id)}</text>` : '');
+  };
+  const others = [...at].filter(x => x !== h.site);
+  return `<div class="hpgrid"><svg viewBox="${x0} ${-y1} ${x1 - x0} ${y1 - y0}" role="img" aria-label="Where it is on the board">${grid.map(dot).join('')}</svg>
+    <div class="mute">${h.site ? `Here: <b>${esc(h.site)}</b>` : 'Here: at none of the grid\'s sites'}${others.length ? `. Its model is also said to be the hold at ${esc(others.join(', '))}` : ''}</div></div>`;
+}
 async function openHoldPop(h){
   const dlg = $('#holdpop'), canvas = $('#hpcanvas'), got = gymGot();
   holdPop?.stop();
@@ -4654,7 +4675,7 @@ async function openHoldPop(h){
     · ${Math.round((h.seen || 0) * 100)}% of it seen in this capture${h.colour?.name ? ` · ${esc(h.colour.name)}` : ''}</span>
     ${h.bad ? `<br><span class="bad">Marked bad${h.bad.reasons?.length ? `: ${esc(h.bad.reasons.map(k => (got?.bad_reasons || []).find(x => x[0] === k)?.[1] || k).join('; '))}` : ''}${h.bad.note ? ` (${esc(h.bad.note)})` : ''}</span>` : ''}
     ${h.state === 'hidden' ? '<br><span class="mute">Hidden: only editors see it</span>' : ''}
-    <br><a href="${esc(lib)}" target="_blank" rel="noopener">Its library</a>`;
+    <br><a href="${esc(lib)}" target="_blank" rel="noopener">Its library</a>${holdGrid(h, got)}`;
   holdTools(h);
   let made;
   try { made = (await gymModel(h.glb)).clone(); } catch { $('#hpabout').insertAdjacentHTML('beforeend', '<br>Its model could not be had.'); return; }

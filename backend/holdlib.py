@@ -64,7 +64,7 @@ from pathlib import Path
 
 import gymwall
 
-VERSION = 10    # 10: a model's pieces apart from the hold, and what floats in front of it, left out (tidy()); 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short; 7: a hold's flat top isn't wall, nor is it cut from the next band of a wall that bows, and an entry an editor deleted stays what was deleted; 8: a board's bump with two of its grid's places on it is parted into as many holds, and the TB1's places between its grid's are sites; 9: a board's grid is bent to a mesh that bows
+VERSION = 11    # 11: a board's hold at a site is never an entry seen set at another (find()), and the TB1's rows aren't a row low (boardholds.KICK_SURE); 10: a model's pieces apart from the hold, and what floats in front of it, left out (tidy()); 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short; 7: a hold's flat top isn't wall, nor is it cut from the next band of a wall that bows, and an entry an editor deleted stays what was deleted; 8: a board's bump with two of its grid's places on it is parted into as many holds, and the TB1's places between its grid's are sites; 9: a board's grid is bent to a mesh that bows
 FILE = "library.json"
 WAS_KEPT = 12           # a hold's models before its present one kept (holds/was/<id>.<model_v>.glb), the latest this many
 CODE = os.environ.get("BOULDERMESH_COMMIT") or None    # the build this is (deploy/build.sh): kept with each entry and sighting it makes
@@ -1619,7 +1619,9 @@ class Library:
         board (gyms.board_sites()): a board's hold stays where it's set, so the entry seen there before is the one it
         is, and no other is tried: it's posed as it fits that entry if as well as SITE_SCORE, else it's a `loose`
         sighting (its pose not to be trusted, so kept out of the entry's model: _use()). Not an entry that was
-        deleted (`gone`): a hold is that one only if it's its shape, as anywhere."""
+        deleted (`gone`): a hold is that one only if it's its shape, as anywhere. With none seen there, it may be any
+        entry but one seen set at another site: a board has a hold of its own at each (a shape found at five sites,
+        turned every way, was five holds)."""
         if site:
             there = [e for e in self.holds if any(i.get("site") == site for i in e.get("instances") or [])]
             at = [e for e in there if e["id"] not in self.gone]
@@ -1635,9 +1637,10 @@ class Library:
             if at:
                 e = max(at, key=lambda e: sum(i.get("site") == site for i in e["instances"]))
                 return e, {"turn_deg": 0.0, "shift": [0.0, 0.0], "score": None, "cover": 0.0, "iou": 0.0, "loose": True}
+        elsewhere = {e["id"] for e in self.holds if any(i.get("site") not in (None, site) for i in e.get("instances") or [])} if site else set()
         near = []
         for e in self.holds:
-            if seen_only and not e.get("instances"):
+            if (seen_only and not e.get("instances")) or e["id"] in elsewhere:
                 continue
             if e.get("kind") != hold.kind and not (0.8 * VOLUME_R < hold.r_m < 1.25 * VOLUME_R):
                 continue
