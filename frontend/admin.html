@@ -21,6 +21,7 @@
   header h1 a.home{color:inherit;text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:5px;text-decoration-color:var(--acc)}
   header h1 a.home:hover{color:var(--acc)}
   main{max-width:860px;margin:0 auto;padding:16px}
+  main.stale{opacity:.55}
   section{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:14px}
   h2{font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--mute);margin:0 0 10px}
   label{display:block;margin:8px 0 3px;color:var(--mute);font-size:12px}
@@ -1424,7 +1425,7 @@ document.addEventListener('click', async ev => {
 // The page's state, again. One at a time: a call still going isn't joined by another (the state took 10-40 s at times on
 // the live server, and every 10 s they piled up). A failed one from the page's own polling says so only once it has
 // failed twice running, in words, as the server restarting or a tunnel blinking are passing; one asked for says at once.
-let refreshing = null, refreshFails = 0;
+let refreshing = null, refreshFails = 0, shownAt = 0;
 // ---- tabs: which one is open is kept in the address (#machines), so a reload or a link opens it again ----------------
 const TABS = [...document.querySelectorAll('#tabs [data-tab]')].map(b => b.dataset.tab);
 let newestFb = null;     // the newest comment's time as last shown: the Site tab's count is of those after it
@@ -1537,7 +1538,7 @@ function renderBadges(s){
 function refresh(polled = false){
   if (refreshing) return refreshing;
   refreshing = (async () => {
-    try { render(await call('/api/admin/state')); refreshFails = 0; }
+    try { render(await call('/api/admin/state')); refreshFails = 0; shownAt = Date.now(); $('main').classList.remove('stale'); }
     catch (e) {
       refreshFails++;
       const net = e instanceof TypeError;      // fetch's own failure: no answer at all (Firefox: "NetworkError when attempting to fetch resource")
@@ -2402,8 +2403,24 @@ document.querySelectorAll('#views-span button').forEach(b => b.onclick = () => {
   try { localStorage.setItem('admin.viewsSpan', viewsSpan); } catch (e) {}
   renderViews();
 });
-setInterval(() => { if (!$('#tab-site').hidden) loadViews(true); }, 60000);
-(async function poll(){ await refresh(true); setTimeout(poll, 10000); })();     // 10 s after each answer, not every 10 s
+setInterval(() => { if (!$('#tab-site').hidden && !document.hidden) loadViews(true); }, 60000);
+// The state 10 s after each answer, only while the page is in view: a hidden tab redrew all its tabs each time (in a
+// test its renderer grew ~0.3 MB a redraw, to 400 MB, and each answer costs the server ~3 s). Back in view, it's asked
+// for at once, and what's shown is dimmed till then if it's old
+let pollTimer = 0;
+async function poll(){
+  clearTimeout(pollTimer);
+  if (document.hidden) return;
+  await refresh(true);
+  clearTimeout(pollTimer);
+  if (!document.hidden) pollTimer = setTimeout(poll, 10000);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (Date.now() - shownAt > 30e3) $('main').classList.add('stale');
+  poll();
+});
+poll();
 
 // ---- Changes: who changed what, and putting it back
 const chgQuery = () => ({ who: $('#chg-who').value, kind: $('#chg-kind').value, requests: $('#chg-requests').checked || $('#chg-kind').value === 'request' });
