@@ -698,14 +698,19 @@ async function boardPage(fam) {
   captureNames = b.names;
   const gyms = new Map();
   for (const c of b.meshes) { if (!gyms.has(c.gym.id)) gyms.set(c.gym.id, { gym: c.gym, meshes: [] }); gyms.get(c.gym.id).meshes.push(c); }
+  // each gym's captures of it meshed together: the whole board at once, in the mesh viewer (to turn about, and its
+  // Coverage view, of how well each part was seen)
+  const joint = b.meshes.filter(c => c.joint);
   $('#page').innerHTML = `
+    ${joint.length ? `<p class="whole">${joint.map(c => `<a href="/m/${esc(c.mesh)}"><b>The whole board in 3D</b></a> <span class="mute">${esc(c.label)}${gyms.size > 1 ? ` at ${esc(c.gym.name)}` : ''}:
+      every capture of it there meshed together. In the viewer, double-click a spot to turn about it; its Coverage view shows how well each part was seen</span>`).join('<br>')}</p>` : ''}
     <p class="mute">${esc(b.about)} A board's holds are the same in every gym that has one: this library is all of theirs, from every capture said to be of it.</p>
     <h2>Hold library</h2>
     <p class="mute">Sorted into types by each hold's shape (what a hand gets from it), then by colour. The sorting is automatic and rough for now${b.editor ? ': put a hold right with its type box' : ''}.
       Above each, where on the board it was found set. The setter sets neither a hidden hold nor a deleted one on the board, and a deleted one isn't drawn in the 3D view or counted either.</p>
     ${libraryHtml(b)}
     <h2>Where it's been captured</h2>
-    ${gyms.size ? [...gyms.values()].map(x => `<p><a href="/in/gym/${esc(x.gym.id)}">${esc(x.gym.name)}</a>: ${x.meshes.map(c => `<a href="/m/${esc(c.mesh)}">${esc(c.name)}</a> <span class="mute">(${esc(c.label)})</span>`).join(', ')}</p>`).join('')
+    ${gyms.size ? [...gyms.values()].map(x => `<p><a href="/in/gym/${esc(x.gym.id)}">${esc(x.gym.name)}</a>: ${x.meshes.map(c => `<a href="/m/${esc(c.mesh)}">${esc(c.name)}</a> <span class="mute">(${esc(c.label)}${c.joint ? ', all of them together' : ''})</span>`).join(', ')}</p>`).join('')
       : '<p class="mute">No capture has been said to be of it yet.</p>'}
     ${b.captures.length ? `<details><summary class="mute">How each capture's holds were matched to its layout</summary>${b.captures.map(c => `<p class="mute">${esc(c.gym.name)}, ${esc(c.label)}: ${c.ok
       ? `${c.holds} of its ${c.of} holds matched (${c.lined} of ${c.tried} photos lined up, ${fmtLen(c.rms_mm / 1000)} apart)` : esc(c.why || 'not matched')}.</p>`).join('')}</details>` : ''}`;

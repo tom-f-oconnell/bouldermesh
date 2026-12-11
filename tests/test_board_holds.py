@@ -349,6 +349,7 @@ assert call("/api/boards/moonboard/holds", "POST", {"ids": [one], "type": "nope"
 assert call("/api/boards/moonboard/holds", "POST", {"ids": [one], "state": "hidden", "type": "jug"}, "s3cret") == (200, {"marked": 1})
 assert call("/api/boards/moonboard/holds", "POST", {"ids": ["000000ff"], "state": "deleted"}, "s3cret")[0] == 200
 page = call("/api/boards/moonboard", token="s3cret")[1]
+assert all(m["joint"] is False for m in page["meshes"]), "no capture meshed with the others here"
 st = {h["id"]: (h["state"], h["type"], h["typed"]) for h in page["library"]}
 assert st[one] == ("hidden", "jug", True) and st["000000ff"][0] == "deleted", st
 said = holdtypes.marks(bdir)[one]

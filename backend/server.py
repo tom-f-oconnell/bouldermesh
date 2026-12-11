@@ -27662,9 +27662,13 @@ def board_shapes_view(fam: str, may_see: Callable[[str], bool]) -> dict:
                          "ok": bool(got.get("ok")), "why": got.get("why"), "holds": len(got.get("holds") or []), "of": got.get("of"),
                          "lined": got.get("lined"), "tried": got.get("tried"), "rms_mm": got.get("rms_mm")})
     meshes = []     # where it's been captured, to look at: its confirmed captures' meshes, newest first
+    joints: dict = {}
     for c in board_captures(may_see):
         if c["state"] == "confirmed" and c["mesh"] and c["variant"] in vs and vs[c["variant"]]["family"] == fam:
-            meshes.append({"mesh": c["mesh"], "name": c["name"], "gym": c["gym"], "label": c["label"]})
+            key = (c["gym"]["id"], c["variant"])     # a gym's captures of a setup meshed together (want_board_joint()): told apart at the page's top
+            if key not in joints:
+                joints[key] = board_joint_of(*key)
+            meshes.append({"mesh": c["mesh"], "name": c["name"], "gym": c["gym"], "label": c["label"], "joint": bool(joints[key]) and joints[key] == c["project"]})
     return {"shapes": shapes, "of": len(of), "captures": caps, "meshes": meshes}
 
 

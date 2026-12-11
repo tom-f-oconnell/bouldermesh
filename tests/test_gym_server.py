@@ -608,6 +608,8 @@ for x in ("bbbb00000012", "bbbb00000015", "bbbb00000016"):
 had = {i["mesh"] for e in holdlib.Library(gyms.board_dir(server.BOARD_LIBS, "tb1")).holds for i in e["instances"]}
 assert {"bbbb00000012", "bbbb00000015", "bbbb00000016"}.isdisjoint(had) and "bbbb00000017" in had, had
 assert server.want_board_joint(g12["id"], "tb1-full", now=1e12) is None, "it has them all"
+told = {m["mesh"]: m["joint"] for m in server.board_shapes_view("tb1", lambda gid: True)["meshes"]}
+assert told.get("bbbb00000017") is True and not any(v for k, v in told.items() if k != "bbbb00000017"), told
 assert server.board_detail_holds("bbbb00000016") is None, "spoken for: its holds are the joint mesh's to mesh in detail"
 import holddetail  # noqa: E402
 dd = server.MESHES / "bbbb00000017" / server.DETAIL_DIR
