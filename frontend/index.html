@@ -6575,7 +6575,7 @@ async function regionSide(st, r, side){
 // place (the regions above), shared between leaves, each fetched at the size its nearest leaf on the screen needs.
 // Data use Low: tiles split only while over TILE_LOW_PX, and leaves' textures at most TILE_LOW_SIDE
 const TILE_LOW_PX = 6, TILE_LOW_SIDE = 1024, tilePx = () => detailChoice === 'preview' ? TILE_LOW_PX : TILE_PX;
-const TILE_PX = 1.5, TILE_SETTLE_MS = 250, TILE_AT_ONCE = 6, TILE_AWAY = 0.03, TILE_KEEP = 0.85;
+const TILE_PX = 1.5, TILE_SETTLE_MS = 250, TILE_AT_ONCE = 6, TILE_AWAY = 0.03, TILE_KEEP = 0.85, TILE_LOOKBACK = 0.1;
 // Cloudflare's rate limit on /meshes/ GLBs (30 in 10 s an address) leaves out tiles/ since Dec 5, so TILE_RATE in
 // TILE_RATE_S only keeps a page from asking for hundreds at once; one refused (429) or not come is asked for again
 // after TILE_RETRY_S, twice as long each time, TILE_TRIES times in all
@@ -6596,7 +6596,7 @@ const TILE_TEX_MOST = 0.5;
 // its HTTP cache and doesn't clear as readily), so a mesh looked at again, or turned round later, comes from the disk
 // rather than the network. Once the view has all it wants, the rest of the tree is fetched quietly too (prefetchTiles()),
 // what's near the view first: the finer tiles of what's in view, then outward. Only files named by their version (the
-// mesh's v, the textures' t) and not private (withheld meshes) are kept; a mesh's files of another version are let go
+// mesh's v, the textures' t) and not marked no-store are kept (a kept-back mesh's tiles are private: this browser's); a mesh's files of another version are let go
 // when it's opened. All meshes' together are kept within STORE_MOST (a phone's less), the meshes longest unseen let go
 // first. The rest of a tree isn't fetched where the connection may cost (data saver, a phone's own network, slow), nor
 // on a touch screen whose browser doesn't say what its connection is (Safari's, iPhones: Wi-Fi can't be told there).
@@ -6667,7 +6667,7 @@ async function storeRoom(mid, more){
   }
   return true;
 }
-const keepable = (res, url) => res.ok && /[?&][vt]=/.test(url) && !/no-store|private/.test(res.headers.get('Cache-Control') || '');
+const keepable = (res, url) => res.ok && /[?&][vt]=/.test(url) && !/no-store/.test(res.headers.get('Cache-Control') || '');
 async function storePut(st, url, res){
   const c = await tileStore(), e = storeIndex[st.d.id];
   if (!c || !e || !keepable(res, url)) { if (res.ok && !keepable(res, url) && st.pre) st.pre.off = 'not kept'; return false; }
@@ -7256,16 +7256,18 @@ function showTiles(st, want){
   });
   st.shown = shown;
   tileOverlay(st);
-  // let go of tiles neither shown nor wanted, the longest unused first, while what's held is over TILE_KEEP of the
-  // room (those kept for looking back are only what the room has to spare)
+  // let go of tiles neither shown nor wanted, the longest unused first, while they hold over TILE_LOOKBACK of the room,
+  // or all held is over TILE_KEEP of it. Kept to the room's end before, they were memory no view drew: on a laptop whose
+  // graphics share its RAM, a third of the 1.05 GB TB1's tab held when it froze the laptop (Dec 10). Let go, they come
+  // back from what's kept on this device (storePut())
   const now = performance.now();
   for (const id of shown) st.nodes.get(id).used = now;
-  const held = [...st.nodes.values()].filter(n => n.state === 'ready');
-  let total = tileHeld(st);
-  const keep = TILE_KEEP * tileRoom();
-  for (const n of held.filter(n => !shown.has(n.id) && !want.has(n.id) && n.id !== st.rec.root).sort((a, b) => a.used - b.used)) {
-    if (total <= keep) break;
-    total -= n.gpu;
+  const room = tileRoom(), back = [...st.nodes.values()].filter(n => n.state === 'ready' && !shown.has(n.id) && !want.has(n.id) && n.id !== st.rec.root)
+    .sort((a, b) => a.used - b.used);
+  let total = tileHeld(st), behind = back.reduce((t, n) => t + n.gpu, 0);
+  for (const n of back) {
+    if (total <= TILE_KEEP * room && behind <= TILE_LOOKBACK * room) break;
+    total -= n.gpu; behind -= n.gpu;
     dropTile(n);
   }
   const waiting = [...want].filter(id => st.nodes.get(id).state !== 'ready').length;

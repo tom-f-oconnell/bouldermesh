@@ -335,15 +335,17 @@ if tiles_mod.available():
     with urllib.request.urlopen(url + f"t{leaf['id']}.labels?c=0123456789ab") as r:
         assert r.headers["Cache-Control"] == "no-cache", r.headers["Cache-Control"]
     assert urllib.request.urlopen(url + f"t{leaf['id']}.glb").read()[:4] == b"glTF"
-    # a kept-back mesh's (a gym's capture, an upload of no area): served as its GLB is, without the page's token,
-    # kept by no cache (refused before, every one had no tiles: Dec 10)
+    # a kept-back mesh's (a gym's capture, an upload of no area): served as its GLB is, without the page's token, kept
+    # only by the browser that asked (private, not Cloudflare), for good where asked for by its stamp, as the page keeps
+    # them on the device (refused before, every one had no tiles: Dec 10)
     real = server.withheld_meshes
     server.withheld_meshes = lambda: {"eeeeeeeeeeee": ("someone", "owner")}
     try:
         with urllib.request.urlopen(url + "tiles.json") as r:
-            assert r.status == 200 and r.headers["Cache-Control"] == "private, no-store", r.headers["Cache-Control"]
+            assert r.status == 200 and r.headers["Cache-Control"] == "private, no-cache", r.headers["Cache-Control"]
         with urllib.request.urlopen(url + f"t{leaf['id']}.labels?c={stamp}") as r:
-            assert r.headers["Cache-Control"] == "private, no-store", r.headers["Cache-Control"]
+            cc = r.headers["Cache-Control"]
+            assert cc.startswith("private,") and "immutable" in cc and "no-store" not in cc, cc
     finally:
         server.withheld_meshes = real
     for bad in ("../mesh.glb", "t0.json", "x.glb", "t0.jpg"):

@@ -3309,6 +3309,13 @@ def take_tiles(mid: str, src: Path, began: list[int], out: Path) -> bool:
 _tiles_info: dict[str, tuple] = {}     # GLB: (its stamp, what tiles_info() said)
 
 
+def tile_cache(kept: bool, same: bool) -> str:
+    """A big mesh's tile's Cache-Control: kept a year where asked for by the mesh's version (same), by Cloudflare too
+    unless the mesh is kept back (kept: private, the asking browser's alone, which keeps them on its device as it does
+    others' for looking back); else asked again."""
+    return f"{'private' if kept else 'public'}, max-age={MESH_CACHE}, immutable" if same else "private, no-cache" if kept else "no-cache"
+
+
 def tiles_info(src: Path | None) -> dict | None:
     """For the list's pack: a mesh's tiles, if they're made of it as it is: {tiles, bytes, root (the root's faces)}."""
     if not src:
@@ -25437,8 +25444,10 @@ class Handler(BaseHTTPRequestHandler):
                                        "failed": rec.get("failed") if rec.get("failed_key") == want else None})
             m = re.fullmatch(r"/meshes/([0-9a-f]+)/tiles/(tiles\.json|t\d+\.(?:glb|jpg|labels))", p)
             if m:   # a big mesh's tiles (tiles.py), and each one's stray-piece labels: open as its GLB and textures are
-                # (OPEN_MESH_FILES), as the page fetches them without its token; a kept-back mesh's, kept by no cache.
-                # Refused before, every kept-back big mesh (a gym's capture, an upload of no area) had no tiles (Dec 10)
+                # (OPEN_MESH_FILES), as the page fetches them without its token; a kept-back mesh's kept only by the
+                # browser that asked (private: not Cloudflare), which keeps a big mesh's tiles on its device to look
+                # back at (storePut()). Refused before, every kept-back big mesh (a gym's capture, an upload of no area)
+                # had no tiles (Dec 10)
                 mid, name = m[1], m[2]
                 kept = withheld_meshes().get(mid)
                 mode = texture_mode(mid)
@@ -25453,12 +25462,11 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json({"error": "no stray pieces for this tile"}, 404)
                     if qs.get("c"):
                         same = qs["c"][0] == cleanup_stamp(src.parent)
-                    return self.send_bytes(data, cache="private, no-store" if kept else f"public, max-age={MESH_CACHE}, immutable" if same else "no-cache")
+                    return self.send_bytes(data, cache=tile_cache(kept, same))
                 f = src.parent / tiles_mod.DIR / name
                 if not f.is_file():
                     return self.send_json({"error": "not found"}, 404)
-                cache = (f"public, max-age={MESH_CACHE}, immutable" if same else "no-cache") if not kept else "private, no-store"
-                return self.send_file(f, cache=cache)
+                return self.send_file(f, cache=tile_cache(kept, same))
             m = re.fullmatch(r"/meshes/([0-9a-f]+)/([A-Za-z0-9._-]+)", p)
             if m:
                 mid, name = m[1], m[2]
