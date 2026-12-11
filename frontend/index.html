@@ -434,9 +434,15 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #viewer{--vbeta-h:22px} #vbl{position:absolute;left:12px;bottom:12px;z-index:3;display:flex;align-items:center;gap:6px 10px;
     flex-wrap:wrap-reverse;max-width:calc(100% - 32px - var(--vcorner-w,0px))}    /* a row up when the corner's buttons leave too little room */
   /* the view's bottom row of buttons (Beta, Rate, the notes' and report buttons) all one height */
-  #vbeta,#vbadd,#vlines,#vldraw,#ratebtn,#vcorner>button,#vprior{height:var(--vbeta-h);box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;padding-top:0;padding-bottom:0}
-  #vbeta[hidden],#vbadd[hidden],#vlines[hidden],#vldraw[hidden],#vcorner>button[hidden],#vprior[hidden]{display:none}
-  #vbeta[aria-pressed=true],#vbadd[aria-pressed=true],#vlines[aria-pressed=true],#vldraw[aria-pressed=true]{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
+  #vbeta,#vbadd,#vlines,#vldraw,#vholds,#ratebtn,#vcorner>button,#vprior{height:var(--vbeta-h);box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;padding-top:0;padding-bottom:0}
+  #vbeta[hidden],#vbadd[hidden],#vlines[hidden],#vldraw[hidden],#vholds[hidden],#vcorner>button[hidden],#vprior[hidden]{display:none}
+  #vbeta[aria-pressed=true],#vbadd[aria-pressed=true],#vlines[aria-pressed=true],#vldraw[aria-pressed=true],#vholds[aria-pressed=true]{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
+  /* a hold of a gym capture's, opened from Holds: its library model, over the view (which stands still till it's closed) */
+  #holdpop{width:min(560px,94vw);max-height:92vh;overflow:auto;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:0}
+  #holdpop::backdrop{background:rgba(0,0,0,.35)} #holdpop canvas{display:block;width:100%;height:min(360px,50vh);background:#d9d6cf;touch-action:none}
+  #holdpop .body{padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:13px} #holdpop .mute{color:var(--mute)}
+  #holdpop .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center} #holdpop label{white-space:nowrap}
+  #holdpop .bad{color:var(--bad)}
   #vbadd{min-width:var(--vbeta-h);padding-left:6px;padding-right:6px;font-weight:600}
   #vbl .bpair{display:inline-flex;align-items:center;gap:4px} #vbl .bpair:not(:has(>:not([hidden]))){display:none}     /* a button and its +, never a row apart */
   #vbeta.none{opacity:.75;cursor:default}
@@ -809,6 +815,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <a id="hdonate" hidden target="_blank" rel="noopener noreferrer" title="Support this site">Donate</a>
   <a id="code" href="https://github.com/tom-f-oconnell/bouldermesh" target="_blank" rel="noopener">Code</a>
 </header>
+<dialog id="holdpop"><canvas id="hpcanvas"></canvas><div class="body"><div id="hpabout"></div><div id="hptools"></div>
+  <div class="row"><span class="mute">Drag to turn it, scroll or pinch to zoom, double-click or double-tap a spot to turn about it.</span> <button class="sm" id="hpclose" autofocus>Close</button></div></div></dialog>
 <dialog id="admindlg"></dialog>
 <dialog id="editdlg"></dialog>
 <div id="setmenu" hidden></div>
@@ -1223,6 +1231,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <button class="sm sec" id="vbadd" hidden aria-pressed="false" aria-label="Add beta" title="Add beta: click the rock to mark a start hold, then click a hold again for hand, finish, foot, then none. Press again to stop.">+</button></span>
         <span class="bpair"><button class="sm sec" id="vlines" hidden aria-pressed="true">Lines</button>
         <button class="sm sec" id="vldraw" hidden aria-pressed="false" aria-label="Draw a climb's line" title="Draw a climb's line by hand, or draw one again: click the rock from its start to its top"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.4 1.2l2.4 2.4-6.6 6.6-3.1.7.7-3.1zM10 2.6l2.4 2.4"/><path d="M1.5 14c1.5-1.7 2.9-1.7 4.3 0s2.9 1.7 4.3 0 2.9-1.7 4.3 0" stroke-width="1.3"/></svg></button></span>
+        <button class="sm sec" id="vholds" hidden aria-pressed="false" title="The wall with its holds cut off, and the library's model of each hold in its place: click one to open it">Holds</button>
         <div id="vlegend" hidden role="note" aria-label="What the holds' colours mean"></div>
         <div id="vcover" hidden role="note" aria-label="What Coverage's colours mean"></div>
         <div id="vold" hidden title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</div>
@@ -2669,7 +2678,7 @@ function surfaceUnder(ev, anySide = false, among = null){
   if (!current) return null;
   const r = renderer.domElement.getBoundingClientRect();
   raycaster.setFromCamera(new THREE.Vector2((ev.clientX - r.left) / r.width * 2 - 1, 1 - (ev.clientY - r.top) / r.height * 2), camera);
-  const cast = () => raycaster.intersectObjects(shownObjects((among || [current, nearby?.group, nearby?.terrain?.obj]).filter(Boolean)), false).filter(h => !h.object.userData.beta);
+  const cast = () => raycaster.intersectObjects(shownObjects((among || [current, nearby?.group, nearby?.terrain?.obj, holdsView?.group]).filter(Boolean)), false).filter(h => !h.object.userData.beta);
   const fronts = anySide ? [] : cast().filter(h => !xrayed(h.point));
   if (fronts.length) return fronts[0];
   const sides = backs.map(b => [b.of.material, b.of.material.side]);     // backs are drawn by meshes of their own: these, both sides
@@ -3000,6 +3009,7 @@ function makeGrid(dark){
 }
 makeGrid(false);
 let current = null;
+let holdsOn = false, holdsView = null, holdPop = null;     // Holds' view of a gym capture ({mid, obj, group, items: [{h, ring}]}), and a hold open over it ({h, stop}): showHoldsView()
 let drawn = '';     // the size the view's drawing buffer was made at: making it again, when nothing changed, costs a frame
 function resize(){
   const w=vEl.clientWidth, h=vEl.clientHeight;
@@ -3074,7 +3084,8 @@ new IntersectionObserver(es => { viewSeen = es[es.length - 1].isIntersecting; if
 controls.addEventListener('change', woke);
 for (const ev of ['pointerdown', 'pointermove', 'wheel']) renderer.domElement.addEventListener(ev, woke, { passive: true });
 renderer.setAnimationLoop(now => {
-  if (!vEl.classList.contains('on') || document.hidden || !viewSeen) return;    // nothing to draw while it can't be seen
+  if (!vEl.classList.contains('on') || document.hidden || !viewSeen || holdPop) return;    // nothing to draw while it can't be seen, or a hold's open over it
+  applyCrop();
   applySway(now);
   const moved = controls.update(), acting = bodyTick();
   if (moved || sway || splat?.viewer || acting) lastMove = now;     // moving, easing, swaying, a splat to sort, or a body acting
@@ -4522,14 +4533,17 @@ async function showGymHolds(){
   document.querySelectorAll('#gymmode button').forEach(b => b.classList.toggle('on', (b.dataset.gymlib === '1') === gymLib));
   const mid = current && shownMesh && current.userData.meshId === shownMesh && !thumbMode && !cmp ? shownMesh : null;
   if (gymHolds && (gymHolds.obj !== current || gymHolds.mid !== mid || !gymLib)) { scene.remove(gymHolds.group); gymHolds = null; woke(); }
-  if (!mid) { document.querySelectorAll('#prefs .gymonly').forEach(e => e.classList.add('gymoff')); return; }
+  if (!mid) { document.querySelectorAll('#prefs .gymonly').forEach(e => e.classList.add('gymoff')); showHoldsView(); return; }
   if (gymAsked?.mid !== mid) gymAsked = { mid, got: api(`/api/meshes/${mid}/gym`).catch(() => null) };
   const asked = gymAsked, got = await asked.got, obj = current;
   if (gymAsked !== asked || !obj || obj.userData.meshId !== mid) return;      // another mesh since
+  asked.done = got || {};
+  showBetaButtons(); showLinesButton(); showHoldsView(); woke();
   const filled = (got?.holds || []).filter(h => h.filled && h.glb && h.matrix?.length === 16);
   document.querySelectorAll('#prefs .gymonly').forEach(e => e.classList.toggle('gymoff', !filled.length));
   if (!gymLib || gymHolds || !filled.length) return;
   const group = new THREE.Group();
+  group.visible = !holdsView;     // Holds draws every hold's model itself
   obj.updateWorldMatrix(true, false);
   group.matrixAutoUpdate = false; group.matrix.copy(obj.matrixWorld);     // a hold's place is in the mesh's own coordinates
   gymHolds = { group, obj, mid };
@@ -4545,6 +4559,168 @@ async function showGymHolds(){
     woke();
   }
 }
+// A board's capture: its meshes are for its holds, so no beta or climbs' lines are offered over them (boardShown())
+const gymGot = () => gymAsked && gymAsked.mid === shownMesh ? gymAsked.done : null;
+const boardShown = () => !!gymGot()?.board;
+// and it's shown cut at the board's sides (server.board_crop(): two planes square to the wall, past its outer columns),
+// what's beyond them not drawn at all: clipped exactly, so the edges are straight whatever the triangles there
+const cropPlanes = [new THREE.Plane(), new THREE.Plane()];
+function applyCrop(){
+  const crop = gymGot()?.crop, on = !!(crop?.length === 2 && current && current.userData.meshId === shownMesh && !thumbMode && !cmp);
+  if (!on) { if (renderer.clippingPlanes.length) renderer.clippingPlanes = []; return; }
+  current.updateWorldMatrix(true, false);
+  crop.forEach((c, i) => cropPlanes[i].set(new THREE.Vector3(c[0], c[1], c[2]), c[3]).applyMatrix4(current.matrixWorld));
+  if (renderer.clippingPlanes.length !== 2) renderer.clippingPlanes = cropPlanes;
+}
+// Holds (a gym capture's, once looked over): the wall with its holds cut off (gyms.WALL_GLB), plain grey, and the
+// library's model of each hold in the place it was cut from, a ring round it on the wall to show where it is and what's
+// been said of it (red: marked bad, grey: hidden). A click on one opens it over the view (openHoldPop()), which stands
+// still till it's closed. Kept on from one gym capture to the next, as asked; off for any other mesh
+const HOLD_RING = { shown: 0x2ab7ca, hidden: 0x9aa0a6, bad: 0xe0453a };
+const ringColour = h => h.bad ? HOLD_RING.bad : h.state === 'hidden' ? HOLD_RING.hidden : HOLD_RING.shown;
+function closeHoldsView(){
+  const hv = holdsView;
+  if (!hv) return;
+  holdsView = null;
+  scene.remove(hv.group);
+  hv.group.traverse(o => { if (o.userData.ringOf) { o.geometry.dispose(); o.material.dispose(); } });
+  if (hv.obj) hv.obj.visible = true;
+  if (gymHolds) gymHolds.group.visible = true;
+  woke();
+}
+function showHoldsButton(){
+  const b = $('#vholds'), got = gymGot();
+  b.hidden = !got?.wall || !!thumbMode || !!cmp;
+  b.setAttribute('aria-pressed', String(!!holdsView));
+}
+async function showHoldsView(){
+  showHoldsButton();
+  const got = gymGot(), mid = shownMesh, obj = current;
+  if (!holdsOn || !got?.wall || !obj || obj.userData.meshId !== mid || thumbMode || cmp) return closeHoldsView(), showHoldsButton();
+  if (holdsView?.mid === mid && holdsView.obj === obj) return;
+  closeHoldsView();
+  const group = new THREE.Group();
+  obj.updateWorldMatrix(true, false);
+  group.matrixAutoUpdate = false; group.matrix.copy(obj.matrixWorld);       // in the mesh's own coordinates, as its holds are
+  const hv = holdsView = { mid, obj, group, items: [] };
+  scene.add(group);
+  obj.visible = false;
+  if (gymHolds) gymHolds.group.visible = false;
+  showHoldsButton(); woke();
+  try {
+    const wall = (await new GLTFLoader().loadAsync(got.wall)).scene;
+    if (holdsView !== hv) return;
+    wall.traverse(o => { if (o.isMesh) o.material = new THREE.MeshLambertMaterial({ color: 0xc8c4bc, side: THREE.DoubleSide }); });
+    group.add(wall); woke();
+  } catch { toast('The wall without its holds could not be had'); }
+  for (const h of (got.holds || []).filter(h => h.glb && h.matrix?.length === 16)) {
+    let made;
+    try { made = (await gymModel(h.glb)).clone(); } catch { continue; }
+    if (holdsView !== hv) return;
+    const holder = new THREE.Group();
+    holder.matrixAutoUpdate = false; holder.matrix.fromArray(h.matrix);
+    made.traverse(o => { if (o.isMesh) o.userData.hold = h; });
+    const box = new THREE.Box3().setFromObject(made), r = Math.max(Math.abs(box.min.x), Math.abs(box.max.x), Math.abs(box.min.y), Math.abs(box.max.y), .01);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(r * 1.02, r * 1.02 + Math.max(.004, r * .08), 48),
+      new THREE.MeshBasicMaterial({ color: ringColour(h), side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
+    ring.position.z = .001;
+    ring.userData.hold = h; ring.userData.ringOf = true;
+    holder.add(made, ring);
+    group.add(holder);
+    hv.items.push({ h, holder, ring });
+    woke();
+  }
+}
+$('#vholds').onclick = () => { holdsOn = !holdsView; showHoldsView(); };
+renderer.domElement.addEventListener('click', ev => {
+  if (!holdsView || ev.detail > 1 || !pressedAt || Math.hypot(ev.clientX - pressedAt[0], ev.clientY - pressedAt[1]) > 5) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  raycaster.setFromCamera(new THREE.Vector2((ev.clientX - r.left) / r.width * 2 - 1, 1 - (ev.clientY - r.top) / r.height * 2), camera);
+  const h = raycaster.intersectObjects(shownObjects([holdsView.group]), false).find(x => x.object.userData.hold)?.object.userData.hold;
+  if (h) openHoldPop(h);
+});
+// One hold, from Holds: its library model in a small view of its own (the main one stands still under it), what's
+// known of it, and for an editor what can be said of it (as on its library's page: hidden, deleted, or bad and why)
+const holdLibApi = h => h.board ? `/api/boards/${h.board}/holds` : `/api/gyms/${gymGot()?.gym?.id}/holds`;
+async function openHoldPop(h){
+  const dlg = $('#holdpop'), canvas = $('#hpcanvas'), got = gymGot();
+  holdPop?.stop();
+  holdPop = { h, stop(){} };
+  controls.enabled = false;
+  dlg.showModal();
+  const lib = h.board ? `/board/${h.board}` : `/gym/${got?.gym?.id}`;
+  $('#hpabout').innerHTML = `<b>${h.board ? 'Board hold' : 'Hold'} ${esc(h.lib)}</b> <span class="mute">· ${fmtLen((h.r_m || 0) * 2)} across, ${fmtLen(h.h_m || 0)} out from the wall
+    · ${Math.round((h.seen || 0) * 100)}% of it seen in this capture${h.colour ? ` · ${esc(h.colour)}` : ''}</span>
+    ${h.bad ? `<br><span class="bad">Marked bad${h.bad.reasons?.length ? `: ${esc(h.bad.reasons.map(k => (got?.bad_reasons || []).find(x => x[0] === k)?.[1] || k).join('; '))}` : ''}${h.bad.note ? ` (${esc(h.bad.note)})` : ''}</span>` : ''}
+    ${h.state === 'hidden' ? '<br><span class="mute">Hidden: only editors see it</span>' : ''}
+    <br><a href="${esc(lib)}" target="_blank" rel="noopener">Its library</a>`;
+  holdTools(h);
+  let made;
+  try { made = (await gymModel(h.glb)).clone(); } catch { $('#hpabout').insertAdjacentHTML('beforeend', '<br>Its model could not be had.'); return; }
+  if (holdPop?.h !== h) return;
+  const sc = new THREE.Scene(), box = new THREE.Box3().setFromObject(made), mid = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+  sc.add(made, new THREE.HemisphereLight(0xffffff, 0x777777, 1.6));
+  const sun = new THREE.DirectionalLight(0xffffff, 2.2); sun.position.set(-1, 2, 2.5); sc.add(sun);
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(Math.max(size.x, size.y) * 2.4, Math.max(size.x, size.y) * 2.4), new THREE.MeshStandardMaterial({ color: 0xb9b6ae, roughness: 1 }));
+  plane.position.set(mid.x, mid.y, -.0005); sc.add(plane);
+  const r2 = new THREE.WebGLRenderer({ canvas, antialias: true });
+  r2.setPixelRatio(Math.min(devicePixelRatio, 2)); r2.setSize(canvas.clientWidth, canvas.clientHeight, false);
+  const cam = new THREE.PerspectiveCamera(32, canvas.clientWidth / canvas.clientHeight, .001, 10);
+  const half = Math.max(size.x / cam.aspect, size.y, .02) / 2 * 1.2, far = half / Math.tan(THREE.MathUtils.degToRad(16));
+  cam.position.set(mid.x, mid.y, box.max.z + far); cam.near = far / 50; cam.far = far * 30 + size.z; cam.updateProjectionMatrix();
+  const ctl = new OrbitControls(cam, canvas); ctl.target.set(mid.x, mid.y, box.max.z / 2); ctl.enableDamping = true;
+  const ray = new THREE.Raycaster(), about = (x, y) => {      // the view turns about a spot double-clicked (or tapped twice)
+    const b = canvas.getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2((x - b.left) / b.width * 2 - 1, -(y - b.top) / b.height * 2 + 1), cam);
+    const hit = ray.intersectObject(made, true)[0];
+    if (hit) { cam.position.add(hit.point.clone().sub(ctl.target)); ctl.target.copy(hit.point); }
+  };
+  let lastTap = null;
+  const dbl = ev => about(ev.clientX, ev.clientY), tap = ev => {
+    if (ev.pointerType !== 'touch' || !ev.isPrimary) return;
+    const t = performance.now();
+    if (lastTap && t - lastTap.t < 350 && Math.hypot(ev.clientX - lastTap.x, ev.clientY - lastTap.y) < 30) { lastTap = null; about(ev.clientX, ev.clientY); }
+    else lastTap = { t, x: ev.clientX, y: ev.clientY };
+  };
+  canvas.addEventListener('dblclick', dbl); canvas.addEventListener('pointerup', tap);
+  let on = true;
+  r2.setAnimationLoop(() => { if (on) { ctl.update(); r2.render(sc, cam); } });
+  holdPop.stop = () => { on = false; r2.setAnimationLoop(null); canvas.removeEventListener('dblclick', dbl); canvas.removeEventListener('pointerup', tap); ctl.dispose(); r2.dispose(); };
+}
+// an editor's say of the open hold: what's said goes to its library, as from its page, and its ring shows it
+function holdTools(h){
+  const el = $('#hptools'), got = gymGot();
+  if (!got?.editor || !h.lib) { el.innerHTML = ''; return; }
+  const st = h.state || 'shown';
+  el.innerHTML = `<div class="row">${st === 'hidden' ? `<button class="sm sec" data-do="shown" title="Everyone sees it again${h.bad ? ', and its bad label is taken off' : ''}">Show</button>`
+      : '<button class="sm sec" data-do="hidden" title="Only editors see it">Hide</button>'}
+    <button class="sm sec" data-do="deleted" title="Out of the library for everyone: the page, the apps, the viewer and the setter. It can be restored from Deleted, on its library's page">Delete</button>
+    <button class="sm sec" data-bad>${h.bad ? 'Why bad…' : 'Bad…'}</button></div>
+    <div class="row" id="hpbad" hidden>${(got.bad_reasons || []).map(([k, t]) => `<label><input type="checkbox" value="${esc(k)}"${h.bad?.reasons?.includes(k) ? ' checked' : ''}> ${esc(t)}</label>`).join('')}
+      <input type="text" id="hpnote" maxlength="500" placeholder="A note (optional)" value="${esc(h.bad?.note || '')}"> <button class="sm" id="hpkeep">Keep</button></div>
+    <span class="mute" id="hpsaid"></span>`;
+  const say = async (what, done) => {
+    try {
+      await api(holdLibApi(h), { method: 'POST', json: { ids: [h.lib], ...what } });
+      done(); const it = holdsView?.items.find(x => x.h === h); if (it) it.ring.material.color.setHex(ringColour(h));
+      if (h.state === 'deleted' && it) { it.holder.parent?.remove(it.holder); }
+      holdTools(h); $('#hpsaid').textContent = 'Kept.'; woke();
+    } catch (e) { $('#hpsaid').textContent = e.message; }
+  };
+  el.querySelectorAll('button[data-do]').forEach(b => b.onclick = () => {
+    const to = b.dataset.do;
+    if (to === 'deleted' && !confirm('Delete this hold from the library? It can be restored from Deleted, on its library\'s page.')) return;
+    say({ state: to }, () => { h.state = to; if (to === 'shown') delete h.bad; if (to === 'deleted') $('#holdpop').close(); });
+  });
+  el.querySelector('button[data-bad]').onclick = () => { $('#hpbad').hidden = false; };
+  $('#hpkeep').onclick = () => {
+    const reasons = [...el.querySelectorAll('#hpbad input[type=checkbox]:checked')].map(c => c.value), note = $('#hpnote').value.trim();
+    say({ bad: { reasons, note } }, () => { h.bad = { reasons, note }; if ((h.state || 'shown') === 'shown') h.state = 'hidden'; });
+  };
+}
+$('#hpclose').onclick = () => $('#holdpop').close();
+$('#holdpop').addEventListener('click', ev => { if (ev.target === ev.currentTarget) ev.currentTarget.close(); });
+$('#holdpop').addEventListener('close', () => { holdPop?.stop(); holdPop = null; controls.enabled = true; woke(); });
 document.querySelectorAll('#gymmode button').forEach(b => b.onclick = () => {
   gymLib = b.dataset.gymlib === '1'; try { localStorage.setItem('bm_gymholds', gymLib ? '1' : '0'); } catch {}
   showGymHolds();
@@ -8691,9 +8867,9 @@ function projectGallery(id, p){
 function galleryClicks(el, items){
   el.querySelectorAll('a[href^="/photos/"]').forEach(a => a.addEventListener('click', ev => {
     if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;     // a new tab, as before
-    ev.preventDefault();
-    const name = decodeURIComponent(a.pathname.split('/').pop());
-    photoViewer(shown.map(x => ({ name: x, url: `/photos/${id}/${encodeURIComponent(x)}${access(x).link ? '?' + access(x).link : ''}` })), Math.max(0, shown.indexOf(name)));
+    ev.preventDefault(); ev.stopPropagation();
+    const all = items(), file = decodeURIComponent(a.pathname.split('/').pop());
+    photoViewer(all, Math.max(0, all.findIndex(x => (x.key || x.name) === file)));
   }));
 }
 // photos full size over the page, one at a time: arrows, keys (← → Esc) or a swipe go through them. A click (or double
@@ -12590,7 +12766,7 @@ const canOpenEmpty = m => editor && !!m && (!!m.beta || m.source?.startsWith('pr
 function showBetaButtons(){
   const b = $('#vbeta'), add = $('#vbadd'), m = shownMesh && meshesById[shownMesh];
   const open = !!betaState && betaState.mid === shownMesh, n = betaN(m);
-  b.hidden = !m || thumbMode;
+  b.hidden = !m || thumbMode || boardShown();
   add.hidden = b.hidden || !mayBeta();
   const any = n || canOpenEmpty(m);
   b.innerHTML = (open && betaState.loading ? 'Beta…' : 'Beta') + ` <span class="n" aria-label="${plural(n, 'set')} of beta">${n}</span>`;
@@ -13028,17 +13204,17 @@ function lineProbe(label){
 // whether the lines of the mesh in view are to show now
 function linesWanted(){
   const st = lineState;
-  return !!(linesOn && st?.lines?.length && !thumbMode && current && current.userData.meshId === st.mid && !betaState?.choose);
+  return !!(linesOn && st?.lines?.length && !thumbMode && current && current.userData.meshId === st.mid && !betaState?.choose && !boardShown());
 }
 function showLinesButton(){
   const b = $('#vlines'), st = lineState;
-  b.hidden = !(st?.lines?.length && st.mid === shownMesh) || !!thumbMode;
+  b.hidden = !(st?.lines?.length && st.mid === shownMesh) || !!thumbMode || boardShown();
   b.setAttribute('aria-pressed', String(linesOn));
   b.title = linesOn ? "Each climb's line, where the climbers in its videos went: press to hide them. A name picks its line out, and Open climb then goes to it."
       + (editor ? " A red line is in doubt: a third or more of its videos' holds are beyond a reach of it, and visitors don't see it. Towards orange, it's nearly so." : '')
     : "Show each climb's line: where the climbers in its videos went";
   const d = $('#vldraw');
-  d.hidden = !(mayEditMesh(st?.mid) && st?.of?.length && st.mid === shownMesh) || !!thumbMode;
+  d.hidden = !(mayEditMesh(st?.mid) && st?.of?.length && st.mid === shownMesh) || !!thumbMode || boardShown();
   d.setAttribute('aria-pressed', String(!!lineDraw));
 }
 function clearLines(){

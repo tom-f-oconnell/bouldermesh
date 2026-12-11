@@ -609,6 +609,7 @@ gfar, gnear = tmp / "gym-far", tmp / "gym-near"
 gfar.mkdir()
 gnear.mkdir()
 far = gyms.run(tmp / "coarse", gfar, a["id"], "coarse", "pc", kf, front(fine), now=50.0, prior=lend, looked=came)
+assert (tmp / "coarse" / gyms.WALL_GLB).is_file(), "the wall without its holds, from a machine's look too"
 assert far["looked"] == {"far": True, "code": None} and "looked" not in gyms.run(tmp / "coarse", tmp / "gym-near0", a["id"], "coarse", "pc", kf, front(fine), now=50.0, looked=here)
 near = gyms.run(tmp / "coarse", gnear, a["id"], "coarse", "pc", kf, front(fine), now=50.0, prior=lend, details=details)
 

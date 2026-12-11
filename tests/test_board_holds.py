@@ -411,4 +411,13 @@ page = {x["id"]: x for x in call("/api/boards/moonboard", token="s3cret")[1]["li
 assert all(page[i]["state"] == "hidden" and page[i]["state_said"]["rule"] and page[i]["coarse"] is not None for i in free if i in page), [page[i] for i in free if i in page][:1]
 assert call("/api/boards/moonboard/holds", "POST", {"ids": free[:1], "state": "shown"}, "s3cret")[0] == 200 and holdtypes.marks(bdir)[free[0]].get("kept")
 holdtypes.COARSE_PER_CM2 = was_coarse
+# a board capture's mesh shown cut at the board's sides: its grid's holds kept, the gym's own beside it not
+had_identified = server.BOARDS.identified
+server.BOARDS.identified = lambda: [{**tg, "mesh": "cropme", "variant": "tb1-full"}]
+crop = server.board_crop("cropme", MPU)
+server.BOARDS.identified = had_identified
+kept = lambda h: all(np.dot(c[:3], np.array(h["matrix"]).reshape(4, 4).T[:3, 3]) + c[3] >= 0 for c in crop)  # noqa: E731
+assert crop and all(kept(h) for h in tr["holds"] if h["truth"]), "every hold on its grid kept"
+assert not any(kept(h) for h in tr["holds"] if h["id"].startswith("stray")), "the gym's own holds a metre past its side cut off"
+assert server.board_crop("nothere", MPU) is None
 print("ok")

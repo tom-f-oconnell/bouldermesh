@@ -5868,24 +5868,60 @@ def gym_plan_sides(mid: str, targets: list[dict]) -> list[dict]:
     return out
 
 
-def mesh_gym(mid: str) -> dict | None:
+BOARD_CROP_PITCHES = 1.5     # a board capture's mesh is shown cut this many of its grid's pitches past its outer columns
+
+
+def board_crop(mid: str, metres_per_unit: float) -> list[list[float]] | None:
+    """Where a board capture's mesh is cut at its sides, for the viewer: two planes square to the wall, BOARD_CROP_PITCHES
+    of the grid's pitch past its outer columns (its panels' edges are about one past them: this leaves a little of what's
+    beside them), each [nx, ny, nz, c] in the mesh's own coordinates, what's kept where n·p + c >= 0. From the capture's
+    grid as identified (boardholds' to_board); None where it wasn't."""
+    import numpy as np
+    got = next((r for r in BOARDS.identified() if r.get("mesh") == mid and r.get("ok") and r.get("to_board")), None)
+    sites = boards_mod.grid(got["variant"]) if got else None
+    if not sites or not metres_per_unit:
+        return None
+    T = np.array(got["to_board"], float).reshape(4, 4)
+    margin = BOARD_CROP_PITCHES * boards_mod.grid_pitch(got["variant"]) / 1000.0
+    xs = [x["x"] / 1000.0 for x in sites]
+    row = T[0, :3] * metres_per_unit        # board x (metres) = row · p + T[0, 3], p in the mesh's units
+    k = float(np.linalg.norm(row))
+    if not k > 0:
+        return None
+    lo = [*(row / k), (T[0, 3] - (min(xs) - margin)) / k]
+    hi = [*(-row / k), (max(xs) + margin - T[0, 3]) / k]
+    return [[round(float(v), 7) for v in pl] for pl in (lo, hi)]
+
+
+def mesh_gym(mid: str, editor: bool = False) -> dict | None:
     """What a gym capture's mesh was found to hold (gyms.run()'s record), for the viewer: {gym: {id, name}, holds: [{id,
     p, r_m, h_m, seen, colour, lib, new, full, filled, matrix, glb, marked, board (a board's hold: its family, and
-    lib and glb its board library's)}], panels: [{id, kind, overhang_deg, area_m2}]};
+    lib and glb its board library's), and for an editor, state and bad: what's been said of its entry}], panels: [{id,
+    kind, overhang_deg, area_m2}], wall (the mesh without its holds, gyms.WALL_GLB), board (a board capture's family),
+    crop (where it's shown cut at the board's sides: board_crop())};
     None for a mesh that isn't one, or hasn't been looked over."""
     rec = gyms_mod.record(MESHES / mid)
     gym = rec and gyms_mod.get(GYMS, rec.get("gym") or "")
     if not rec or not gym:
         return None
-    gone = holdtypes.gone(GYMS / gym["id"])       # those editors deleted from the library: no model of them is drawn
-    versions = {e["id"]: int(e.get("model_v") or 1) for e in holdlib.Library(GYMS / gym["id"]).holds if e["id"] not in gone}
+    def library(d: Path) -> dict:
+        """A library's models to draw, by entry ({v: its version, mark: what editors said of it}): none an editor deleted,
+        nor (to all but editors) hid."""
+        said = holdtypes.marks(d)
+        return {e["id"]: {"v": int(e.get("model_v") or 1), "mark": said.get(e["id"]) or {}} for e in holdlib.Library(d).holds
+                if (said.get(e["id"]) or {}).get("state") not in (("deleted",) if editor else ("deleted", "hidden"))}
+    versions = library(GYMS / gym["id"])
     boards: dict[str, dict] = {}        # a board's holds are its board library's (gyms.run()'s `board`)
     for h in rec["holds"]:
         fam = (h.get("board") or {}).get("family")
         if fam and fam not in boards:
-            bdir = gyms_mod.board_dir(BOARD_LIBS, fam)
-            bgone = holdtypes.gone(bdir)
-            boards[fam] = {e["id"]: int(e.get("model_v") or 1) for e in holdlib.Library(bdir).holds if e["id"] not in bgone}
+            boards[fam] = library(gyms_mod.board_dir(BOARD_LIBS, fam))
+
+    def said(x: dict | None) -> dict:      # for an editor, what's been said of a hold's library entry
+        if not editor or not x:
+            return {}
+        m = x["mark"]
+        return {"state": m.get("state") or "shown", **({"bad": {k: v for k, v in m["bad"].items() if k in ("reasons", "note")}} if m.get("bad") else {})}
 
     def shown(h: dict) -> dict:
         b = h.get("board")
@@ -5893,12 +5929,18 @@ def mesh_gym(mid: str) -> dict | None:
             v = boards.get(b["family"], {})
             return {**{k: h.get(k) for k in ("id", "p", "r_m", "h_m", "seen", "colour", "marked", "kind")},
                     **{k: b.get(k) for k in ("lib", "new", "full", "filled", "matrix")}, "board": b["family"],
-                    "glb": f"/boards/{b['family']}/holds/{b['lib']}.glb?v={v[b['lib']]}" if b.get("lib") in v else None}
+                    "glb": f"/boards/{b['family']}/holds/{b['lib']}.glb?v={v[b['lib']]['v']}" if b.get("lib") in v else None, **said(v.get(b.get("lib")))}
         return {**{k: h.get(k) for k in ("id", "p", "r_m", "h_m", "seen", "colour", "lib", "new", "full", "filled", "matrix", "marked", "kind")},
-                "glb": f"/gyms/{gym['id']}/holds/{h['lib']}.glb?v={versions[h['lib']]}" if h.get("lib") in versions else None}
-    return {"gym": {"id": gym["id"], "name": gym["name"]},
-            "holds": [shown(h) for h in rec["holds"]],
-            "panels": [{k: pan.get(k) for k in ("id", "kind", "overhang_deg", "area_m2")} for pan in rec["panels"]], "notes": rec.get("notes") or []}
+                "glb": f"/gyms/{gym['id']}/holds/{h['lib']}.glb?v={versions[h['lib']]['v']}" if h.get("lib") in versions else None, **said(versions.get(h.get("lib")))}
+    holds = [shown(h) for h in rec["holds"]]
+    wall = MESHES / mid / gyms_mod.WALL_GLB
+    fams = {h["board"] for h in holds if h.get("board")}
+    return {"gym": {"id": gym["id"], "name": gym["name"]}, "holds": holds,
+            "panels": [{k: pan.get(k) for k in ("id", "kind", "overhang_deg", "area_m2")} for pan in rec["panels"]], "notes": rec.get("notes") or [],
+            **({"wall": f"/api/meshes/{mid}/gymwall.glb?v={int(wall.stat().st_mtime)}"} if wall.is_file() else {}),
+            **({"board": sorted(fams)[0]} if fams else {}), "editor": editor,
+            **({"crop": crop} if fams and (crop := board_crop(mid, float(rec.get("metres_per_unit") or 0))) else {}),
+            "bad_reasons": holdtypes.BAD_REASONS if editor else None}
 
 
 # ---------------------------------------------------------------------------------------------- replicas
@@ -24795,8 +24837,13 @@ class Handler(BaseHTTPRequestHandler):
             if m:   # what a gym capture's mesh holds: its holds, and the library's model of each
                 if self.unseen(m[1]):
                     return self.send_json({"error": "not found"}, 404)
-                got = mesh_gym(m[1])
+                got = mesh_gym(m[1], self.is_editor())
                 return self.send_json(got) if got else self.send_json({"error": "not a gym capture's mesh, or not looked over yet"}, 404)
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/gymwall\.glb", p)
+            if m:   # its wall without its holds (gyms.WALL_GLB), named by its time (?v=)
+                if self.unseen(m[1]):
+                    return self.send_json({"error": "not found"}, 404)
+                return self.send_file(MESHES / m[1] / gyms_mod.WALL_GLB, cache="private, max-age=86400" if qs.get("v") else None)
             if p == "/api/labels":
                 if not self.is_editor():
                     return self.send_json({"error": "only editors label meshes"}, 403)

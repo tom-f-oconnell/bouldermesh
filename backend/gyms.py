@@ -46,9 +46,11 @@ import gymwall
 import holdlib
 import tnuts as tnuts_mod
 
-VERSION = 3             # 2: a close-up's wall is a panel (gymwall.least_area()), and a hold's `phone`; 3: T-nuts and holds' holes (tnuts.py)
+VERSION = 4             # 2: a close-up's wall is a panel (gymwall.least_area()), and a hold's `phone`; 3: T-nuts and holds' holes (tnuts.py); 4: the wall without its holds (WALL_GLB)
 INDEX = "index.json"
 RECORD = "gymholds.json"
+WALL_GLB = "gymwall.glb"   # beside a mesh: the mesh as looked over with its holds' faces left out, for the viewer to put the
+WALL_FACES = 400_000       # library's models in their places on (simplified to about this many faces), plain grey
 BOARD_STRAY = 0.5       # of the holds on a board's face, at most this share may be at none of its grid's sites, for its sites to be
                         # found (boardholds.identify_grid()): the TB1 capture of close-ups added to another had 48% between them
 LOOK_FACES = 1_500_000  # a mesh with more faces is looked over on a simplified copy of about this many, its holds' pieces
@@ -419,6 +421,47 @@ def mesh_faces(mesh_dir: Path) -> int:
     import meshclean
     path = meshclean.mesh_file(Path(mesh_dir))
     return meshclean.faces_in(path) if path else 0
+
+
+def simplify(V, F, want: int, where: Path | None = None):
+    """(V, F) simplified to about `want` faces (glbpack.mjs --simplify), its unused vertices left out; as it is where
+    it has no more, or there's nothing here to simplify it with."""
+    import subprocess
+    import tempfile
+
+    import numpy as np
+
+    import glbpack
+    run_it = glbpack.runtime()
+    if len(F) <= want or run_it is None:
+        return V, F
+    with tempfile.TemporaryDirectory(prefix="wall-", dir=where) as tmp:
+        t = Path(tmp)
+        np.asarray(V, np.float32).tofile(t / "V.f32")
+        np.asarray(F, np.uint32).tofile(t / "F.u32")
+        r = subprocess.run([*run_it, "--simplify", str(t / "V.f32"), str(t / "F.u32"), str(t / "S.u32"), str(int(want)), "0.01"],
+                           capture_output=True, text=True, timeout=3600)
+        if r.returncode:
+            return V, F
+        S = np.fromfile(t / "S.u32", np.uint32).reshape(-1, 3).astype(np.int64)
+        P = np.fromfile(t / "V.f32", np.float32).reshape(-1, 3)
+    used, F2 = np.unique(S, return_inverse=True)
+    return P[used], F2.reshape(-1, 3)
+
+
+def wall_of(V, F, holds: list, mesh_dir: Path | None = None):
+    """The mesh (V, F, its own units) without its holds' faces (each hold's `faces`, into F), simplified (WALL_FACES):
+    (V, F) as float32 and int32, or None with nothing left."""
+    import numpy as np
+    out = np.ones(len(F), bool)
+    for h in holds:
+        if h.faces is not None and len(h.faces):
+            out[np.asarray(h.faces)] = False
+    if not out.any():
+        return None
+    used, inv = np.unique(np.asarray(F)[out].ravel(), return_inverse=True)
+    Vw, Fw = simplify(np.asarray(V)[used], inv.reshape(-1, 3), WALL_FACES, mesh_dir)
+    return np.asarray(Vw, np.float32), np.asarray(Fw, np.int32)
 
 
 def simplified(mesh_dir: Path, want: int, log=None):
@@ -841,6 +884,11 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
            "unmodelled": [{"id": str(m.get("id") or f"m{k}"), "p": [round(float(x), 5) for x in m["p"]]} for k, m in enumerate(left) if k not in taken],
            "ties": ties or {}, "notes": notes, "seconds": round(time.time() - t0, 1), **({"board_found": found_board} if found_board else {}),
            "untrusted": bool(untrusted), **({"spoken_for": spoken_for} if spoken_for else {})}
+    wall_file = Path(mesh_dir) / WALL_GLB
+    if looked.get("wall") is not None:
+        holdlib.write_glb(wall_file, *looked["wall"], rgb="#c8c4bc", per_vertex=False)
+    else:
+        wall_file.unlink(missing_ok=True)
     tmp = Path(mesh_dir) / (RECORD + ".tmp")
     tmp.write_text(json.dumps(rec))
     tmp.replace(Path(mesh_dir) / RECORD)
@@ -877,7 +925,7 @@ def look(mesh_dir: Path, metres_per_unit: float, cams: list[dict], floors: bool 
     each its piece of every face the mesh has (and of details'). The arguments are run()'s.
 
     Returns:
-        {own: its own panels, panels: those with prior's (own's, then those lent), holds, notes}.
+        {own: its own panels, panels: those with prior's (own's, then those lent), holds, notes, wall: wall_of()'s}.
     """
     import numpy as np
     say = log or (lambda s: None)
@@ -913,6 +961,7 @@ def look(mesh_dir: Path, metres_per_unit: float, cams: list[dict], floors: bool 
                     say(f"gym: {n}")
         if not own:
             notes.append("no flat panel of wall found in it")
+    wall = wall_of(V, F, holds, mesh_dir) if not untrusted and holds else None     # before refine(): the faces are this V, F's
     if not whole and holds:     # each hold's own piece, for its model, of every face the capture has
         del V, Vm, F, owner
         Vf, Ff = read_mesh(mesh_dir, lean=True)
@@ -937,7 +986,7 @@ def look(mesh_dir: Path, metres_per_unit: float, cams: list[dict], floors: bool 
         say(f"gym: {notes[-1]}")
         for h in holds:
             h.cut = None
-    return {"own": own, "panels": panels, "holds": holds, "notes": notes}
+    return {"own": own, "panels": panels, "holds": holds, "notes": notes, "wall": wall}
 
 
 LOOK_DIR = "gymlook"    # beside a mesh: look()'s finds made on a machine (save_look()), for run()'s looked
@@ -981,6 +1030,8 @@ def pack_look(looked: dict, out: Path, key: str | None = None) -> None:
                 arrays[f"h{i}.{a}"] = np.asarray(getattr(h, a))
         holds.append({"id": h.id, "panel": h.panel, "at": list(h.at), "p": h.p.tolist(), "seen": h.seen, "rough": h.rough, "lift": h.lift,
                       "open": h.open, "spot": list(h.spot) if h.spot is not None else None})
+    if looked.get("wall") is not None:
+        arrays["wall.V"], arrays["wall.F"] = looked["wall"]
     rec = {"v": VERSION, "holdlib": holdlib.VERSION, "code": holdlib.CODE, "key": key, "own": _pack_panels(looked["own"], "o", arrays),
            "panels": _pack_panels(looked["panels"], "p", arrays), "holds": holds, "notes": list(looked["notes"])}
     with open(out / LOOK_NPZ, "wb") as f:
@@ -1017,7 +1068,11 @@ def load_look(where: Path, key: str | None = None) -> dict | None:
         raise ValueError(f"what came back of its look isn't whole ({type(e).__name__}: {e})") from e
     if any(not 0 <= h.panel < len(panels) for h in holds) or len(own) > len(panels):
         raise ValueError("what came back of its look names panels it hasn't")
-    return {"own": own, "panels": panels, "holds": holds, "notes": rec["notes"], "code": rec.get("code"), "far": True}
+    wall = (arrays["wall.V"], arrays["wall.F"]) if "wall.V" in arrays and "wall.F" in arrays else None
+    if wall is not None and (wall[0].ndim != 2 or wall[0].shape[1] != 3 or wall[1].ndim != 2 or wall[1].shape[1] != 3
+                             or (len(wall[1]) and not 0 <= int(wall[1].min()) <= int(wall[1].max()) < len(wall[0]))):
+        raise ValueError("what came back of its look has a wall that isn't one")
+    return {"own": own, "panels": panels, "holds": holds, "notes": rec["notes"], "code": rec.get("code"), "far": True, "wall": wall}
 
 
 def look_key(mesh_dir: Path, task: dict) -> str:

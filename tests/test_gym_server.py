@@ -275,7 +275,16 @@ assert {"v", "gym", "name", "holds"} <= set(pack) and set(pack["holds"][0]) == {
 assert pack["gym"] == g["id"] and len(pack["holds"]) == 6 and all(h["labs"] and h["r_m"] > 0 for h in pack["holds"]) and sum(h["full"] for h in pack["holds"]) == 5
 body, headers = get(view["library"][0]["glb"], raw=True)
 assert body[:4] == b"glTF" and "max-age=31536000" in headers["Cache-Control"] and headers["Content-Type"] == "model/gltf-binary", headers
-assert get("/api/meshes/bbbb00000002/gym")["gym"]["id"] == g["id"]
+seen = get("/api/meshes/bbbb00000002/gym")
+assert seen["gym"]["id"] == g["id"] and not seen["editor"] and not any("state" in h for h in seen["holds"])
+ed = server.mesh_gym("bbbb00000002", True)
+assert ed["editor"] and all(h["state"] == "shown" for h in ed["holds"] if h.get("glb")), "an editor's: what's said of each"
+wglb, headers = get(seen["wall"], raw=True)       # the wall without its holds, for Holds in the viewer
+assert wglb[:4] == b"glTF" and headers["Content-Type"] == "model/gltf-binary"
+import struct  # noqa: E402
+doc = json.loads(wglb[20:20 + struct.unpack("<I", wglb[12:16])[0]])
+mesh_faces = gyms.mesh_faces(server.MESHES / "bbbb00000002")
+assert 0 < doc["accessors"][doc["meshes"][0]["primitives"][0]["indices"]]["count"] // 3 < mesh_faces, "fewer faces: its holds' left out"
 for missing in ("/api/meshes/bbbb0000ffff/gym", "/api/gyms/00000000", "/gyms/00000000/holds/00000000.glb"):
     try:
         get(missing)
