@@ -8480,11 +8480,15 @@ function projectCard(p, into, twin, n){
       <div class="filtered"></div><pre class="log" style="display:none"></pre>`;
     d.querySelector('button.sec').onclick = () => d.querySelector('input[type=file]').click();
     d.querySelector('input[type=file]').onchange = async ev => {
-      const files = [...ev.target.files];
+      const picked = [...ev.target.files];
       ev.target.value = '';
+      // a file still on its way to this project, chosen again (the toast unseen): sent once, its copy left out
+      const key = f => `${p.id}/${f.name}/${f.size}/${f.lastModified}`, files = picked.filter(f => !cardSending.has(key(f)));
+      if (!files.length) return toast(`${picked.length > 1 ? 'Those files are' : 'That file is'} still being sent`, 8000);
       const problem = await uploadProblem(files);
       if (problem) return toast(problem, 15000);
-      toast(`Uploading ${files.length} file(s)…`, 60000);
+      files.forEach(f => cardSending.add(key(f)));
+      toast(`Uploading ${files.length} file(s)…` + (files.length < picked.length ? ` (${picked.length - files.length} still being sent left out)` : ''), 60000);
       try {
         const res = await sendFiles(`/api/projects/${p.id}/photos`, files, 'photos',
                                     { progress: (n, t) => toast(`Uploading ${files.length} file(s): ${mb(n)} of ${mb(t)} MB…`, 60000) });
@@ -8495,6 +8499,7 @@ function projectCard(p, into, twin, n){
         loadDetail(p.id, d);
       }
       catch(e){ toast('Upload failed: ' + e.message, 8000); }
+      finally { files.forEach(f => cardSending.delete(key(f))); }
     };
     d.querySelector('.rec').onclick = async () => {
       const sure = recLook(p).ask;
@@ -10300,6 +10305,7 @@ function unsavedHere(){
   return '';
 }
 let sendingFiles = 0;
+const cardSending = new Set();    // files being sent from projects' cards: project/name/size/modified
 const unsavedLeaving = () => unsavedHere() || (sendingFiles ? 'the files still uploading' : '') || (betaState?.unsaved ? 'holds still being saved' : '')
   || ($('#fb-text')?.value.trim() ? 'the comment typed under ?' : '');
 addEventListener('popstate', ev => {
