@@ -5966,9 +5966,9 @@ if (tabsChannel) {
 // (crashed, or killed short of memory: four renderers of 1-2 GB on a laptop in two days, Dec 9-10, 2026) is told of by
 // the next of the site's pages to open here, with what it and the others held when it last wrote, and whether hidden
 const LIVE_KEY = 'bm_live:', LIVE_ASK_MS = 4000;
-let hiddenSince = document.hidden ? Date.now() : null;
+let hiddenSince = document.hidden ? Date.now() : null, leaving = false;
 function writeLive(){
-  if (!tabsChannel) return;
+  if (!tabsChannel || leaving) return;     // browsers hide a closing page after its pagehide: written then, it looked crashed
   try {
     const others = [...otherTabs.values()].map(o => ({ mb: Math.round(o.gpu / 1e6), hidden: o.hidden || undefined, let_go: o.rel || undefined }));
     localStorage.setItem(LIVE_KEY + PAGE, JSON.stringify({ t: Date.now(), path: location.pathname, mesh: shownMesh || null,
@@ -5997,8 +5997,8 @@ if (tabsChannel) {
   setTimeout(tellGone, LIVE_ASK_MS);
   setInterval(writeLive, 60e3);
   document.addEventListener('visibilitychange', () => { hiddenSince = document.hidden ? Date.now() : null; writeLive(); });
-  addEventListener('pagehide', () => { try { localStorage.removeItem(LIVE_KEY + PAGE); } catch {} });
-  addEventListener('pageshow', ev => { if (ev.persisted) writeLive(); });
+  addEventListener('pagehide', () => { leaving = true; try { localStorage.removeItem(LIVE_KEY + PAGE); } catch {} });
+  addEventListener('pageshow', ev => { if (ev.persisted) { leaving = false; writeLive(); } });
 }
 // ---- what a hidden tab lets go of (releaseDetail()): a big mesh's tiles but the root, a grouped texture's regions to
 // REGION_FIRST, a texture sharpened past its first side back to that. In view again, it comes back as before (tiles from
