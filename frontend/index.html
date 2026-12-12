@@ -6373,7 +6373,7 @@ async function fetchDetail(d){
     d.gpu = step.gpu ?? d.gpu;
     // (a step's counts grouped textures at REGION_FIRST: those kept through a shape step are as sharp as they've come)
     if (step.gpu != null && !step.swap && regions?.d === d)
-      d.gpu += regions.list.reduce((n, r) => n + texBytes(r.side, r.aspect), 0) - REGION_FIRST_GPU * regions.list.length;
+      d.gpu += regions.list.reduce((n, r) => n + heldAt(r, r.side), 0) - REGION_FIRST_GPU * regions.list.length;
     if (step.kind === 'texture' || step.swap) d.side = step.side;
     sayHeld();
   }
@@ -6448,6 +6448,15 @@ function groupedTextures(gltf){
 }
 let regions = null;     // {d, list: [{map, uri, side, aspect, busy}], timer, running}: the mesh in view's, while it's in view
 const texBytes = (side, aspect) => side * side * aspect * 4 * 4 / 3;
+// What a grouped texture holds asked for at side pixels: the server's copy is at most its own size, as known (full)
+// once one has come smaller than asked. Counted at the size asked before, the TB1's whole board's leaf textures, ~2000
+// pixels a side and asked for at 4096, held a quarter of what they were counted as: 755 MB said, 249 held, and leaves
+// in view were let go to their smallest for room their textures didn't take (Dec 12, 2026)
+function heldAt(t, side){
+  if (!t.full) return texBytes(side, t.aspect ?? 1);
+  const k = Math.min(1, side / Math.max(t.full[0], t.full[1]));
+  return Math.round(t.full[0] * k) * Math.round(t.full[1] * k) * 4 * 4 / 3;
+}
 function regionMaterials(map){
   const found = [];
   current?.traverse(o => { if (o.userData.model) for (const m of [o.userData.surface || o.material].flat()) if (m?.map === map) found.push(m); });
@@ -6519,13 +6528,13 @@ function regionWants(){
   });
   // within this tab's room: the farthest in view given less, a step at a time, till it fits
   const faces = (d.pk.faces?.[d.lod] || 0) * GPU_FACE_BYTES, room = gpuRoom() - faces;
-  let total = rows.reduce((n, x) => n + texBytes(x.want, x.r.aspect), 0);
+  let total = rows.reduce((n, x) => n + heldAt(x.r, x.want), 0);
   if (total > room) askRoom();
   const order = rows.filter(x => x.seen).sort((a, b) => b.dist - a.dist);
   while (total > room) {
     const x = order.find(x => x.want > REGION_FIRST);
     if (!x) break;
-    total -= texBytes(x.want, x.r.aspect) - texBytes(x.want / 2, x.r.aspect);
+    total -= heldAt(x.r, x.want) - heldAt(x.r, x.want / 2);
     x.want /= 2;
     order.push(order.splice(order.indexOf(x), 1)[0]);       // the next farthest, before this one is halved again
   }
@@ -6535,16 +6544,16 @@ async function sharpenRegions(){
   const st = regions;
   if (!st || detailLoad !== st.d || st.running) return;
   const { rows, room } = regionWants();
-  const used = () => st.list.reduce((n, r) => n + texBytes(r.side, r.aspect), 0);
+  const used = () => st.list.reduce((n, r) => n + heldAt(r, r.side), 0);
   const ups = rows.filter(x => x.want > x.r.side && !x.r.busy).sort((a, b) => a.dist - b.dist);
   const downs = rows.filter(x => x.want < x.r.side && !x.r.busy).sort((a, b) => (a.seen - b.seen) || (b.dist - a.dist));
-  const extra = ups.reduce((n, x) => n + texBytes(x.want, x.r.aspect) - texBytes(x.r.side, x.r.aspect), 0);
+  const extra = ups.reduce((n, x) => n + heldAt(x.r, x.want) - heldAt(x.r, x.r.side), 0);
   const jobs = [];
   if (st.away) jobs.push(...downs);       // all of them, for other tabs and apps
   else {
     for (let over = used() + extra - room; over > 0 && downs.length;) {     // room made first, far ones and those out of view
       const x = downs.shift();
-      over -= texBytes(x.r.side, x.r.aspect) - texBytes(x.want, x.r.aspect);
+      over -= heldAt(x.r, x.r.side) - heldAt(x.r, x.want);
       jobs.push(x);
     }
     if (!document.hidden) jobs.push(...ups);     // (sharper only in view: settled again once shown)
@@ -6587,7 +6596,7 @@ async function regionSide(st, r, side){
   for (const m of regionMaterials(old)) m.map = t;
   r.map = t;
   r.side = side;
-  if (Math.max(image.width, image.height) < side) r.top = Math.min(r.top || Infinity, side);
+  if (Math.max(image.width, image.height) < side) { r.top = Math.min(r.top || Infinity, side); r.full = [image.width, image.height]; }
   old.dispose(); old.image?.close?.();
   woke();
 }
@@ -7031,7 +7040,7 @@ function deviceMemoryRoom(){
 const tileRoom = () => roomLess(Math.min(gpuBudget(), deviceMemoryRoom()));
 // Graphics memory the tiles hold now: their faces and own textures, and the leaves' shared textures
 const tileHeld = st => [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.gpu : 0), 0)
-  + [...st.maps.values()].reduce((t, m) => t + (m.side ? texBytes(m.side, 1) : 0), 0);
+  + [...st.maps.values()].reduce((t, m) => t + (m.side ? heldAt(m, m.side) : 0), 0);
 const tileCost = (st, n) => n.faces * (TILE_FACE_BYTES + (n.texture ? 0 : TILE_LEAF_TEX)) + (n.texture ? tileSide(st, n) ** 2 * 16 / 3 : 0);
 // TILE_MARGIN of the room may be held for a moment, as a tile's children come while it still shows; never more
 const TILE_MARGIN = 1.1;
@@ -7073,7 +7082,7 @@ function tileSummary(st){
   // the tiles loaded most often, for those looked at more than expected (and loaded again and again)
   const hot = [...q.loads].sort((a, b) => b[1] - a[1]).slice(0, 40);
   return { room_mb: MB(tileRoom()), held_mb: MB(s.held), peak_mb: MB(s.peak), shown: st.shown.size, loaded: s.loaded, failed: s.failed,
-           dropped: s.dropped, depth, maps: st.maps.size, map_mb: MB([...st.maps.values()].reduce((t, m) => t + (m.side ? texBytes(m.side, 1) : 0), 0)),
+           dropped: s.dropped, depth, maps: st.maps.size, map_mb: MB([...st.maps.values()].reduce((t, m) => t + (m.side ? heldAt(m, m.side) : 0), 0)),
            load_ms: ms.length ? Math.round(ms[ms.length >> 1]) : undefined, load_p90_ms: ms.length ? Math.round(ms[Math.floor(ms.length * .9)]) : undefined,
            fetched_mb: MB(s.fetched), stored_mb: MB(s.fromStore || 0), kept_mb: MB(s.storedNew || 0), prefetched: s.prefetched || 0, prefetched_mb: MB(s.prefetchedBytes || 0), prefetch_why: st.preWhy, seconds: Math.round((performance.now() - st.began) / 1000),
            tiles: st.rec.nodes.length, leaf_faces: st.rec.leaf_faces, faces_mb: MB(faces),
@@ -7383,14 +7392,16 @@ async function loadTile(st, n, cost = 0){
   }
 }
 // The share of its texture a leaf's faces use (their texture coordinates' area): how big its texture must be for the
-// part of it the leaf shows to be as sharp as the screen is
+// part of it the leaf shows to be as sharp as the screen is. Read as numbers 0-1 (getX()): the tiles' are stored as
+// 16-bit integers (glbpack.py's compression), whose raw area made every leaf's share 1 before, its texture sized as if
+// it used all of it (Dec 12, 2026)
 function uvShare(g){
-  const uv = g.attributes.uv?.array, idx = g.index?.array;
+  const uv = g.attributes.uv, idx = g.index?.array;
   if (!uv || !idx) return 1;
   let a = 0;
   for (let f = 0; f < idx.length; f += 3) {
-    const i = idx[f] * 2, j = idx[f + 1] * 2, k = idx[f + 2] * 2;
-    a += Math.abs((uv[j] - uv[i]) * (uv[k + 1] - uv[i + 1]) - (uv[k] - uv[i]) * (uv[j + 1] - uv[i + 1])) / 2;
+    const i = idx[f], j = idx[f + 1], k = idx[f + 2], u = uv.getX(i), v = uv.getY(i);
+    a += Math.abs((uv.getX(j) - u) * (uv.getY(k) - v) - (uv.getX(k) - u) * (uv.getY(j) - v)) / 2;
   }
   return Math.min(1, Math.max(a, 1e-4));
 }
@@ -7434,12 +7445,12 @@ function leafTextures(st, cut){
   const top = Math.min(deviceSide(), detailChoice === 'preview' ? TILE_LOW_SIDE : 4096);
   const rows = [...want].map(([uri, need]) => ({ m: st.maps.get(uri), side: Math.min(top, REGION_SIDES.find(s => s >= need) || 4096), need })).filter(x => x.m);
   for (const x of rows) if (x.m.top) x.side = Math.min(x.side, x.m.top);
-  st.texWant = rows.reduce((t, x) => t + texBytes(x.side, 1), 0);     // what the view would have, for tileCut()
+  st.texWant = rows.reduce((t, x) => t + heldAt(x.m, x.side), 0);     // what the view would have, for tileCut()
   // within what the shown tiles' faces leave of the room: the least needed made smaller first, a step at a time
   const tilesHeld = [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.gpu : 0), 0);
-  const others = [...st.maps.values()].filter(m => !want.has(m.uri)).reduce((t, m) => t + (m.side ? texBytes(m.side, 1) : 0), 0);
+  const others = [...st.maps.values()].filter(m => !want.has(m.uri)).reduce((t, m) => t + (m.side ? heldAt(m, m.side) : 0), 0);
   let room = tileRoom() - tilesHeld - others - st.incoming;
-  let total = rows.reduce((t, x) => t + texBytes(x.side, 1), 0);
+  let total = rows.reduce((t, x) => t + heldAt(x.m, x.side), 0);
   // the view's textures before tiles kept only for looking back (not shown, nor wanted): on a phone, those left the
   // leaves in view their smallest textures, the rock's grain unseen however near (Dec 5, 2026)
   const cutIds = new Set(cut.map(x => x.n.id));
@@ -7450,7 +7461,7 @@ function leafTextures(st, cut){
     room += n.gpu; dropTile(n); st.q.freed++;
   }
   for (const x of rows.sort((a, b) => a.need - b.need)) {
-    while (total > room && x.side > REGION_FIRST) { total -= texBytes(x.side, 1) - texBytes(x.side / 2, 1); x.side /= 2; }
+    while (total > room && x.side > REGION_FIRST) { total -= heldAt(x.m, x.side) - heldAt(x.m, x.side / 2); x.side /= 2; }
   }
   for (const x of rows) {
     if (x.side !== x.m.side && !x.m.busy && (x.side < x.m.side || total <= room)) tileMapSide(st, x.m, x.side).catch(e => reportError('mesh-tiles', e, { mesh: st.d.id }));
@@ -7458,13 +7469,13 @@ function leafTextures(st, cut){
   // those no leaf shown has: let go when no leaf has them, else back to REGION_FIRST once the room's short, or while
   // they hold over TILE_LOOKBACK of it, as tiles kept for looking back do (showTiles()): kept at their size till the
   // room was short before, the TB1's whole board zoomed out held 566 MB of them, showing one tile (Dec 12, 2026)
-  const all = [...st.maps.values()].reduce((t, m) => t + texBytes(m.side, 1), 0);
-  let behind = [...st.maps.values()].filter(m => !want.has(m.uri) && m.side).reduce((t, m) => t + texBytes(m.side, 1), 0);
+  const all = [...st.maps.values()].reduce((t, m) => t + (m.side ? heldAt(m, m.side) : 0), 0);
+  let behind = [...st.maps.values()].filter(m => !want.has(m.uri) && m.side).reduce((t, m) => t + heldAt(m, m.side), 0);
   for (const [uri, m] of st.maps) {
     if (want.has(uri) || m.busy) continue;
     if (!m.users.size) { m.tex.dispose(); st.maps.delete(uri); }
     else if ((all > room || behind > TILE_LOOKBACK * tileRoom()) && m.side > REGION_FIRST) {
-      behind -= texBytes(m.side, 1) - texBytes(REGION_FIRST, 1);
+      behind -= heldAt(m, m.side) - heldAt(m, REGION_FIRST);
       tileMapSide(st, m, REGION_FIRST).catch(e => reportError('mesh-tiles', e, { mesh: st.d.id }));
     }
   }
@@ -7477,7 +7488,7 @@ function keepOnCard(t, image){
 async function tileMapSide(st, m, side){
   m.busy = true;
   const began = performance.now();
-  let coming = texBytes(side, 1);       // the old one is held till the new one's in its place
+  let coming = heldAt(m, side);       // the old one is held till the new one's in its place
   st.incoming += coming;
   try {
     const { image, url, bytes } = await leafImage(st, m, side);
@@ -7489,7 +7500,7 @@ async function tileMapSide(st, m, side){
     const old = m.tex;
     for (const o of m.users) if (o.material?.map === old) o.material.map = t;
     m.tex = t; m.side = side;
-    if (Math.max(image.width, image.height) < side) m.top = side;    // all it has: no bigger size asked for
+    if (Math.max(image.width, image.height) < side) { m.top = side; m.full = [image.width, image.height]; }    // all it has: no bigger size asked for
     old.dispose();
     st.stats.fetched += bytes;
     if (bytes) st.stats.netLoads = (st.stats.netLoads || 0) + 1;
