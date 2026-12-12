@@ -4667,14 +4667,11 @@ def board_joint_of(gid: str, vid: str) -> str | None:
     return None
 
 
-def want_board_joint(gid: str, vid: str, now: float | None = None, log=print) -> str | None:
-    """Mesh a gym's captures of one board all together (the user, Dec 8: one mesh of every photo of a board, its holds
-    meshed once with all their detail, rather than each capture's piece of a hold fitted onto the others'). Its captures
-    that no other was meshed with already (merged_projects()) join a project of the board's own, as a capture adding to
-    the newest of them (merge_capture()'s "mesh", the rest its "also"), confirmed as the board; once made, its mesh
-    speaks for theirs in the libraries (gym_spoken_for()). Only once there are two or more such, the newest made
-    BOARD_JOINT_WAIT ago, none being meshed, and the project doesn't have them all already; a new capture of the board
-    has the same project meshed again. Returns the project, if it's meshed now."""
+def board_joint_plan(gid: str, vid: str) -> dict | None:
+    """Whether a gym's captures of one board are to be meshed together (want_board_joint()), and when: {gym, joint (its
+    project, if there's one yet), tops (the captures to mesh together, as the gym lists them), newest (of those), new
+    (the projects of those its project doesn't have yet), at (when: BOARD_JOINT_WAIT after the newest was made)}; None
+    where they aren't to be (fewer than two, one being meshed, or the project has them all already)."""
     gym = gyms_mod.get(GYMS, gid)
     if not gym or gym.get("demo"):
         return None
@@ -4688,12 +4685,27 @@ def want_board_joint(gid: str, vid: str, now: float | None = None, log=print) ->
             and (rec := gyms_mod.record(MESHES / c["mesh"])) and not rec.get("untrusted")]
     within = {c["project"]: set(merged_projects(c["project"])) for c in good}
     tops = [c for c in good if not any(c["project"] in within[d["project"]] for d in good if d is not c)]
-    if len(tops) < 2 or (joint and {c["project"] for c in tops} <= set(merged_projects(joint))):
+    had = set(merged_projects(joint)) if joint else set()
+    if len(tops) < 2 or {c["project"] for c in tops} <= had:
         return None
     made = {c["mesh"]: (q("SELECT created FROM meshes WHERE id=?", c["mesh"], one=True) or {}).get("created") or 0 for c in tops}
     newest = max(tops, key=lambda c: made[c["mesh"]])
-    if (now or time.time()) - made[newest["mesh"]] < BOARD_JOINT_WAIT:
+    return {"gym": gym, "joint": joint, "tops": tops, "newest": newest, "new": [c["project"] for c in tops if c["project"] not in had],
+            "at": made[newest["mesh"]] + BOARD_JOINT_WAIT}
+
+
+def want_board_joint(gid: str, vid: str, now: float | None = None, log=print) -> str | None:
+    """Mesh a gym's captures of one board all together (the user, Dec 8: one mesh of every photo of a board, its holds
+    meshed once with all their detail, rather than each capture's piece of a hold fitted onto the others'). Its captures
+    that no other was meshed with already (merged_projects()) join a project of the board's own, as a capture adding to
+    the newest of them (merge_capture()'s "mesh", the rest its "also"), confirmed as the board; once made, its mesh
+    speaks for theirs in the libraries (gym_spoken_for()). Only once there are two or more such, the newest made
+    BOARD_JOINT_WAIT ago, none being meshed, and the project doesn't have them all already (board_joint_plan()); a new
+    capture of the board has the same project meshed again. Returns the project, if it's meshed now."""
+    plan = board_joint_plan(gid, vid)
+    if not plan or (now or time.time()) < plan["at"]:
         return None
+    gym, joint, tops, newest = plan["gym"], plan["joint"], plan["tops"], plan["newest"]
     rec = dict(_read_json(PROJECTS / newest["project"] / CAPTURE_FILE) or {})
     rec.update(mesh=newest["mesh"], also=[c["mesh"] for c in tops if c is not newest], joint={"gym": gid, "variant": vid}, marked=rec.get("marked") or [])
     label = f"{boards_mod.variants()[vid]['label']} at {gym['name']}, every capture together"
@@ -4710,24 +4722,49 @@ def want_board_joint(gid: str, vid: str, now: float | None = None, log=print) ->
     log(f"board: {label}: {plural(len(tops), 'capture')} meshed together, in project {joint}")
     q("UPDATE projects SET status='queued', progress=NULL WHERE id=?", joint, write=True)
     queue_job({"type": "reconstruct", "pid": joint, "internet": False})
+    _joints_due["at"] = 0
     return joint
 
 
 def board_joint_worker() -> None:
     """Every BOARD_JOINT_EVERY, every gym's boards whose captures are due to be meshed together (want_board_joint()),
-    and boards' meshes whose holds are due to be meshed in full detail (want_board_detail())."""
+    and boards' meshes whose holds are due to be meshed in full detail (want_board_detail()); sooner where a board's
+    captures are due before then (board_joint_plan()'s at), as they started up to BOARD_JOINT_EVERY late before."""
     while True:
+        wake = time.time() + BOARD_JOINT_EVERY
         try:
             for rec in list(BOARDS.captures().values()):
                 vid = boards_mod.board_of(rec)
                 if vid and rec.get("gym") and rec.get("state") == "confirmed":
-                    want_board_joint(rec["gym"], vid)
+                    if not want_board_joint(rec["gym"], vid) and (plan := board_joint_plan(rec["gym"], vid)):
+                        wake = min(wake, max(plan["at"] + 1, time.time() + 60))
                     mid = (q("SELECT mesh_id FROM projects WHERE id=?", rec["project"], one=True) or {}).get("mesh_id")
                     if mid:
                         want_board_detail(mid)
         except Exception as e:  # noqa: BLE001 - tried again next time
             print(f"board joints: {type(e).__name__}: {e}", flush=True)
-        time.sleep(BOARD_JOINT_EVERY)
+        time.sleep(max(1, wake - time.time()))
+
+
+_joints_due: dict = {"at": 0.0, "by": {}}
+
+
+def board_joints_due() -> dict[str, dict]:
+    """The projects (by id) of boards' captures waiting to be meshed together (board_joint_plan()), for the projects'
+    list to say when: each capture its joint project doesn't have yet, and that project (once there's one): {at, joint
+    (its project, or None), new (how many of them it doesn't have)}. Kept a minute (it reads each capture's record of
+    its holds, 1.4 MB of them for The Post's TB1)."""
+    if time.time() - _joints_due["at"] < 60:
+        return _joints_due["by"]
+    out: dict[str, dict] = {}
+    caps = BOARDS.captures()
+    for gid, vid in {(g["id"], v) for g in gyms_mod.load(GYMS) for c in g.get("captures") or [] if (v := boards_mod.board_of(caps.get(c["project"])))}:
+        plan = board_joint_plan(gid, vid)
+        if plan:
+            for pid in plan["new"] + ([plan["joint"]] if plan["joint"] else []):
+                out[pid] = {"at": plan["at"], "joint": plan["joint"], "new": len(plan["new"])}
+    _joints_due.update(at=time.time(), by=out)
+    return out
 
 
 DETAIL_SCRIPT = 51      # the oldest machines' script that meshes holds in full detail (remote_job.py --task detail)
@@ -22199,6 +22236,11 @@ def projects_listed(rows: list[dict], every: list[dict], warming: bool = False) 
         return out
     areas, work, left, low = (timed("areas", project_areas), timed("machines", machine_work), timed("steps left", steps_left),
                               timed("low", low_projects))
+    try:
+        joints = timed("board joints", board_joints_due)
+    except Exception as e:  # noqa: BLE001 - the list without them
+        print(f"error: boards' captures to mesh together: {type(e).__name__}: {e}", flush=True)
+        joints = {}
     gone = {x["path"]: x["bytes"] or 0 for x in q("SELECT path, bytes FROM offloads WHERE done IS NOT NULL AND "
                                                 "approved IS NULL AND lost IS NULL AND path LIKE 'projects/%'")}
     lost = {x["path"] for x in q("SELECT path FROM offloads WHERE lost IS NOT NULL AND approved IS NULL AND path LIKE 'projects/%'")}
@@ -22221,6 +22263,8 @@ def projects_listed(rows: list[dict], every: list[dict], warming: bool = False) 
             r["work"] = work[r["id"]]
         if r["id"] in left:
             r["left"] = left[r["id"]]
+        if r["id"] in joints:       # a board's capture, or its captures meshed together, to be meshed together (again)
+            r["joint_due"] = joints[r["id"]]
         if r["status"] == "done" and r["mesh_id"]:     # for Reconstruct: whether it has anything new to mesh
             here = f"projects/{r['id']}/photos"
             r["since_mesh"] = timed("since mesh", lambda: since_mesh(r, "lost" if here in lost else "away" if here in gone else "", harvests))
@@ -27773,7 +27817,9 @@ def board_shapes_view(fam: str, may_see: Callable[[str], bool]) -> dict:
             key = (c["gym"]["id"], c["variant"])     # a gym's captures of a setup meshed together (want_board_joint()): told apart at the page's top
             if key not in joints:
                 joints[key] = board_joint_of(*key)
-            meshes.append({"mesh": c["mesh"], "name": c["name"], "gym": c["gym"], "label": c["label"], "joint": bool(joints[key]) and joints[key] == c["project"]})
+            joint = bool(joints[key]) and joints[key] == c["project"]
+            meshes.append({"mesh": c["mesh"], "name": c["name"], "gym": c["gym"], "label": c["label"], "joint": joint,
+                           **({"again_at": due["at"]} if joint and (due := board_joints_due().get(c["project"])) else {})})
     return {"shapes": shapes, "of": len(of), "captures": caps, "meshes": meshes}
 
 

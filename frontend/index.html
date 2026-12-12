@@ -8498,6 +8498,14 @@ function projectState(p){
   if (p.status === 'stopped' && p.back_wait) return { label: 'waiting for its photos from the backup', cls: 'queued',
     tip: 'Its photos were in the backup and have been asked for back (the backup sends them within about 5 minutes): it carries on by itself once they\'re here. Stop leaves it stopped' };
   const base = PROJECT_NAMES[p.status] || p.status, left = p.left || [];
+  // a board's capture, or its captures meshed together, waiting to be meshed together (again): that waits 3 hours after
+  // the newest capture is made, so it looked done and stale meanwhile (TB1, Dec 11)
+  const j = p.status === 'done' && !doing && p.joint_due;
+  if (j) {
+    const at = j.at * 1000 > Date.now() ? `at ${new Date(j.at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'soon';
+    return { label: p.id === j.joint ? `${base}; made again ${at}, with ${j.new === 1 ? 'a new capture' : `${j.new} new captures`}` : `${base}; meshed with the board's other captures ${at}`,
+             cls: 'queued', tip: ['A gym\'s captures of a board are meshed together, the whole board, 3 hours after the newest is made, so that several taken on one visit make one mesh', ...left].join('. ') };
+  }
   if (['running', 'harvesting'].includes(p.status) || (!doing && !left.length)) return { label: base, cls: p.status, tip: PROJECT_TIPS[p.status] || '' };
   if (doing) return { label: `${base}; ${doing}${running.length ? '' : ' (waiting for a machine)'}`, cls: running.length ? 'running' : 'queued',
                       tip: ['A machine is still working for it: the tag beside this says which', ...left].join('. ') };

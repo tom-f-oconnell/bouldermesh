@@ -701,9 +701,11 @@ async function boardPage(fam) {
   // each gym's captures of it meshed together: the whole board at once, in the mesh viewer (to turn about, and its
   // Coverage view, of how well each part was seen)
   const joint = b.meshes.filter(c => c.joint);
+  // when it's made again with newer captures (again_at: BOARD_JOINT_WAIT after the newest was made), in this device's time
+  const dueAt = at => at * 1000 > Date.now() ? `at ${new Date(at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'soon';
   $('#page').innerHTML = `
     ${joint.length ? `<p class="whole">${joint.map(c => `<a href="/m/${esc(c.mesh)}"><b>The whole board in 3D</b></a> <span class="mute">${esc(c.label)}${gyms.size > 1 ? ` at ${esc(c.gym.name)}` : ''}:
-      every capture of it there meshed together. In the viewer, double-click a spot to turn about it; its Coverage view shows how well each part was seen</span>`).join('<br>')}</p>` : ''}
+      every capture of it there meshed together${c.again_at ? ` (made again ${dueAt(c.again_at)}, with its newer captures)` : ''}. In the viewer, double-click a spot to turn about it; its Coverage view shows how well each part was seen</span>`).join('<br>')}</p>` : ''}
     <p class="mute">${esc(b.about)} A board's holds are the same in every gym that has one: this library is all of theirs, from every capture said to be of it.</p>
     <h2>Hold library</h2>
     <p class="mute">Sorted into types by each hold's shape (what a hand gets from it), then by colour. The sorting is automatic and rough for now${b.editor ? ': put a hold right with its type box' : ''}.

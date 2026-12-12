@@ -597,6 +597,9 @@ assert server.project_gym("aaaa00000016")["id"] == g12["id"]
 server.BOARDS.decide("aaaa00000016", "confirm", "tb1-full", by="ed")
 assert server.make_gym("bbbb00000016") is True
 assert server.want_board_joint(g12["id"], "tb1-full", now=16.0 + 60) is None, "too soon after the newest"
+server._joints_due["at"] = 0
+due = server.board_joints_due()     # for the projects' list: when (the list said only "done" meanwhile, Dec 11)
+assert set(due) == {"aaaa00000015", "aaaa00000016"} and due["aaaa00000016"] == {"at": 16.0 + server.BOARD_JOINT_WAIT, "joint": None, "new": 2}, due
 joint = server.want_board_joint(g12["id"], "tb1-full", now=16.0 + server.BOARD_JOINT_WAIT + 1)
 assert joint and server.board_joint_of(g12["id"], "tb1-full") == joint and server.capture_board(joint)["variant"] == "tb1-full"
 jrec = json.loads((server.PROJECTS / joint / server.CAPTURE_FILE).read_text())
@@ -617,6 +620,7 @@ for x in ("bbbb00000012", "bbbb00000015", "bbbb00000016"):
 had = {i["mesh"] for e in holdlib.Library(gyms.board_dir(server.BOARD_LIBS, "tb1")).holds for i in e["instances"]}
 assert {"bbbb00000012", "bbbb00000015", "bbbb00000016"}.isdisjoint(had) and "bbbb00000017" in had, had
 assert server.want_board_joint(g12["id"], "tb1-full", now=1e12) is None, "it has them all"
+assert not server.board_joints_due(), "none waiting: it was asked again once the joint was queued"
 told = {m["mesh"]: m["joint"] for m in server.board_shapes_view("tb1", lambda gid: True)["meshes"]}
 assert told.get("bbbb00000017") is True and not any(v for k, v in told.items() if k != "bbbb00000017"), told
 assert server.board_detail_holds("bbbb00000016") is None, "spoken for: its holds are the joint mesh's to mesh in detail"
