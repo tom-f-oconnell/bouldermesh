@@ -75,6 +75,64 @@ private fun ago(t: Double): String {
     return when { s < 90 -> "just now"; s < 5400 -> "${s / 60} minutes ago"; s < 129600 -> "${s / 3600} hours ago"; else -> "${s / 86400} days ago" }
 }
 
+// ------------------------------------------------------------------------------------------------------------ sign in
+/**
+ * How to sign this phone in from where the account was joined (SignInHelp), a browser on this phone first: on Home at
+ * first opening (`first`, with Not now), and SignInForm's. signedIn(what to say) once it is.
+ */
+class SignInSteps(private val app: App) {
+    private var code = ""
+    private var said: Pair<String, Boolean>? = null
+    private var signingIn = false
+
+    fun build(f: Form, first: Boolean, signedIn: (String) -> Unit) = with(f) {
+        val server = app.store.server
+        if (first) section("Sign in")
+        text(SignInHelp.INTRO)
+        section("Joined in a browser on this phone")
+        text(SignInHelp.samePhone(server))
+        button("Open ${SignInHelp.site(server)}") {
+            NSURL.URLWithString(SignInHelp.link(server))?.let { UIApplication.sharedApplication.openURL(it, options = emptyMap<Any?, Any>(), completionHandler = null) }
+        }
+        text(SignInHelp.OPEN_NOTE, UIColor.secondaryLabelColor, small = true)
+        section("Joined on a computer or another phone")
+        text(SignInHelp.otherDevice(server, scan = false))
+        field("Code from the other device", code) { code = it }
+        button(if (signingIn) "Signing in…" else "Sign in", Look.FILLED, enabled = !signingIn) {
+            if (code.isBlank()) return@button
+            signingIn = true; said = null; rebuild()
+            signIn(app, code) { words, ok ->
+                signingIn = false
+                said = words to ok
+                if (ok) { code = ""; signedIn(words) } else rebuild()
+            }
+        }
+        said?.let { text(it.first, if (it.second) GOOD else BAD) }
+        text(SignInHelp.NOT_JOINED, UIColor.secondaryLabelColor, small = true)
+        if (first) {
+            section("Later")
+            button("Not now", Look.PLAIN) { app.store.signInAsked = true; rebuild() }
+            text(SignInHelp.LATER, UIColor.secondaryLabelColor, small = true)
+        }
+    }
+}
+
+/** The ways to sign in, from what needs it (an upload): back to where it was from once signed in, by a code or the site's link. */
+class SignInForm(private val app: App) : Form("Sign in") {
+    private val steps = SignInSteps(app)
+
+    override fun appear() {
+        every(1.0) {        // the site's "Sign the app in" signs in by its link (openLink), with this screen still up
+            if (app.store.token.isNotEmpty()) { every(0.0) {}; screen.navigationController?.popViewControllerAnimated(true) }
+        }
+    }
+
+    override fun build() {
+        if (app.store.token.isNotEmpty()) { text("This phone is signed in.", GOOD); return }
+        steps.build(this, first = false) { words -> every(0.0) {}; screen.tell("Signed in", words); screen.navigationController?.popViewControllerAnimated(true) }
+    }
+}
+
 // --------------------------------------------------------------------------------------------------------------- home
 /** Said of a meshed capture, as the app shows meshes only once got from Get meshes. */
 private const val VIEW_HINT = "To view its mesh, get it from Get meshes… above"
@@ -149,44 +207,8 @@ class Home(private val app: App) : Form("boulderme.sh") {
         }
     }
 
-    private var code = ""
-    private var said: Pair<String, Boolean>? = null
-    private var signingIn = false
+    private val steps = SignInSteps(app)
     private var showCaptures = false
-
-    /**
-     * On first opening, while the phone isn't signed in: how to sign it in from where the account was joined
-     * (SignInHelp), a browser on this phone first. Signing in, or Not now, means it isn't shown again (Settings has the same).
-     */
-    private fun signInPrompt() {
-        val server = app.store.server
-        section("Sign in")
-        text(SignInHelp.INTRO)
-        section("Joined in a browser on this phone")
-        text(SignInHelp.samePhone(server))
-        button("Open ${SignInHelp.site(server)}") {
-            NSURL.URLWithString(SignInHelp.link(server))?.let { UIApplication.sharedApplication.openURL(it, options = emptyMap<Any?, Any>(), completionHandler = null) }
-        }
-        text(SignInHelp.OPEN_NOTE, UIColor.secondaryLabelColor, small = true)
-        section("Joined on a computer or another phone")
-        text(SignInHelp.otherDevice(server, scan = false))
-        field("Code from the other device", code) { code = it }
-        button(if (signingIn) "Signing in…" else "Sign in", Look.FILLED, enabled = !signingIn) {
-            if (code.isBlank()) return@button
-            signingIn = true; said = null; rebuild()
-            signIn(app, code) { words, ok ->
-                signingIn = false
-                said = words to ok
-                if (ok) { code = ""; screen.tell("Signed in", words) }
-                rebuild()
-            }
-        }
-        said?.let { text(it.first, if (it.second) GOOD else BAD) }
-        text(SignInHelp.NOT_JOINED, UIColor.secondaryLabelColor, small = true)
-        section("Later")
-        button("Not now", Look.PLAIN) { app.store.signInAsked = true; rebuild() }
-        text(SignInHelp.LATER, UIColor.secondaryLabelColor, small = true)
-    }
 
     override fun build() {
         if (app.store.terms < TERMS_VERSION) {      // the terms, before anything else: the app goes no further until they're accepted
@@ -196,7 +218,7 @@ class Home(private val app: App) : Form("boulderme.sh") {
             text("Without this the app can't be used.", small = true)
             return
         }
-        if (app.store.token.isEmpty() && !app.store.signInAsked) return signInPrompt()
+        if (app.store.token.isEmpty() && !app.store.signInAsked) return steps.build(this, first = true) { words -> screen.tell("Signed in", words); rebuild() }
         text("Photograph a boulder so that its mesh comes out whole, level, the right size and in the right place. " +
             "The app says where to stand and takes each photo when it's worth taking.", UIColor.secondaryLabelColor)
         add(linkText("To browse existing meshes, visit the site at ", "boulderme.sh", "https://boulderme.sh"))
@@ -281,7 +303,7 @@ class Home(private val app: App) : Form("boulderme.sh") {
             }
             val unchecked = !u.done && !u.recordSent && captureRecord(app, id)?.let { HoldReview.unchecked(it).isNotEmpty() } == true
             val send = if (u.done) null else if (unchecked) makeButton("Check its holds", Look.FILLED) { push(HoldsForm(app, id)) }
-                else makeButton(if (u.sent.isEmpty()) "Upload" else "Carry on", Look.FILLED, !busy) { app.uploader.start(id); rebuild() }
+                else makeButton(if (u.sent.isEmpty()) "Upload" else "Carry on", Look.FILLED, !busy) { if (app.store.token.isEmpty()) push(SignInForm(app)) else { app.uploader.start(id); rebuild() } }
             row(*listOfNotNull(send, view, delete).toTypedArray())
         }
 
@@ -590,9 +612,15 @@ class Done(private val app: App, private val id: String) : Form("Captured") {
             if (unchecked > 0) text("Check the ones the app found before uploading: they're only its guesses.", WARN)
             button(if (unchecked > 0) "Check its holds" else "Look at its holds again", if (unchecked > 0) Look.FILLED else Look.TINTED) { push(HoldsForm(app, id)) }
         }
-        if (!u.done) button(if (u.sent.isEmpty()) "Upload now" else "Carry on uploading", Look.FILLED, !busy && u.photos >= 3 && unchecked == 0) { app.uploader.start(id); rebuild() }
+        if (!u.done) button(if (u.sent.isEmpty()) "Upload now" else "Carry on uploading", Look.FILLED, !busy && u.photos >= 3 && unchecked == 0) {
+            if (app.store.token.isEmpty()) push(SignInForm(app)) else { app.uploader.start(id); rebuild() }
+        }
         text("Uploading publishes them under CC BY 4.0, credited to ${app.store.credit.ifBlank { "nobody by name (set one in Settings)" }}.")
-        if (app.store.token.isEmpty()) text("Uploading needs this phone signed in: see Settings.", WARN)
+        if (app.store.token.isEmpty() && !u.done) {
+            text(SignInHelp.needed(app.store.server), WARN)
+            text(SignInHelp.OTHER_WAYS, UIColor.secondaryLabelColor, small = true)
+            button("Sign in", Look.TINTED) { push(SignInForm(app)) }
+        }
         text(if (u.done) "It's on the server." else "It stays on the phone until it's sent: go back to carry on later.", UIColor.secondaryLabelColor, small = true)
         reopenButton(app, id, u)
         button("What's in it") { push(UploadForm(app, id)) }

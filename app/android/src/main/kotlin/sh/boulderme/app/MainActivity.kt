@@ -52,8 +52,11 @@ sealed interface Screen {
     data object HoldLab : Screen
     /** The same, drawn live over the camera (HoldLiveScreen). */
     data object HoldLive : Screen
-    /** On first opening, not signed in: how to sign in from where the account was joined. */
-    data object SignIn : Screen
+    /**
+     * How to sign in from where the account was joined: on first opening, not signed in, or from what needs it (an
+     * upload), which it goes `back` to once signed in.
+     */
+    data class SignIn(val back: Screen? = null) : Screen
     data object Calibrate : Screen
     /** mesh: the mesh being added to, or null for a rock with none. */
     data class Capture(val mesh: String?, val name: String, val set: String? = null,      // set: the set of beta it's for
@@ -78,6 +81,7 @@ fun backOf(s: Screen): Screen = when (s) {
     is Screen.Photo -> Screen.Upload(s.id)
     is Screen.Holds -> Screen.Done(s.id)
     is Screen.Viewer -> s.back
+    is Screen.SignIn -> s.back ?: Screen.Home
     Screen.HoldLab -> Screen.Settings
     Screen.Profile -> Screen.Settings
     Screen.HoldLive -> Screen.HoldLab
@@ -112,7 +116,7 @@ class MainActivity : ComponentActivity() {
         store = Store(this); store.applyUnits(); api = Api(store); sensors = PhoneSensors(this)
         Crashes.watch(store.crashes)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) tryOut()
-        if (store.token.isEmpty() && !store.signInAsked && screen == Screen.Home) screen = Screen.SignIn
+        if (store.token.isEmpty() && !store.signInAsked && screen == Screen.Home) screen = Screen.SignIn()
         signInFrom(intent)
         captureFrom(intent)
         if (intent?.action == Updates.ACTION) Updates.installerSaid(this, intent)
@@ -131,7 +135,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxWidth().fillMaxHeight(if (topHalf) HALF_SHARE.toFloat() else 1f)) {
                     val go: (Screen) -> Unit = { screen = it }
                     BackHandler(enabled = screen != Screen.Home && screen !is Screen.Capture) {
-                        if (screen == Screen.SignIn) store.signInAsked = true
+                        if (screen is Screen.SignIn) store.signInAsked = true
                         screen = backOf(screen)
                     }
                     var accepted by remember { mutableStateOf(store.terms >= TERMS_VERSION) }
@@ -146,7 +150,7 @@ class MainActivity : ComponentActivity() {
                                 Screen.Settings -> SettingsScreen(this@MainActivity, go)
                                 Screen.Profile -> ProfileScreen(this@MainActivity, go)
                                 Screen.HoldLab -> HoldLabScreen(this@MainActivity, go)
-                                Screen.SignIn -> SignInScreen(this@MainActivity, go)
+                                is Screen.SignIn -> SignInScreen(this@MainActivity, s, go)
                                 Screen.Calibrate -> CalibrateScreen(this@MainActivity, go)
                                 is Screen.Done -> DoneScreen(this@MainActivity, s.id, go)
                                 is Screen.Holds -> HoldsScreen(this@MainActivity, s.id, go)
@@ -199,7 +203,7 @@ class MainActivity : ComponentActivity() {
             "browse" -> Screen.Browse(intent.getBooleanExtra("get", false))
             "settings" -> Screen.Settings
             "profile" -> Screen.Profile
-            "signin" -> Screen.SignIn
+            "signin" -> Screen.SignIn()
             "calibrate" -> Screen.Calibrate
             "capture" -> {
                 val asked = intent.getStringExtra("mesh")
@@ -244,7 +248,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) { "Signing in failed: ${e.message}" }
             runOnUiThread {
                 Toast.makeText(this, said, Toast.LENGTH_LONG).show()
-                if (store.token.isNotEmpty() && screen == Screen.SignIn) screen = Screen.Home
+                (screen as? Screen.SignIn)?.let { if (store.token.isNotEmpty()) screen = it.back ?: Screen.Home }
             }
         }.start()
     }

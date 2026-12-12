@@ -289,7 +289,7 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (meshed != null && kept) OutlinedButton(onClick = { go(Screen.Viewer(meshed, u.name)) }) { Text("View") }
                         if (!u.done && !u.recordSent && unchecked[id] == true) Button(onClick = { go(Screen.Holds(id)) }) { Text("Check its holds") }
-                        else if (!u.done) Button(enabled = !Uploader.busy(id), onClick = { a.upload(id) }) { Text(if (u.sent.isEmpty()) "Upload" else "Carry on") }
+                        else if (!u.done) Button(enabled = !Uploader.busy(id), onClick = { if (a.store.token.isEmpty()) go(Screen.SignIn(Screen.Home)) else a.upload(id) }) { Text(if (u.sent.isEmpty()) "Upload" else "Carry on") }
                         TextButton(enabled = !Uploader.busy(id), onClick = { removing = id }) { Text("Delete") }
                     }
                 }
@@ -496,7 +496,7 @@ fun TermsScreen(accept: () -> Unit) {
  * a browser on this phone first. Leaving it, or signing in, means it isn't shown again (Settings has the same).
  */
 @Composable
-fun SignInScreen(a: MainActivity, go: (Screen) -> Unit) {
+fun SignInScreen(a: MainActivity, s: Screen.SignIn, go: (Screen) -> Unit) {
     var code by remember { mutableStateOf("") }
     var said by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -508,7 +508,7 @@ fun SignInScreen(a: MainActivity, go: (Screen) -> Unit) {
             val name = withContext(Dispatchers.IO) { a.api.signIn(text) }
             a.store.signInAsked = true
             android.widget.Toast.makeText(a, if (name != null) "Signed in as $name." else "Paired: this phone can upload now.", android.widget.Toast.LENGTH_LONG).show()
-            go(Screen.Home)
+            go(s.back ?: Screen.Home)
         } catch (e: Exception) { said = "Signing in failed: ${e.message}" }
         busy = false
     }
@@ -528,9 +528,11 @@ fun SignInScreen(a: MainActivity, go: (Screen) -> Unit) {
         Button(enabled = !busy && code.isNotBlank(), onClick = { signIn(code) }) { Text(if (busy) "Signing in…" else "Sign in") }
         said?.let { Text(it, color = BAD) }
         Text(SignInHelp.NOT_JOINED, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Section("Later")
-        OutlinedButton(onClick = { a.store.signInAsked = true; go(Screen.Home) }) { Text("Not now") }
-        Text(SignInHelp.LATER, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (s.back == null) {
+            Section("Later")
+            OutlinedButton(onClick = { a.store.signInAsked = true; go(Screen.Home) }) { Text("Not now") }
+            Text(SignInHelp.LATER, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else OutlinedButton(onClick = { go(s.back) }) { Text("Back") }
     }
 }
 
@@ -811,9 +813,13 @@ fun DoneScreen(a: MainActivity, id: String, go: (Screen) -> Unit) {
             if (unchecked > 0) Text("Check the ones the app found before uploading: they're only its guesses.", color = WARN)
             OutlinedButton(onClick = { go(Screen.Holds(id)) }) { Text(if (unchecked > 0) "Check its holds" else "Look at its holds again") }
         }
-        if (!u.done) Button(enabled = !Uploader.busy(id) && u.photos >= 3 && unchecked == 0, onClick = { a.upload(id) }) { Text(if (u.sent.isEmpty()) "Upload now" else "Carry on uploading") }
+        if (!u.done) Button(enabled = !Uploader.busy(id) && u.photos >= 3 && unchecked == 0, onClick = { if (a.store.token.isEmpty()) go(Screen.SignIn(Screen.Done(id))) else a.upload(id) }) { Text(if (u.sent.isEmpty()) "Upload now" else "Carry on uploading") }
         Text("Uploading publishes them under CC BY 4.0, credited to ${a.store.credit.ifBlank { "nobody by name (set one in Settings)" }}.", style = MaterialTheme.typography.bodySmall)
-        if (a.store.token.isEmpty()) Text("Uploading needs this phone signed in: see Settings.", color = WARN)
+        if (a.store.token.isEmpty() && !u.done) {
+            Text(SignInHelp.needed(a.store.server), color = WARN)
+            Text(SignInHelp.OTHER_WAYS, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(onClick = { go(Screen.SignIn(Screen.Done(id))) }) { Text("Sign in") }
+        }
         ReopenButton(a, id, u, go)
         OutlinedButton(onClick = { go(Screen.Upload(id)) }) { Text("What's in it") }
         OutlinedButton(onClick = { go(Screen.Home) }) { Text(if (u.done) "Home" else "Later: it stays on the phone") }

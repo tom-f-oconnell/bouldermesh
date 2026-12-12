@@ -25,5 +25,10 @@ object SignInHelp {
 
     const val NOT_JOINED = "Not joined yet? Open your invite link on this phone first, then come back to this app."
 
+    /** Said where something waits for this phone to be signed in (`what`, as "Uploading"), by a button to the Sign in page. */
+    fun needed(server: String, what: String = "Uploading") = "$what needs this app signed in to your account. " + samePhone(server)
+
+    const val OTHER_WAYS = "Joined on a computer or another phone? Sign in has the way from there."
+
     const val LATER = "Settings has all of this too, for signing in later. Until then you can still get meshes and capture."
 }
