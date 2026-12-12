@@ -22069,6 +22069,33 @@ def list_rows(key, ids=(), climbs=()) -> list[bytes] | None:
     return out
 
 
+def with_copies_now(rows: list[bytes] | None, mid: str) -> list[bytes] | None:
+    """rows (list_rows()'s, mid's first if the kept copy has it) with mid's copies for viewing as they are now, where its
+    row says it has none. A kept list is made again only as it's asked for, so the first asking in hours can be given
+    one from before a mesh's copies were made: the page then says they aren't made, and opens nothing (the TB1's whole
+    board, made 1:09 AM and its copies by 1:40, was "not ready to view yet" at 9:49 AM, Dec 12, 2026)."""
+    if not rows:
+        return rows
+    row = json.loads(rows[0])
+    if row.get("id") != mid or row.get("pack") or not str(row.get("filename") or "").lower().endswith(".glb"):
+        return rows
+    r = q("SELECT id, source, filename FROM meshes WHERE id=?", mid, one=True)
+    if not r:
+        return rows
+    r["texture"] = texture_mode(mid, r["source"])
+    try:
+        pack = pack_info(r)
+        if not pack:
+            return rows
+        row["pack"], row["v"] = pack, mesh_version(mid, r["texture"], r["filename"])
+    except Exception as e:
+        print(f"error: mesh {mid}'s packed copies, for its link: {type(e).__name__}: {e}", flush=True)
+        return rows
+    if row.get("tiles_coming") and not tiles_coming(mid):
+        del row["tiles_coming"]
+    return [json.dumps(row, default=str).encode(), *rows[1:]]
+
+
 def mesh_list_stats(day: bool = False) -> dict:
     """How /api/meshes was answered since the start (or the day's summary): askings answered fresh, from an older copy
     while it was made again, or that waited for its making; and how long making it took (median, longest, how often)."""
@@ -24994,7 +25021,7 @@ class Handler(BaseHTTPRequestHandler):
                         if now and now["id"] != key and may_see(kept_back.get(now["id"]), me):
                             key = now["id"]
                     own = [r["climb_id"] for r in q("SELECT climb_id FROM mesh_links WHERE mesh_id=?", key)]
-                    rows = list_rows(lkey, [key], own) or None     # one newer than the kept copy: the page waits for the list
+                    rows = with_copies_now(list_rows(lkey, [key], own), key) or None     # one newer than the kept copy: the page waits for the list
                     if rows is None and not q("SELECT 1 FROM meshes WHERE id=?", key, one=True):
                         return self.send_json({"error": "no such mesh"}, 404)
                     return self.send_rows({"id": key}, rows)

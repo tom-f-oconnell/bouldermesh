@@ -157,7 +157,31 @@ def main() -> None:
     assert day and day.startswith("The list of meshes: ") and "waited for it" in day, day
     assert server.mesh_list_note() is None, "the day's counts start again"
     answer_forgets()
+    copies_now()
     print("mesh list OK")
+
+
+def copies_now() -> None:
+    """A link's mesh, its row in a kept copy from before its copies for viewing were made: given with them as they are
+    now (with_copies_now()), and its version with them; the rest of the rows as kept."""
+    real = (server.q, server.texture_mode, server.pack_info, server.mesh_version, server.tiles_coming)
+    server.q = lambda sql, *a, one=False, write=False: {"id": "p1", "source": "project:x", "filename": "mesh.glb"} if one else []
+    server.texture_mode = lambda mid, source: "full"
+    server.pack_info = lambda r: {"full": 5}
+    server.mesh_version = lambda mid, mode, filename: "new"
+    server.tiles_coming = lambda mid: False
+    try:
+        old = [json.dumps({"id": "p1", "filename": "mesh.glb", "pack": None, "v": "old", "tiles_coming": True}).encode(), b'{"id": "q2"}']
+        got = server.with_copies_now(old, "p1")
+        assert json.loads(got[0]) == {"id": "p1", "filename": "mesh.glb", "pack": {"full": 5}, "v": "new"} and got[1:] == old[1:], got
+        packed = [json.dumps({"id": "p1", "filename": "mesh.glb", "pack": {"full": 1}, "v": "a"}).encode()]
+        assert server.with_copies_now(packed, "p1") is packed, "a row with its copies is given as kept"
+        assert server.with_copies_now(old, "q2") is old, "another mesh's link"
+        server.pack_info = lambda r: None
+        assert server.with_copies_now(old, "p1") is old, "none made yet: as kept"
+        assert server.with_copies_now(None, "p1") is None and server.with_copies_now([], "p1") == []
+    finally:
+        server.q, server.texture_mode, server.pack_info, server.mesh_version, server.tiles_coming = real
 
 
 def answer_forgets() -> None:
