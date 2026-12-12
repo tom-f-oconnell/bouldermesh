@@ -7350,6 +7350,10 @@ async function loadTile(st, n, cost = 0){
       if (backs.some(b => b.of === o)) sideFor(o);
       gpu += faces * TILE_FACE_BYTES;
     }
+    if (!n.texture) {   // each piece's size against the tile's biggest it shows, for leafTextures()
+      const ext = meshes.map(o => o.userData.blank ? 0 : extent(o.geometry)), most = Math.max(...ext, 1e-12);
+      meshes.forEach((o, k) => { o.userData.size = ext[k] / most; });
+    }
     if (tiling !== st) { gltf.scene.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); return; }
     n.group = gltf.scene; n.gpu = gpu; n.state = 'ready';
     for (const o of meshes) o.visible = false;
@@ -7402,6 +7406,13 @@ function blank(g){
   }
   return true;
 }
+// A leaf's piece's extent: the diagonal of the box of the faces it shows (in the tile's own units)
+function extent(g){
+  const idx = g.index?.array, p = g.attributes.position, box = new THREE.Box3(), v = new THREE.Vector3();
+  if (!idx?.length) return 0;
+  for (let f = 0; f < idx.length; f++) box.expandByPoint(v.fromBufferAttribute(p, idx[f]));
+  return box.getSize(v).length();
+}
 // Each leaf texture's size for the view: enough for the nearest leaf showing it, as far as the room goes
 function leafTextures(st, cut){
   const want = new Map(), seen = new Map();
@@ -7410,8 +7421,11 @@ function leafTextures(st, cut){
     x.n.group.traverse(o => {
       // (one that shows none of it, blank(), asked for it at 4096 pixels, uvShare()'s least: 4 of the 19 textures the
       // TB1's whole board opened with were so only for those, 329 of their 755 MB, as a laptop's tab froze, Dec 12, 2026)
+      // a piece as big as the biggest of its tile, the rest by their size against it (userData.size): one of a few
+      // faces on another texture asked for it as if it filled the tile (TB1's whole board: 14's 1755 faces, 41 pixels
+      // across, asked for 4096 as its tile's, 2235)
       if (!o.userData.map || o.userData.blank) return;
-      const need = x.seen ? REGION_SHARP * x.px / Math.sqrt(o.userData.uvShare) / 2 : REGION_FIRST;
+      const need = x.seen ? REGION_SHARP * x.px * (o.userData.size ?? 1) / Math.sqrt(o.userData.uvShare) / 2 : REGION_FIRST;
       want.set(o.userData.map, Math.max(want.get(o.userData.map) || 0, need));
       if (x.seen && x.facing > TILE_AWAY) seen.set(o.userData.map, Math.max(seen.get(o.userData.map) || 0, need));
     });
