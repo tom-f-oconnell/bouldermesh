@@ -1733,7 +1733,10 @@ const tipSeen = (key, all = false) => {
 };
 const toast = (msg, ms=3500) => { if (overMesh()) return; const t=$('#toast'); t.textContent=msg; t.style.display='block'; clearTimeout(toastT); toastT=setTimeout(()=>t.style.display='none', ms); };
 const fmtSize = n => n>1e6 ? (n/1e6).toFixed(1)+' MB' : (n/1e3).toFixed(0)+' kB';
-const fmtWhen = t => new Date(t * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+// one formatter for every date said: toLocaleString() with options makes one each call, and a list's ~2,000 of them
+// came to seconds as the page opened on a laptop (Dec 2026)
+const WHEN_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const fmtWhen = t => WHEN_FORMAT.format(new Date(t * 1000));
 // how long a finished step took: "45s", "12m", "1hr53m"
 const tookFor = s => { const r = Math.round(s), m = Math.round(r / 60);
   return r < 60 ? `${r}s` : m < 60 ? `${m}m` : `${Math.floor(m / 60)}hr${m % 60 ? `${m % 60}m` : ''}`; };
@@ -1896,7 +1899,7 @@ function goTab(name){
   document.querySelectorAll('.subtabs').forEach(x => { x.hidden = x !== subs; });
   document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'pane-' + pane));
   if (pane === 'projects' || pane === 'upload') { if (pane === 'upload') showUpload(); if (editor || account) { if (polling) { projectDetails(); pollWake?.(); } poll(); } }     // followed while it shows (poll() draws them)
-  if (pane === 'areas') campaignLoop();      // every 5 s while it shows
+  if (pane === 'areas') { if (campaignsCache && campaignShown === null) refreshCampaigns(campaignsCache, false).catch(() => {}); campaignLoop(); }     // every 5 s while it shows
   if (pane === 'server') serverLoop();       // every 5 s while it shows
   if (pane === 'oareas' || pane === 'lists') renderOutdoor();
   if (pane === 'boards' || pane === 'bjobs') loadBoards(true);
@@ -5941,6 +5944,7 @@ function sayHeld(force = false){
   if (!tabsChannel) return;
   const say = () => {
     clearTimeout(sayTimer); sayTimer = 0;
+    if (!tabsChannel) return;      // closed meanwhile, as the page went into the back/forward cache (an error each time, Dec 12)
     const gpu = Math.round(heldNow()), rel = !!detailLoad?.released;
     if (!force && Math.abs(gpu - saidHeld) < 4e6 && saidHidden === document.hidden && saidRel === rel) return;
     saidHeld = gpu; saidHidden = document.hidden; saidRel = rel;
@@ -8670,7 +8674,7 @@ function syncProjectCards(into, items, empty){
     const next = prev ? prev.nextSibling : into.firstChild;
     if (next !== d) into.insertBefore(d, next);
     prev = d;
-    if (made && d._first && d.offsetParent) loadDetail(p.id, d, d._sig);
+    if (made && d._first) watchDetail(d);
   });
   for (const d of old.values()) d.remove();
   if (!items.length) into.insertAdjacentHTML('beforeend', `<div class="status">${esc(empty)}</div>`);
@@ -8838,8 +8842,48 @@ const inSight = el => { const r = el?.getBoundingClientRect(); return !!r && r.b
 const projectsShown = () => (paneOn('projects') || paneOn('upload')) && !document.hidden;
 // each project's details as last fetched, with its row of the list then: drawn again as they were while that's unchanged
 const detailKept = new Map();
+// A card's details are fetched as it comes within DETAIL_NEAR pixels of its pane's view, not the first 15 at once: those
+// came to ~1.5 MB, 1,700 photo tiles and 15 logs of up to 64 KB, each scrolled to its end, which held up a laptop's page
+// for seconds as Jobs opened (Dec 2026). By each pane's own observer, as a card below a pane's view is cut off by it.
+const DETAIL_NEAR = 600;
+const detailWatch = new Map();      // a pane: the observer of its cards
+const nearSight = d => {
+  const pane = d.closest('.pane'), r = d.getBoundingClientRect(), v = pane?.getBoundingClientRect();
+  return !!v && r.width > 0 && r.bottom > v.top - DETAIL_NEAR && r.top < v.bottom + DETAIL_NEAR;
+};
+// two at a time, in the list's order, each looked at again as its turn comes: the details before it may have moved it
+// out of sight (cards are short till theirs come)
+const detailQueue = new Set();
+let detailsGoing = 0;
+const detailWanted = d => d._first && !d._loaded && d.isConnected && !!d.offsetParent && projectsShown() && nearSight(d);
+function detailNow(d){
+  if (detailWanted(d)) { detailQueue.add(d); detailsNext(); }
+}
+function detailsNext(){
+  while (detailsGoing < 2 && detailQueue.size) {
+    const next = detailQueue.values().next().value;
+    detailQueue.delete(next);
+    if (!detailWanted(next)) continue;
+    detailsGoing++;
+    loadDetail(next._pid, next, next._sig).catch(e => console.warn('project details:', e.message))
+      .finally(() => { detailsGoing--; detailsNext(); });
+  }
+}
+function watchDetail(d){
+  const pane = d.closest('.pane');
+  if (!pane || d._loaded || !d._first) return;
+  let io = detailWatch.get(pane);
+  if (!io) {
+    io = new IntersectionObserver(es => es.forEach(e => {
+      if (e.isIntersecting) detailNow(e.target);
+      if (!e.target.isConnected || e.target._loaded) io.unobserve(e.target);     // drawn again, gone, or fetched
+    }), { root: pane, rootMargin: `${DETAIL_NEAR}px 0px` });
+    detailWatch.set(pane, io);
+  }
+  io.observe(d);
+}
 function projectDetails(){
-  for (const [id, d] of [...projectCards, ...projectTwins]) if (d._first && !d._loaded && d.offsetParent) loadDetail(id, d, d._sig);     // those in the pane that shows
+  for (const d of [...projectCards.values(), ...projectTwins.values()]) detailNow(d);     // those near sight in the pane that shows
 }
 document.addEventListener('visibilitychange', () => { if (projectsShown()) projectDetails(); });
 const LOW_TIP = 'Remaking an old mesh (made before the rules for what an area meshes last changed, or another climb\'s), or of an area set to low priority: it runs only when nothing else is waiting, here or on the machines.';
@@ -9107,6 +9151,13 @@ async function putBack(id, card, tiles, groupButton){
   count(card.querySelector('.filtered summary b'), -done, 'Filtered out as off-topic');
   toast(`Put ${done === 1 ? 'it' : done + ' photos'} back with those kept: press Reconstruct to make a mesh with ${done === 1 ? 'it' : 'them'}`, 6000);
 }
+// A project's log scrolled to its end: every card's at once, in the next frame, as each asking how tall one is laid the
+// whole page out again, once per card
+const logsToEnd = new Set();
+function logToEnd(el){
+  if (!logsToEnd.size) requestAnimationFrame(() => { for (const e of logsToEnd) e.scrollTop = e.scrollHeight; logsToEnd.clear(); });
+  logsToEnd.add(el);
+}
 async function loadDetail(id, card, sig = null){
   card._loaded = true;    // or on its way
   const had = sig && detailKept.get(id), p = had?.sig === sig ? had.p : await api('/api/projects/' + id);
@@ -9119,15 +9170,22 @@ async function loadDetail(id, card, sig = null){
   if (fl.dataset.names !== filteredNames) {
     const wasOpen = fl.querySelector('details')?.open;
     fl.dataset.names = filteredNames;
-    fl.innerHTML = p.filtered.length ? `<details class="photoset" ${wasOpen ? 'open' : ''}><summary><b>Filtered out as off-topic (${p.filtered.length})</b>: not used for the mesh. Open one to look at it full size, and put back any of the boulder.</summary>
-      ${[...new Set(p.filtered.map(x => x.why))].map(why => {
+    fl.innerHTML = p.filtered.length ? `<details class="photoset" ${wasOpen ? 'open' : ''}><summary><b>Filtered out as off-topic (${p.filtered.length})</b>: not used for the mesh. Open one to look at it full size, and put back any of the boulder.</summary></details>` : '';
+    // its tiles drawn only once it's opened: folded away, a list's first cards still had ~1,700 of them (Dec 2026)
+    const det = fl.querySelector('details');
+    const fill = () => {
+      if (!det || det._filled) return;
+      det._filled = true;
+      det.insertAdjacentHTML('beforeend', [...new Set(p.filtered.map(x => x.why))].map(why => {
         const group = p.filtered.filter(x => x.why === why);
         return `<div class="why"><span>${esc(why[0].toUpperCase() + why.slice(1))} (${group.length})</span>${group.length > 1 ? '<button class="sm sec all">Put all back</button>' : ''}</div>
           <div class="tiles">${group.map(x => filteredTile(id, x, { ...p.access?.[x.file.split('_').slice(1).join('_')], link: p.photo_link })).join('')}</div>`;
-      }).join('')}</details>` : '';
-    galleryClicks(fl, () => projectGallery(id, p));
-    fl.querySelectorAll('.tile .back').forEach(b => b.onclick = ev => { ev.stopPropagation(); putBack(id, b.closest('.card'), [b.closest('.tile')]); });
-    fl.querySelectorAll('.why .all').forEach(b => b.onclick = ev => { ev.stopPropagation(); putBack(id, b.closest('.card'), [...b.parentNode.nextElementSibling.querySelectorAll('.tile:not(.back)')], b); });
+      }).join(''));
+      galleryClicks(det, () => projectGallery(id, p));
+      det.querySelectorAll('.tile .back').forEach(b => b.onclick = ev => { ev.stopPropagation(); putBack(id, b.closest('.card'), [b.closest('.tile')]); });
+      det.querySelectorAll('.why .all').forEach(b => b.onclick = ev => { ev.stopPropagation(); putBack(id, b.closest('.card'), [...b.parentNode.nextElementSibling.querySelectorAll('.tile:not(.back)')], b); });
+    };
+    if (det?.open) fill(); else det?.addEventListener('toggle', () => { if (det.open) fill(); });
   }
   const waiting = p.videos_waiting || [];
   card.querySelector('.vwait').textContent = waiting.length ? `Turning ${plural(waiting.length, 'file')} into photos: ${waiting.join(', ')}. ${waiting.every(n => /\.hei[cf]$/i.test(n)) ? 'They appear' : 'Their frames appear'} here as each is done.` : '';
@@ -9211,7 +9269,7 @@ async function loadDetail(id, card, sig = null){
       diversity <span class="tag ${cls}">${esc(dv.verdict||'?')}</span> <small>${vg.available?`${vg.largest_component} connected views, ${vg.useful_pairs} useful pairs, ${vg.near_identical_pairs} near-duplicate pairs`:'(install opencv-python-headless for a view-graph estimate)'}</small></div>`;
   } else hi.innerHTML = '';
   const log = card.querySelector('.log');
-  if (p.log) { log.style.display = 'block'; log.textContent = p.log; log.scrollTop = log.scrollHeight; }
+  if (p.log && log.textContent !== p.log) { log.style.display = 'block'; log.textContent = p.log; logToEnd(log); }
   if (!p.adding) {      // photos for a climb keep the list's words for how adding them stands
     // in the list's words (until Dec 2026 the bare status: "running" here, "meshing" in the list, turn about)
     const st = card.querySelector('.status'), now = projectState(both);
@@ -9335,7 +9393,7 @@ function currentHtml(c){
   }).join('') + pausedHtml(c);
 }
 // kept: the list as this browser last had it, drawn faded at once while the new one comes (it can take seconds)
-async function refreshCampaigns(kept = null){
+async function refreshCampaigns(kept = null, old = !!kept){
   // low priority (only remaking old meshes) under the rest; within each, those whose projects machines are working for (a
   // mesh's size or beta, say) first, the rest in their order (#place)
   // four bands: going on, as projects; low priority (set so, or only remaking old meshes), even while machines work for it,
@@ -9351,18 +9409,21 @@ async function refreshCampaigns(kept = null){
   // what machines are doing for each area's projects, and its meshes with beta or size to come, as this list has them
   areasAtWork = new Map(fresh.filter(c => (c.at_work || []).length).map(c => [c.id, c.at_work]));
   areasLeft = new Map(fresh.filter(c => c.to_come).map(c => [c.id, c.to_come]));
-  $('#campaigns').classList.toggle('stale', !!kept); $('#areas-loading').hidden = !kept;
+  $('#campaigns').classList.toggle('stale', old); $('#areas-loading').hidden = !old;
   if (!kept) {
     campaignsCache = fresh; drawAreas();
     try { localStorage.setItem('bm_campaigns', JSON.stringify(fresh)); } catch {}
   }
   const list = fresh.map((c, i) => [c, i]).sort((a, b) => busy(a[0]) - busy(b[0]) || a[1] - b[1]).map(x => x[0]);
-  const el = $('#campaigns');
+  const el = $('#campaigns'), drawn = paneOn('areas');
   // progress moves constantly: only rebuild when something else changed, which would close open lists
   const still = w => ({ ...w, minutes: null });     // a machine's minutes move constantly too
-  const key = JSON.stringify([...areasLeft]) + JSON.stringify(list.map(c => ({ ...c, at_work: (c.at_work || []).map(still), current: c.current && { ...c.current, progress: null, boulder_panel: null, updated: null }, running: (c.running || []).map(r => r.name) })));
+  const key = drawn ? JSON.stringify([...areasLeft]) + JSON.stringify(list.map(c => ({ ...c, at_work: (c.at_work || []).map(still), current: c.current && { ...c.current, progress: null, boulder_panel: null, updated: null }, running: (c.running || []).map(r => r.name) }))) : null;
   const typing = el.contains(document.activeElement) && document.activeElement.matches('input[type=number]');
-  if (key === campaignShown || typing) {
+  // the cards only while Jobs > Areas shows them (the owner's alone), drawn as it opens (goTab()): every page drew them,
+  // ~15,000 elements, twice as it opened and again each minute an area moved on, for nobody to see (Dec 2026)
+  if (!drawn) campaignShown = null;
+  else if (key === campaignShown || typing) {
     for (const c of list) { const n = el.querySelector(`[data-camp="${c.id}"] .now`); if (n) n.innerHTML = currentHtml(c); }
   } else {
     campaignShown = key;
