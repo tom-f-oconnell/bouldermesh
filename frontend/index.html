@@ -3083,19 +3083,37 @@ function applySway(now){
 // Drawn only while the 3D view can be seen: not behind a phone's controls (where it went on drawing a big mesh every frame,
 // slowing scrolling there), nor the map, nor a hidden tab. Once nothing has moved for STILL_MS, a few times a second
 // rather than every frame, which still catches what changes the scene by other ways (holds shown, a texture loaded).
+// Frames are asked of the browser only for those (frame()): asking for every one and drawing none had it run its whole
+// frame (styles, every observer's intersections, a commit) over the page's 50,000+ elements 60 times a second, which
+// kept a laptop's page busy ~90% of the time with Jobs open and an empty view (Dec 2026). While it can't be seen,
+// whether it can is looked at a few times a second, by a timer, which makes no frame.
 const STILL_MS = 2000, STILL_EVERY_MS = 250;
-let viewSeen = true, lastMove = 0, lastDraw = 0;
-const woke = () => { lastMove = performance.now(); };
+let viewSeen = true, lastMove = 0, lastDraw = 0, frameAsked = 0, frameTimer = 0;
+function askFrame(){
+  if (frameAsked) return;
+  clearTimeout(frameTimer); frameTimer = 0;
+  frameAsked = requestAnimationFrame(frame);
+}
+function askFrameIn(ms){ if (!frameAsked && !frameTimer) frameTimer = setTimeout(() => { frameTimer = 0; askFrame(); }, ms); }
+const woke = () => { lastMove = performance.now(); askFrame(); };
 new IntersectionObserver(es => { viewSeen = es[es.length - 1].isIntersecting; if (viewSeen) woke(); }).observe(renderer.domElement);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) askFrame(); });
 controls.addEventListener('change', woke);
 for (const ev of ['pointerdown', 'pointermove', 'wheel']) renderer.domElement.addEventListener(ev, woke, { passive: true });
-renderer.setAnimationLoop(now => {
-  if (!vEl.classList.contains('on') || document.hidden || !viewSeen || holdPop) return;    // nothing to draw while it can't be seen, or a hold's open over it
+askFrame();
+function frame(now){
+  frameAsked = 0;
+  if (!vEl.classList.contains('on') || document.hidden || !viewSeen || holdPop) return askFrameIn(STILL_EVERY_MS);    // nothing to draw while it can't be seen, or a hold's open over it
   applyCrop();
   applySway(now);
   const moved = controls.update(), acting = bodyTick();
-  if (moved || sway || splat?.viewer || acting) lastMove = now;     // moving, easing, swaying, a splat to sort, or a body acting
-  if (now - lastMove > STILL_MS && now - lastDraw < STILL_EVERY_MS) return;
+  // moving, easing, swaying, or a body acting: every frame; a splat sorts for the view as it moves, and is drawn again
+  // as it's still (it went on drawing every frame for good, a still view and all)
+  if (moved || sway || acting) lastMove = now;
+  const lively = now - lastMove <= STILL_MS;
+  if (lively) askFrame();
+  else if (now - lastDraw < STILL_EVERY_MS) return askFrameIn(STILL_EVERY_MS - (now - lastDraw));
+  else askFrameIn(STILL_EVERY_MS);
   lastDraw = now;
   liftRings(); placeLineLabels(); fadeLines();
   if (splat?.mat) splat.mat.uniforms.clear.value = splatClear();
@@ -3112,8 +3130,8 @@ renderer.setAnimationLoop(now => {
   for (const o of alone) o.visible = false;     // the owner's "Splat only": nothing else drawn, for this frame
   renderer.render(scene, camera);
   for (const o of alone) o.visible = true;
-  noteFrame(now, now - lastMove <= STILL_MS);
-});
+  noteFrame(now, lively);
+}
 
 // Where most of a model is. Reconstructions can have a few stray fragments far from the rock, which
 // would shrink it to a speck if the view were fitted around everything.
@@ -4695,7 +4713,7 @@ async function openHoldPop(h){
     const b = canvas.getBoundingClientRect();
     ray.setFromCamera(new THREE.Vector2((x - b.left) / b.width * 2 - 1, -(y - b.top) / b.height * 2 + 1), cam);
     const hit = ray.intersectObject(made, true)[0];
-    if (hit) { cam.position.add(hit.point.clone().sub(ctl.target)); ctl.target.copy(hit.point); }
+    if (hit) { cam.position.add(hit.point.clone().sub(ctl.target)); ctl.target.copy(hit.point); ask(); }
   };
   let lastTap = null;
   const dbl = ev => about(ev.clientX, ev.clientY), tap = ev => {
@@ -4705,9 +4723,12 @@ async function openHoldPop(h){
     else lastTap = { t, x: ev.clientX, y: ev.clientY };
   };
   canvas.addEventListener('dblclick', dbl); canvas.addEventListener('pointerup', tap);
-  let on = true;
-  r2.setAnimationLoop(() => { if (on) { ctl.update(); r2.render(sc, cam); } });
-  holdPop.stop = () => { on = false; r2.setAnimationLoop(null); canvas.removeEventListener('dblclick', dbl); canvas.removeEventListener('pointerup', tap); ctl.dispose(); r2.dispose(); };
+  // drawn as it's moved and while it eases to a stop, not every frame it stands open (as the main view, frame())
+  let on = true, asked = 0;
+  const draw = () => { asked = 0; if (!on) return; const moved = ctl.update(); r2.render(sc, cam); if (moved) ask(); };
+  function ask(){ if (on && !asked) asked = requestAnimationFrame(draw); }
+  ctl.addEventListener('change', ask); ask();
+  holdPop.stop = () => { on = false; cancelAnimationFrame(asked); canvas.removeEventListener('dblclick', dbl); canvas.removeEventListener('pointerup', tap); ctl.dispose(); r2.dispose(); };
 }
 // an editor's say of the open hold: what's said goes to its library, as from its page, and its ring shows it
 function holdTools(h){
@@ -5384,7 +5405,7 @@ async function loadSplat(){
     mine.mat = splatBehind(viewer.splatMesh || viewer.viewer?.splatMesh, id);
     applySplatTune();
     viewer.visible = true;
-    sceneLoad('');
+    sceneLoad(''); woke();
   } catch (e) {
     if (splat === mine) { if (mine.viewer) scene.remove(mine.viewer); splat = null; sceneLoad(''); }
     viewNote(`Showing the plain scene: what's around this rock wouldn't load (${e.message || e}).`);
