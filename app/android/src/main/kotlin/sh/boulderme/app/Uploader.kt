@@ -85,7 +85,7 @@ object Uploader {
                 val dir = store.captureDir(id)
                 val photos = (File(dir, "photos").listFiles() ?: emptyArray()).filter { it.name.endsWith(".jpg") }.sortedBy { it.name }
                 if (photos.size < 3) throw IOException("a mesh needs at least 3 photos")
-                if (store.token.isEmpty()) throw IOException("the server's editing token isn't set (Settings)")
+                if (store.token.isEmpty()) throw IOException("this phone isn't signed in (Settings)")
                 if (!u.recordSent && HoldReview.parse(File(dir, "capture.json").readText())?.let { HoldReview.unchecked(it).isNotEmpty() } == true)
                     throw IOException("check the holds the app found first (Check its holds)")
                 var project = u.project

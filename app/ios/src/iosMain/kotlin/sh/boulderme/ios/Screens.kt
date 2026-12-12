@@ -592,7 +592,7 @@ class Done(private val app: App, private val id: String) : Form("Captured") {
         }
         if (!u.done) button(if (u.sent.isEmpty()) "Upload now" else "Carry on uploading", Look.FILLED, !busy && u.photos >= 3 && unchecked == 0) { app.uploader.start(id); rebuild() }
         text("Uploading publishes them under CC BY 4.0, credited to ${app.store.credit.ifBlank { "nobody by name (set one in Settings)" }}.")
-        if (app.store.token.isEmpty()) text("Uploading needs the site's editing token: see Settings.", WARN)
+        if (app.store.token.isEmpty()) text("Uploading needs this phone signed in: see Settings.", WARN)
         text(if (u.done) "It's on the server." else "It stays on the phone until it's sent: go back to carry on later.", UIColor.secondaryLabelColor, small = true)
         reopenButton(app, id, u)
         button("What's in it") { push(UploadForm(app, id)) }

@@ -100,7 +100,7 @@ class Uploader(private val store: IosStore, private val api: IosApi) {
         val u = store.upload(id)?.let { if (it.note.isEmpty()) it else it.copy(note = "").also { c -> store.saveUpload(id, c) } }
         if (u == null) return stop(id, "this capture's record is missing")
         if (store.photos(id).size < 3) return stop(id, "a mesh needs at least 3 photos")
-        if (store.token.isEmpty()) return stop(id, "the server's editing token isn't set (Settings)")
+        if (store.token.isEmpty()) return stop(id, "this phone isn't signed in (Settings)")
         if (!u.recordSent && HoldReview.parse(Files.readText("${store.captureDir(id)}/capture.json"))?.let { HoldReview.unchecked(it).isNotEmpty() } == true)
             return stop(id, "check the holds the app found first (Check its holds)")
         if (u.project != null) return next(id)

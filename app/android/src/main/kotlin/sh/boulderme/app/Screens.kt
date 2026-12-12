@@ -813,7 +813,7 @@ fun DoneScreen(a: MainActivity, id: String, go: (Screen) -> Unit) {
         }
         if (!u.done) Button(enabled = !Uploader.busy(id) && u.photos >= 3 && unchecked == 0, onClick = { a.upload(id) }) { Text(if (u.sent.isEmpty()) "Upload now" else "Carry on uploading") }
         Text("Uploading publishes them under CC BY 4.0, credited to ${a.store.credit.ifBlank { "nobody by name (set one in Settings)" }}.", style = MaterialTheme.typography.bodySmall)
-        if (a.store.token.isEmpty()) Text("Uploading needs the site's editing token: see Settings.", color = WARN)
+        if (a.store.token.isEmpty()) Text("Uploading needs this phone signed in: see Settings.", color = WARN)
         ReopenButton(a, id, u, go)
         OutlinedButton(onClick = { go(Screen.Upload(id)) }) { Text("What's in it") }
         OutlinedButton(onClick = { go(Screen.Home) }) { Text(if (u.done) "Home" else "Later: it stays on the phone") }
