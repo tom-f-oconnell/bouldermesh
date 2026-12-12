@@ -7383,8 +7383,8 @@ function leafTextures(st, cut){
   for (const x of cut) {
     if (!x.n.group || x.n.texture) continue;
     x.n.group.traverse(o => {
-      // (one that shows none of it, blank(), asked for it at 4096 pixels, uvShare()'s least: 7 of the 19 textures the
-      // TB1's whole board opened with, 626 of their 755 MB, as a laptop's tab froze, Dec 12, 2026)
+      // (one that shows none of it, blank(), asked for it at 4096 pixels, uvShare()'s least: 4 of the 19 textures the
+      // TB1's whole board opened with were so only for those, 329 of their 755 MB, as a laptop's tab froze, Dec 12, 2026)
       if (!o.userData.map || o.userData.blank) return;
       const need = x.seen ? REGION_SHARP * x.px / Math.sqrt(o.userData.uvShare) / 2 : REGION_FIRST;
       want.set(o.userData.map, Math.max(want.get(o.userData.map) || 0, need));
