@@ -97,6 +97,17 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   /* an account's: joining from an invite, the terms, its devices */
   #acctdlg{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:8px;width:min(480px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto;box-sizing:border-box;padding:16px}
   #acctdlg::backdrop{background:rgba(0,0,0,.5)}
+  /* a climb's holds as files to print or machine (openMakeHolds()) */
+  #makedlg{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:8px;width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto;box-sizing:border-box;padding:16px;font-size:13px}
+  #makedlg::backdrop{background:rgba(0,0,0,.5)} #makedlg h2{margin:0 0 6px;font-size:16px} #makedlg p{margin:0 0 10px} #makedlg .note{color:var(--mute)} #makedlg a{color:var(--acc)}
+  #makedlg .mkgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px 14px;margin:0 0 12px} #makedlg .mkgrid label{display:flex;align-items:center;gap:6px;white-space:nowrap}
+  #makedlg .mkgrid label[hidden]{display:none} #makedlg .mkgrid :is(select,input){background:var(--bg);border:1px solid var(--line);color:var(--fg);padding:4px 6px;border-radius:6px;font:inherit;min-width:0}
+  #makedlg .mkgrid select{flex:1} #makedlg .mkgrid input{width:5.5em} #makedlg .mkgrid input.wide{width:7.5em}
+  #makedlg .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px} #makedlg .err{color:var(--bad)} #makedlg .warn,#vbetavids .mknote .warn{color:var(--climb)}
+  #makedlg .mkhold{border-top:1px solid var(--line);padding:6px 0} #makedlg .mkhold .top{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap} #makedlg .mkhold b{white-space:nowrap}
+  #makedlg .mkhold small{color:var(--mute)} #makedlg .mkhold .warn{font-size:12px;margin-top:2px} #makedlg progress{width:100%}
+  #vbetavids .mknote{flex:1 0 100%;max-width:340px}
+  #vbetavids .mkrow{position:sticky;bottom:-6px;display:flex;flex-wrap:wrap;gap:6px;background:var(--bg);margin:6px -8px -6px;padding:6px 8px;border-top:1px solid var(--line)} #vbetavids .mkrow .go{width:auto;margin:0;flex:1}
   #acctdlg p{font-size:13px;margin:0 0 10px} #acctdlg label{display:block;font-size:13px;margin:0 0 10px}
   #acctdlg input{display:block;width:100%;box-sizing:border-box;margin-top:4px;background:var(--bg);border:1px solid var(--line);color:var(--fg);padding:7px 9px;border-radius:6px;font:inherit}
   #acctdlg label.row{display:flex;align-items:center;flex-wrap:nowrap} #acctdlg input[type=checkbox]{display:inline;width:auto;margin:0} #acctdlg input[hidden]{display:none}
@@ -830,6 +841,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
 <dialog id="acctdlg"></dialog>
 <dialog id="fbdlg"><h2>Report a problem</h2></dialog>
 <dialog id="bpick"></dialog>
+<dialog id="makedlg"></dialog>
 <main>
   <aside>
     <div class="tabs">
@@ -1420,7 +1432,7 @@ const isDraftOnly = s => !!s && String(s.id).startsWith('local-');
 // sets of beta, what it adds on the Upload tab (a project of its own: made, its photos and videos sent, in parts if
 // large, its mesh asked for, its area chosen, whom it's shown to, or deleted), its own upload's mesh edited, a replica
 // set, and uploads it may approve
-const accountMay = url => /^\/api\/account\//.test(url) || (!!account && /^\/api\/(meshes\/[0-9a-f]+\/(beta\/sets(\/|$)|(beta\/merge|scene|cleanup(\/edit|\/undo|\/claim)?|heading|lines\/[0-9a-f]+|links(\/[0-9a-f]+)?)(\?|$))|projects(\/[0-9a-f]+(\/(photos|capture|capture\/points|capture\/log|capture\/crash|reconstruct|scenery|scenery\/done|area|gym|clips|photos-public|grants))?)?(\?|$)|gyms\/[0-9a-f]{8}\/replicas(\/[0-9a-f]{8}\/share)?(\?|$)|submissions\/[0-9a-f]+\/(approve|decline)(\?|$)|uploads(\/[0-9a-f]+)?(\?|$))/.test(url));
+const accountMay = url => /^\/api\/account\//.test(url) || (!!account && /^\/api\/(meshes\/[0-9a-f]+\/(beta\/sets(\/|$)|(beta\/merge|scene|holdkit|cleanup(\/edit|\/undo|\/claim)?|heading|lines\/[0-9a-f]+|links(\/[0-9a-f]+)?)(\?|$))|projects(\/[0-9a-f]+(\/(photos|capture|capture\/points|capture\/log|capture\/crash|reconstruct|scenery|scenery\/done|area|gym|clips|photos-public|grants))?)?(\?|$)|gyms\/[0-9a-f]{8}\/replicas(\/[0-9a-f]{8}\/share)?(\?|$)|holdkits\/[0-9a-f]{24}\/order(\?|$)|submissions\/[0-9a-f]+\/(approve|decline)(\?|$)|uploads(\/[0-9a-f]+)?(\?|$))/.test(url));
 // the server's renderer drawing a mesh's picture (backend/thumbs.py), at /m/<id>?thumb=auto or ?thumb=<a camera, as
 // JSON>: the view alone, its whole size, with no controls, notes or reports, from its preview copy without a splat
 const thumbMode = new URLSearchParams(location.search).get('thumb'), thumbFit = !!new URLSearchParams(location.search).get('fit');
@@ -11186,10 +11198,12 @@ function renderBetaVids(){
     lines: "the mesh's lines and goes are made by older code (made again by the server soon)", body: 'a body of it was made by older code (made again only when asked, or when its go changes)' };
   const oldTag = old => old?.length ? ` <span class="tag" title="Made by older code than the server's now: ${esc(old.map(k => OLD_SAY[k] || k).join('; '))}">old</span>` : '';
   el.innerHTML = `<div class="bvtop"><button class="bvhead meta" aria-expanded="${betaVidsOpen}" title="Click to ${betaVidsOpen ? 'fold the list away' : 'show the list'}">`
-    + (mg ? 'Merge: click videos to pick them (Ctrl-click: one more or less; Shift-click: all from the last picked)' : ch?.replica ? 'Holds to set in the gym: tap any to leave it out or put it back' : ch ? `Hold closeups: tick the sets, then tap any hold to leave it out` : `Beta${betaVidsOpen ? ': pick a set to see it' : ''}`)
+    + (mg ? 'Merge: click videos to pick them (Ctrl-click: one more or less; Shift-click: all from the last picked)' : ch?.replica ? 'Holds to set in the gym: tap any to leave it out or put it back' : ch?.make ? 'Holds to make: tick a set or a video, then tap any hold to leave it out' : ch ? `Hold closeups: tick the sets, then tap any hold to leave it out` : `Beta${betaVidsOpen ? ': pick a set to see it' : ''}`)
     + `<span class="fold" aria-hidden="true">${betaVidsOpen ? '▾' : '▴'}</span></button>`
     + (mg ? `<button class="sm mdo"${picked > 1 ? '' : ' disabled'} title="Show them as one in the list, under one name">Merge${picked > 1 ? ` ${picked}` : ''}</button><button class="sm sec mcancel">Cancel</button>`
       : !ch && betaVidsOpen && Object.keys(members).length > 1 && Object.keys(members).some(mayMerge) ? `<button class="sm sec mstart" title="Pick videos to show as one, under one name (one climber's clips, say)">Merge</button>` : '')
+    + (!mg && !ch && betaVidsOpen && mayMakeHolds() && (vids.some(v => onLine(v).length) || sets.some(x => x.holds?.length))
+      ? `<button class="sm sec mkstart"${meshesById[b.mid]?.scale?.metres_per_unit ? '' : ' disabled'} title="${meshesById[b.mid]?.scale?.metres_per_unit ? 'Its holds as files to 3D print or to machine in wood (STL), each with its bolt hole: pick which, then how' : "Its holds can't be made to size: the mesh's size isn't known"}">Make holds…</button>` : '')
     + '</div>' + (!mg && !ch && betaVidsOpen && b.mergeUndo ? `<div class="bvundo meta">${esc(b.mergeUndo.what)} <button class="sm sec mundo" title="Put them back as they were, merged and named">Undo</button></div>` : '')
     + (yt?.folded ? `<button class="sm ytback">▶ Back to the video</button>` : '');
   const n = k => `${k} hold${k === 1 ? '' : 's'}`, away = vids.reduce((k, v) => k + offLine(v).length, 0);
@@ -11238,6 +11252,16 @@ function renderBetaVids(){
     el.querySelector('.go').onclick = () => replicaChosen(b, kept.length === all.length ? null : kept.map(h => h.id.slice(ch.replica.prefix.length)));
     el.querySelector('.none').onclick = () => { for (const h of all) ch.left.add(h.id); drawBeta(); };
     el.querySelector('.cancel').onclick = () => { b.choose = null; drawBeta(); renderBetaVids(); $('#vback').onclick(); };
+  } else if (ch?.make) {
+    const all = chosenHolds(b), kept = all.filter(h => !ch.left.has(h.id)), lk = makeLook(b);
+    const rough = lk?.holds ? kept.filter(h => ['coarse', 'none'].includes(lk.holds[h.id]?.grade)).length : 0;
+    const say = !all.length ? '' : !lk ? 'Looking at how well the mesh shows them…' : lk.error ? `<span class="warn">${esc(lk.error)}</span>`
+      : rough ? `<span class="warn">${rough} of ${kept.length} ringed in orange</span>: the mesh is too coarse there to show the hold itself, only a bulge or a hollow. They can still be made.` : '';
+    el.innerHTML += `<div class="mkrow">${say ? `<div class="mknote meta">${say}</div>` : ''}<button class="sm go"${kept.length ? '' : ' disabled'}>${kept.length ? `Make ${kept.length === all.length ? n(all.length) : `${kept.length} of ${n(all.length)}`}…` : !ch.sets.size ? 'Tick a set or a video' : all.length ? 'Tap holds to put them back' : 'It has no holds on its line'}</button>
+      <button class="sm sec none"${all.length ? '' : ' disabled'} title="Leave every hold out, then tap the ones to make">Leave all out</button><button class="sm sec cancel">Cancel</button></div>`;
+    el.querySelector('.go').onclick = () => openMakeHolds(b, kept);
+    el.querySelector('.none').onclick = () => { for (const h of all) ch.left.add(h.id); drawBeta(); };
+    el.querySelector('.cancel').onclick = () => { b.choose = null; drawBeta(); renderBetaVids(); };
   } else if (ch) {
     const k = chosenHolds(b).filter(h => !ch.left.has(h.id)).length;
     el.innerHTML += `<button class="sm go"${k ? '' : ' disabled'}>${k ? `Capture ${n(k)}` : 'Tick a set of beta'}</button>`;
@@ -11288,13 +11312,14 @@ function renderBetaVids(){
   el.querySelectorAll('.bv[data-set]').forEach(row => {
     const id = row.dataset.set;
     row.onclick = ev => {
-      if (ch) { if (ev.target.tagName !== 'INPUT') return; ev.target.checked ? ch.sets.add(id) : ch.sets.delete(id); }
+      if (ch) { if (ev.target.tagName !== 'INPUT') return; makeOne(ch, ev.target.checked); ev.target.checked ? ch.sets.add(id) : ch.sets.delete(id); }
       else if (b.sid === id) { if (ev.target.closest('button, select, input')) return; b.sid = null; b.marked = []; b.sel = null; b.editSet = null; setMarking(false); rememberSet(b); }
       else chooseSet(id);
       drawBeta(); renderBetaVids();
     };
   });
   el.querySelector('.mstart')?.addEventListener('click', () => { b.merge = { sel: new Set(), anchor: null }; renderBetaVids(); });
+  el.querySelector('.mkstart')?.addEventListener('click', () => startMakeHolds(b));
   el.querySelector('.mcancel')?.addEventListener('click', () => { b.merge = null; renderBetaVids(); });
   el.querySelector('.mundo')?.addEventListener('click', () => mergeAction(b, { undo: b.mergeUndo.tag }));
   el.querySelector('.mdo')?.addEventListener('click', () => mergeVideos(b, [...mg.sel].flatMap(t => members[t].map(v => v.tag)), [...mg.sel].map(t => members[t][0])));
@@ -11331,7 +11356,7 @@ function renderBetaVids(){
   el.querySelectorAll('.bv[data-tag]:not([data-group])').forEach(row => {
     const tag = row.dataset.tag;
     row.querySelector('input')?.addEventListener('change', ev => {
-      if (ch) { ev.target.checked ? ch.sets.add('video:' + tag) : ch.sets.delete('video:' + tag); drawBeta(); return renderBetaVids(); }
+      if (ch) { makeOne(ch, ev.target.checked); ev.target.checked ? ch.sets.add('video:' + tag) : ch.sets.delete('video:' + tag); drawBeta(); return renderBetaVids(); }
       ev.target.checked ? b.shown.add(tag) : b.shown.delete(tag);
       if (!ev.target.checked && b.focus === tag) b.focus = null;
       drawBeta();
@@ -11596,7 +11621,7 @@ const CHOOSE = APP && new URLSearchParams(location.search).has('choose');
 function chosenHolds(b){
   const ch = b.choose, out = [], seen = new Set();
   for (const x of b.sets) if (ch.sets.has(x.id)) for (const h of x.holds) if (h.id && !seen.has(h.id)) { seen.add(h.id); out.push({ ...h, kind: 'marked' }); }
-  for (const v of b.found?.videos || []) if (ch.sets.has('video:' + v.tag)) for (const h of v.holds || []) if (!ch.replica || !h.off) out.push({ ...h, id: `${v.tag}/${h.id}`, kind: 'found' });
+  for (const v of b.found?.videos || []) if (ch.sets.has('video:' + v.tag)) for (const h of v.holds || []) if (!(ch.replica || ch.make) || !h.off) out.push({ ...h, id: `${v.tag}/${h.id}`, kind: 'found' });
   return out;
 }
 function appCapture(mid, focus){
@@ -11604,6 +11629,145 @@ function appCapture(mid, focus){
   if (window.BoulderMeshApp?.capture) window.BoulderMeshApp.capture(mid, json);
   else if (window.webkit?.messageHandlers?.bmCapture) window.webkit.messageHandlers.bmCapture.postMessage(JSON.stringify({ mesh: mid, focus }));
   else toast('Only the phone apps capture.', 4000);
+}
+// ---- a climb's holds as files to make (the list of beta's "Make holds…"): one set's or one video's holds chosen as for a
+// capture (b.choose, with make), those the mesh shows too coarsely ringed in orange (the server's look at each: a kit
+// asked for with check), then how they're to be made (openMakeHolds()) and the kit the server makes of them
+// (backend/holdsolid.py, holdkit.py): each hold's STL, all of them zipped with how to print or machine them, and, for a
+// print, a basket of them at a printing service and links that open one in a slicer
+const MAKE_ROUGH = '#ff9a1f';
+const mayMakeHolds = () => mayBeta() && !APP && !embedMode;
+const makeKey = ch => ch.sets.size === 1 ? [...ch.sets][0] : null;
+const makeAsk = key => key.startsWith('video:') ? { video: key.slice(6) } : { set: key };
+function makeOne(ch, ticked){      // one set or video at a time: its holds are one climb's
+  if (ch.make && ticked) { ch.sets.clear(); ch.left.clear(); }
+}
+function startMakeHolds(b){
+  const all = [...b.sets.filter(x => x.holds?.length).map(x => x.id), ...videoSets(b).map(x => x.id)];
+  const first = b.sid && all.includes(b.sid) ? b.sid : b.focus && all.includes('video:' + b.focus) ? 'video:' + b.focus : all.length === 1 ? all[0] : null;
+  b.choose = { sets: new Set(first ? [first] : []), left: new Set(), make: { looks: {} } };
+  b.marking = false; b.editSet = null; b.editVid = null;
+  betaVidsOpen = true; drawBeta(); renderBetaVids();
+}
+// How well the mesh shows the holds of the set or video ticked ({holds: {id: {grade, notes}}} or {error}); asked of the
+// server the first time, and undefined until it answers
+function makeLook(b){
+  const ch = b.choose, key = ch?.make && makeKey(ch);
+  if (!key) return null;
+  const looks = ch.make.looks;
+  if (!(key in looks)) {
+    looks[key] = undefined;
+    const prefix = key.startsWith('video:') ? key.slice(6) + '/' : '';
+    kitDone(b.mid, { ...makeAsk(key), check: true }, () => betaState === b && b.choose === ch)
+      .then(kit => { looks[key] = { holds: Object.fromEntries(kit.holds.map(h => [prefix + h.id, h.look])) }; }, e => { looks[key] = { error: e.message }; })
+      .then(() => { if (betaState === b && b.choose === ch) { drawBeta(); renderBetaVids(); } });
+  }
+  return looks[key];
+}
+// A kit asked for and waited for: the server's, once done. said(kit) hears how far it is; live() false stops the waiting
+async function kitDone(mid, ask, live, said){
+  let kit = await api(`/api/meshes/${mid}/holdkit`, { method: 'POST', json: ask });
+  for (;;) {
+    said?.(kit);
+    if (kit.status === 'done') return kit;
+    if (kit.status === 'failed') throw new Error(kit.error || 'it failed');
+    await new Promise(r => setTimeout(r, 1500));
+    if (!live()) throw new Error('stopped');
+    kit = await api(`/api/holdkits/${kit.id}`);
+  }
+}
+const kitMB = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} kB`;
+const leanSay = deg => Math.abs(deg) < 1 ? 'vertical' : `${Math.abs(deg).toFixed(0)}° ${deg > 0 ? 'overhanging' : 'slab'}`;
+function openMakeHolds(b, kept){
+  const dlg = $('#makedlg'), ch = b.choose, key = makeKey(ch);
+  if (!key || !kept.length) return;
+  const prefix = key.startsWith('video:') ? key.slice(6) + '/' : '', ids = kept.map(h => String(h.id).slice(prefix.length));
+  const all = chosenHolds(b).length, name = key.startsWith('video:') ? (b.found?.videos || []).find(v => 'video:' + v.tag === key) : b.sets.find(x => x.id === key);
+  const DEF = { print: { smooth: 0, edge: 3 }, wood: { smooth: 6, edge: 4, tool: 6.35 } };
+  dlg.innerHTML = `<h2>Make ${plural(ids.length, 'hold')}${name ? ` of ${esc(name.name || name.title || '')}` : ''}</h2>
+    <p class="note">Each comes as an STL file, in millimetres, lying on its flat back, with a hole for its bolt and one for a screw to stop it turning (two, where a climber can pull far from the bolt). With them: how to print or machine them so they take a climber, and where each goes on the wall.</p>
+    <div class="mkgrid">
+      <label>Made by <select class="how"><option value="print">3D printing</option><option value="wood">machining wood (CNC)</option></select></label>
+      <label title="Roughness finer than about this is smoothed away. For wood, 6 mm or more gives a hold like a wooden board's, not like the rock.">Smoothed over <input type="number" class="smooth" min="0" max="30" step="0.5"> mm</label>
+      <label class="edgel">Edges rounded to <input type="number" class="edge" min="0" max="20" step="0.5"> mm</label>
+      <label class="tooll" title="The ball-nose cutter that finishes it: no hollow in the hold is tighter than it">Cutter <input type="number" class="tool" min="0" max="25.4" step="0.05"> mm across</label>
+      <label title="How wide each hold is cut round its middle: as it's marked (150 mm where it isn't), or all this wide">Each <input type="number" class="across wide" min="60" max="300" step="5" placeholder="as marked"> mm across</label>
+      <label>Bolt <select class="bolt"><option value="3/8">3/8″ (US)</option><option value="M10">M10</option></select></label>
+      <label title="A cap head sits on a washer on a flat seat. A countersunk head's cone wedges its seat apart: fine in plywood, a risk in a print or along a board's grain.">Its head <select class="head"><option value="cap">cap head, on a washer</option><option value="countersunk">countersunk</option></select></label>
+      <label>Fixed by <select class="fixing"><option value="auto">a bolt, or screws where too thin</option><option value="bolt">a bolt, however thin</option><option value="screws">screws alone</option></select></label>
+      <label title="The climb's walls: one flat wall where its rock is flat enough, so the holds are turned to each other as on the rock; as few as it takes where it isn't. Its own rock: each hold as thin as can be, for a wall leaning as the rock round it does.">Backs cut for <select class="plane"><option value="climb">the climb's walls</option><option value="own">each hold's own rock</option></select></label>
+      <label title="The wall the holds are for, if it isn't as the rock leans: degrees past vertical (below zero for a slab). Each hold is cut so that on such a wall it's to gravity as on the rock, as far as a hold can be (20° off its own rock).">For a wall <input type="number" class="wall wide" min="-30" max="90" step="1" placeholder="as the rock"> ° overhanging</label>
+    </div>
+    <div class="row"><button class="go">Make ${ids.length === all ? 'them' : `${ids.length} of ${all}`}</button><button class="sec close">Close</button><span class="err"></span></div>
+    <div class="mkout"></div>`;
+  const q = c => dlg.querySelector(c), how = q('.how'), out = q('.mkout');
+  q('.bolt').value = imperial() ? '3/8' : 'M10';
+  const shown = () => {
+    const d = DEF[how.value];
+    q('.smooth').placeholder = d.smooth; q('.edge').placeholder = d.edge; q('.tool').placeholder = d.tool ?? '';
+    q('.tooll').hidden = how.value !== 'wood';
+    q('.edgel').firstChild.textContent = how.value === 'wood' ? 'Edges rounded to ' : 'Rim rounded to ';
+  };
+  how.onchange = shown; shown();
+  q('.close').onclick = () => dlg.close();
+  const num = c => q(c).value === '' ? null : +q(c).value;
+  let run = 0;
+  q('.go').onclick = async () => {
+    const mine = ++run, live = () => mine === run && dlg.open, err = q('.err');
+    const options = { how: how.value, smooth_mm: num('.smooth'), edge_mm: num('.edge'), tool_mm: how.value === 'wood' ? num('.tool') : null, across_mm: num('.across'),
+      bolt: q('.bolt').value, head: q('.head').value, fixing: q('.fixing').value, plane: q('.plane').value, wall_deg: num('.wall') };
+    err.textContent = ''; q('.go').disabled = true;
+    out.innerHTML = '<p class="note say">Asking…</p><progress max="1" value="0"></progress>';
+    try {
+      const kit = await kitDone(b.mid, { ...makeAsk(key), holds: ids.length === all ? null : ids, options }, live, k => {
+        if (!live() || k.status === 'done') return;
+        out.querySelector('.say').textContent = k.status === 'queued' ? 'Waiting its turn…' : `Making them: ${k.step || ''}`;
+        out.querySelector('progress').value = k.of ? (k.done || 0) / k.of : 0;
+      });
+      if (live()) out.innerHTML = kitHtml(kit);
+      wireKit(out, kit);
+    } catch (e) { if (live()) { out.innerHTML = ''; err.textContent = e.message === 'stopped' ? '' : `Could not make them: ${e.message}.`; } }
+    if (mine === run) q('.go').disabled = false;
+  };
+  dlg.onclose = () => { run++; };
+  dlg.showModal();
+}
+// A made kit: all of it to download, a basket at a printing service, what its walls are, then each hold with what to
+// know of it, its file, and the slicers that open it by its link
+function kitHtml(kit){
+  const made = kit.holds.filter(h => h.file), wood = kit.how === 'wood', density = wood ? 0.68 : 1.27, walls = kit.walls || [];
+  const wallSay = kit.options?.wall_deg != null ? `Cut for a wall ${leanSay(kit.options.wall_deg)}: on it each hold is to gravity as on the rock.`
+    : kit.options?.plane === 'own' ? 'Each hold is cut square to the rock round it: set each on a wall leaning as it says.'
+    : walls.length === 1 ? `One flat wall, ${leanSay(walls[0].overhang_deg)}: the plane that fits the rock round the climb's holds.`
+    : `The rock isn't flat enough for one wall: ${walls.length} walls (${walls.map(w => leanSay(w.overhang_deg)).join('; ')}).`;
+  const hold = h => {
+    const f = h.fix, notes = [...(h.look?.notes || []), ...(h.notes || []), ...(h.tilt?.limited ? [`its back wants a wall ${leanSay(h.overhang_deg)}: the rock round it is ${h.tilt.wanted_deg.toFixed(0)}° off its wall, more than a hold can be cut to`] : [])];
+    if (!h.file) return `<div class="mkhold"><div class="top"><b>${String(h.n).padStart(2, '0')} ${esc(h.role)}</b><span class="warn">not made: ${esc(h.error || '')}</span></div></div>`;
+    return `<div class="mkhold"><div class="top"><b>${String(h.n).padStart(2, '0')} ${esc(h.role)}</b>
+      <span>${h.mm.map(x => x.toFixed(0)).join(' × ')} mm, about ${Math.round(h.volume_cm3 * density)} g${wood ? '' : ' solid'}</span>
+      <small>${f.kind === 'bolt' ? `bolt${f.screws.length ? ` and ${f.screws.length > 1 ? `${f.screws.length} screws` : 'a screw'}` : ''}` : plural(f.screws.length, 'screw')}${walls.length > 1 ? ` · wall ${h.wall + 1}` : ''}</small>
+      <a href="${esc(h.url)}" download>STL <small>${kitMB(h.bytes)}</small></a>
+      ${h.open && !wood ? `<small>open in ${h.open.map(o => `<a href="${esc(o.url)}" title="Opens the file in ${esc(o.name)}, if it's installed on this computer">${esc(o.name)}</a>`).join(' · ')}</small>` : ''}</div>
+      ${notes.map(x => `<div class="warn">⚠ ${esc(x)}</div>`).join('')}</div>`;
+  };
+  const service = (kit.services || []).map(s => `<button class="sec order" data-service="${esc(s.id)}" title="Sends these holds' files to ${esc(s.name)}, a marketplace of printing services, and opens your basket there: pick the material, see printers' prices, and order">Order prints at ${esc(s.name)} ↗</button>`).join('');
+  return `<div class="row"><button class="dl" data-href="${esc(kit.zip_url)}">Download all (.zip, ${kitMB(kit.bytes)})</button>${service}<span class="err oerr"></span></div>
+    ${service ? `<p class="note">Ordering prints: ${esc(kit.services[0].say)}</p>` : wood ? '<p class="note">No machining service takes a file by a link yet: send the .zip to a CNC shop. Its README says the wood, the cutter and the finish.</p>' : ''}
+    <p class="note">${esc(wallSay)}${kit.scale_pct ? ` The rock's size is known to about ${kit.scale_pct.toFixed(0)}% either way, so these holds' size is too.` : ''} The .zip's README has how to ${wood ? 'machine' : 'print'} and fix them, and where each goes.</p>
+    ${kit.holds.map(hold).join('')}`;
+}
+function wireKit(out, kit){
+  out.querySelector('.dl')?.addEventListener('click', ev => { const a = document.createElement('a'); a.href = ev.currentTarget.dataset.href; a.download = ''; a.click(); });
+  out.querySelectorAll('.order').forEach(btn => btn.onclick = async () => {
+    const err = out.querySelector('.oerr'), tab = window.open('', '_blank');      // opened now, while the click counts as asking for it
+    err.textContent = ''; btn.disabled = true;
+    try {
+      const { url } = await api(`/api/holdkits/${kit.id}/order`, { method: 'POST', json: { service: btn.dataset.service } });
+      if (tab) { tab.opener = null; tab.location = url; }
+      else err.innerHTML = `<a href="${esc(url)}" target="_blank" rel="noopener">Your basket is ready: open it ↗</a>`;
+    } catch (e) { tab?.close(); err.textContent = `Could not send them: ${e.message}.`; }
+    btn.disabled = false;
+  });
 }
 function stopBeta(){
   if (!betaState) return;
@@ -13121,16 +13285,18 @@ function drawBeta(){
   const node = meshNode(), g = new THREE.Group();
   // the boulder's size as the view frames it (not stray pieces), in the units of the node the holds are in
   const unit = Math.max(...mainBox(current).getSize(new THREE.Vector3()).toArray()) / node.getWorldScale(new THREE.Vector3()).x;
-  const ring = (p, role, kind, dim = false) => {
-    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: RING[kind], color: ROLES[role].color, transparent: true, depthWrite: false,
+  const ring = (p, role, kind, dim = false, color = null) => {
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: RING[kind], color: color || ROLES[role].color, transparent: true, depthWrite: false,
       opacity: dim ? .25 : 1 }));
     sprite.userData = { beta: true, kind, role, at: new THREE.Vector3().fromArray(p), size: unit * HOLD_SIZE[kind], lift: unit * RING_LIFT };
     sprite.renderOrder = kind === 'marked' ? 4 : 3;
     g.add(sprite); return sprite;
   };
   if (betaState.choose) {     // each chosen hold, faint where it's left out: tapped to leave it out or put it back
-    const left = betaState.choose.left;
-    for (const h of chosenHolds(betaState)) if (!onHiddenFace(holdAt(h), node)) ring(holdAt(h), h.role || 'hand', h.kind, left.has(h.id)).userData.choice = h.id;
+    // those to be made that the mesh shows too coarsely to be more than a bulge (makeLook()): in orange, whatever their roles
+    const left = betaState.choose.left, look = betaState.choose.make ? makeLook(betaState)?.holds : null;
+    for (const h of chosenHolds(betaState)) if (!onHiddenFace(holdAt(h), node))
+      ring(holdAt(h), h.role || 'hand', h.kind, left.has(h.id), ['coarse', 'none'].includes(look?.[h.id]?.grade) ? MAKE_ROUGH : null).userData.choice = h.id;
     node.add(g);
     Object.assign(betaState, { group: g, node, rings: g.children.filter(o => o.isSprite), markers: [] });
     batchRings(betaState);

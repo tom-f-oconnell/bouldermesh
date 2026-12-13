@@ -209,7 +209,7 @@ STEPS = [
     Step("beta", "Beta (who climbed, where they held)", "beta", ["beta.find", "beta.analyse_video", "server.run_beta"], "server or machine",
          [YOLOX, RTMPOSE, Model("RTMDet-nano hand + RTMPose hand (close-ups)", "beta.HANDS"),
           Model("ORB matching of frames to the placed ones (OpenCV)", "beta.Matcher", tool=True)], in_turn=True,
-         feeds=["lines", "scale", "crop", "replica"], writes=["beta.json", "beta_poses.json"], tasks=["beta"],
+         feeds=["lines", "scale", "crop", "replica", "holdkit"], writes=["beta.json", "beta_poses.json"], tasks=["beta"],
          buttons=[Button("Find beta / Find again (viewer)", "site", "async function findBeta"),
                   Button("Find beta in all meshes not done", "admin", 'id="beta-all"', "beta-all"),
                   Button("Find beta in all (owner's Jobs)", "site", 'id="srv-beta-all"')],
@@ -238,6 +238,11 @@ STEPS = [
          buttons=[Button("Muscles (viewer)", "site", "musclebtn")]),
     Step("crop", "Climber crop of uploaded videos", "beta", ["videocrop.plan", "server.stream_worker"], "server",
          again=[Again("an uploaded video's beta", "server.crop_plans", "the streams' poll")]),
+    Step("holdkit", "Holds to print or machine", "beta", ["server.make_kit", "holdsolid.make", "holdkit.write"], "server",
+         [Model("the walls its holds' backs are cut for", "holdsolid.walls", tool=True),
+          Model("each hold a closed solid, with its bolt's and screws' holes", "holdsolid.solid", tool=True)], in_turn=True,
+         writes=["the kit: STLs, how to make them (holdkits/<key>/)"],
+         buttons=[Button("Make holds… (a mesh's list of beta)", "site", "mkstart")]),
 
     # ---- gyms
     Step("gymlook", "Gym look-over (walls and holds)", "gym", ["server.make_gym", "gyms.run", "gyms.look"],

@@ -100,6 +100,14 @@ identical runs, so anything from one or two seeds is only suggestive.
   - [Only some holds, and who sees a plan (2026-12-02)](#only-some-holds-and-who-sees-a-plan-2026-12-02)
   - [On T-nuts (`tnuts.py`, 2026-12-02)](#on-t-nuts-tnutspy-2026-12-02)
   - [Asked for from a mesh's card](#asked-for-from-a-meshs-card)
+- [Holds to print or machine (`backend/holdsolid.py`, `holdkit.py`)](#holds-to-print-or-machine-backendholdsolidpy-holdkitpy)
+  - [How a solid is made (`holdsolid.solid()`)](#how-a-solid-is-made-holdsolidsolid)
+  - [The plane a hold's back is cut on (`walls()`)](#the-plane-a-holds-back-is-cut-on-walls)
+  - [Fixing (`fixings()`)](#fixing-fixings)
+  - [Printing and wood: what the kit says, and from what](#printing-and-wood-what-the-kit-says-and-from-what)
+  - [Where the mesh is too coarse (`look()`)](#where-the-mesh-is-too-coarse-look)
+  - [Getting them made](#getting-them-made)
+  - [Who, and what isn't handled](#who-and-what-isnt-handled)
 - [Boards (`backend/boards.py`)](#boards-backendboardspy)
 - [Boards: the pilot (`experiments/boards`)](#boards-the-pilot-experimentsboards)
 - [Boards: test models from the pilot's footage (`experiments/boards`)](#boards-test-models-from-the-pilots-footage-experimentsboards)
@@ -5155,6 +5163,127 @@ on a mesh's card.
 - **Boards.** The menu lists the boards whose hold shapes have models (`models` in `/api/boards`). None has, so it's
   shown empty and says so. Nothing sets a climb on a board yet: that needs hold models, and a setter that picks from
   a board's fixed holes in place of putting holds anywhere.
+
+## Holds to print or machine (`backend/holdsolid.py`, `holdkit.py`)
+
+A climb's holds, cut from its rock's mesh as solids to make: 3D printed as the rock is, or machined in wood, smoother.
+Asked for from a mesh's list of beta (*Make holds…*), for one set's or one video's holds, any of them left out. The
+other use of a climb's holds, setting it from a gym's own holds, is
+[replicas](#replicas-of-outdoor-climbs-on-a-gyms-walls-backendreplicapy-grippy).
+
+Before this there was only `holddetail.solid()`, which closes a board hold's close-up scan for a board's maker to
+print. It cuts on the board's own plane and makes no bolt hole, so nothing of it could be offered for the rock.
+
+### How a solid is made (`holdsolid.solid()`)
+
+- **Cut.** The rock within the hold's radius (as marked; 75 mm where it isn't; or one width for all, `across_mm`) of
+  its middle, in the hold's frame: x right, y up the wall, z out, millimetres.
+- **Columns.** The cut is crossed by a line down each cell of a 1 mm grid (`columns()`), every crossing kept with
+  which way its face looks. From those: the top surface, and the hollows under lips (`surfaces()`).
+- **Field.** A grid of how far inside the solid each point is. A print keeps lips and the hollows under them. Wood is
+  the top surface alone (nothing a cutter coming straight down can't reach), smoothed, then a ball rolled under it
+  (no edge sharper than `edge_mm`) and over it (no hollow tighter than the cutter, `tool_mm`).
+- **Back.** Flat, on the wall's plane, at least `FLOOR_MM` (6 mm) under everything. Rock that falls more than 80 mm
+  below the hold's top (a lip's far side, a corner) is left flat there and said, rather than made a 150 mm wedge.
+- **Holes.** Taken out of the field: the bolt's, with its head's seat; the screws'; a small arrow in the back, up the
+  wall.
+- **Surface.** Marching tetrahedra over the field, so it's closed whatever the mesh was (holes, flipped faces, stray
+  sheets). Then made of fewer triangles within 0.04 mm (`glbpack.mjs --simplify`), tried three times at tighter
+  errors until it's still closed (`closed()`), as a simplifier can leave two sheets on one edge.
+
+A hold takes 2-5 s of one core (22 real holds: 95 s, on a busy machine). A kit is made on the server's own thread (`kit_worker()`, nice 19), one at a time.
+
+### The plane a hold's back is cut on (`walls()`)
+
+The first idea was one plane fitted to the whole climb, so the holds are to each other as on the rock. On the one real
+climb to hand (Zarzamora, Albarracín: a roof to a lip to a slab) the rock was 494 mm RMS off that plane, and the holds
+63° to 108° off it: each came out an 80-150 mm wedge, mostly not hold.
+
+So a climb gets *walls*: as few flat ones as it takes for every hold to be within `tilt_max_deg` (20°) of its wall.
+
+- **A hold's own rock** is the rock within 0.35 m of it, nearer counting more (`local_wall()`): the face it's on, not
+  the hold's own shape, which would tilt a jug's back to its lip.
+- **Walls** are groups of holds whose rock faces alike (spherical k-means, the fewest groups that do). Each wall's
+  plane is fitted to the rock round its holds. A flat climb gets one wall: the plane fitted to the climb, as first
+  meant. Zarzamora's videos get six or seven, from 63° overhanging to 81° of slab.
+- **Kept**: each hold's lean to gravity (it's cut for a wall leaning as its rock does), and the holds' places on each
+  wall (`at_mm`, in `layout.svg`). **Lost**, between walls: how the holds are turned to each other, which only a
+  wall with the rock's own corners would keep.
+- **`wall_deg`**: the wall the holds are for, where it isn't as the rock leans (a home wall at 40°). Each hold is
+  then cut so that on such a wall it's to gravity as on the rock, up to `tilt_max_deg` off its own rock: past that
+  its back would be a wedge. A hold limited so says what wall it wants.
+- **`plane: "own"`**: each hold square to its own rock, as thin as can be, for a wall leaning as it says.
+
+Not done: a plane turned by hand in the viewer. The options above cover what it would be used for; a hand-turned
+plane per hold is the next step if they turn out not to.
+
+### Fixing (`fixings()`)
+
+| | |
+|---|---|
+| Bolt | 3/8"-16 (hole 10.5 mm) or M10 (11 mm), into the wall's T-nut |
+| Head | Cap head on a washer, in a flat recess 22 mm across (default); or countersunk (82° / 90°), as Moon's wooden holds are |
+| Under the head | 13 mm or more (`SEAT_MM`); Atomik asks for 1/2" behind the washer |
+| Where | Within half the hold's radius of its middle (EN 12572-3's 3:1 lever), where the head sits under the surface and the surface is level |
+| Screw | A 5 mm hole with a countersink for a #8-#10 wood screw, to stop the hold turning: every bolted hold |
+| Second screw | On the bolt's other side, where a climber can pull more than 65 mm from the bolt (a hold 130 mm across or more, or a bolt off the middle), or the first had to go nearer the bolt than half that reach |
+| Too thin for a bolt | Screws alone, two or three, and said |
+| Torque | About 20 Nm (Rock City 20-25, Atomik 25-30 for polyurethane); over-tightening is how holds crack |
+
+The second screw's rule is a rough sum, not a test. A hard pull (1.8 kN) along the wall at 75 mm from the bolt turns the
+hold with about 135 N m. The bolt's clamp resists perhaps 100 N m by friction, and a screw 45 mm out perhaps 45 N m
+more. Past about 65 mm of reach one screw leaves little to spare; two, on opposite sides, also stop it rocking.
+
+### Printing and wood: what the kit says, and from what
+
+- **Print**: PETG (ASA outdoors), flat back on the bed, 100% rectilinear infill, 4 perimeters, 0.3 mm layers, fuzzy
+  skin outside. The settings are the kit's `print-settings.ini`, checked to load and slice in PrusaSlicer 2.7.4.
+- **The one break test** of printed holds (Mountain Project forum, thread 200377427): PETG crimps at 100% infill
+  broke at 11.6 kN on average, polyurethane ones of the same shape at 9.6 kN, and those printed the weak way at
+  about half.
+- **The load**: a 250 lb climber is 1.1 kN; a dynamic move peaks at 1.1-1.63 times body weight (1.8 kN);
+  EN 12572-3 tests a hold at 2.4 kN for a minute (2017; 1.5 kN in 2008), from -30 to +70 °C.
+- **Wood**: birch plywood, plies parallel to the wall (Moon's 2019 holds: 23, 35 and 50 mm, countersunk M10, a 5 mm
+  pinning screw), or poplar, cherry, maple; not oak. Defaults: smoothed over 6 mm, edges 4 mm, a 6.35 mm ball-nose
+  cutter (Tension rounds hangboard edges to 1/8"; board holds' edges are 3-10 mm).
+- **Not tested**: no hold from here has been made or loaded. The kit says so, and how to hang-test one near the
+  ground first.
+
+### Where the mesh is too coarse (`look()`)
+
+Each hold is graded by the rock's triangles round it: *fine* (edges 3 mm or less), *soft* (to 8 mm: no small edges),
+*coarse* (a bulge or a hollow, not the hold), or nothing there. Sizes with no measured scale are guessed and said.
+
+Coarse holds are made all the same: a bulge the right size in the right place is still something to set. They're
+ringed in orange while choosing (the page asks for a `check` kit first, which looks without making solids), listed
+with why in the dialog, and marked in the README. Most meshes from web video are soft or coarse; captures are finer.
+
+A kit's sizes are as good as the mesh's (`scale.json`'s low and high, said as a per cent).
+
+### Getting them made
+
+| Service | Link that brings the file | State |
+|---|---|---|
+| Craftcloud (printing marketplace) | `POST customer-api.craftcloud3d.com/configuration` with the files' URLs returns a basket's page | **Built**; the call was tried by hand (201, model fetched, in mm). Not yet from the live site |
+| OrcaSlicer, Cura | `orcaslicer://open?file=<url>`, `cura://open?file=<url>`, any host | Built; untried from the live site |
+| Bambu Studio | `bambustudio://open?file=<url>`, asks before an unknown host | Built; an STL by URL is untried |
+| PrusaSlicer | Opens links to Printables and Thingiverse only | Not offered |
+| Treatstock, i.materialise, Sculpteo | Upload APIs that need a key or a partner account | Not built |
+| Shapeways, Slant3D, JLC3DP, PCBWay, Xometry, Protolabs | No link that brings a file | Not built |
+| Wood (CNC) | None found: quotes are by hand. Craftcloud lists CNC in solid oak, the wrong wood, untried | Download only |
+
+The links need the site's public address (`SITE_URL`): a service fetches the file itself. A kit's files are at
+`/holdkits/<key>/<file>.stl`, the key a 24-digit HMAC of what was asked, so a link is its own permission and ends
+in `.stl` as slicers want. Kits nobody has read for 30 days are deleted (`prune_kits()`); asking again makes one again.
+
+### Who, and what isn't handled
+
+- **Who**: editors and accounts that accepted the terms (`USER_MAY`); one that isn't an editor may have three kits waiting at once. Not in the
+  phone apps. The mesh's size must be known.
+- STL only: no 3MF (a 3MF could carry the print settings; slicers' formats differ).
+- A hold's footprint is a disc. A long rail is cut off at the disc's edge, or made as two.
+- Walls are flat pieces with no plan of how they join; a gym's walls aren't matched to them (that's a replica's job).
+- A print's hollows under lips need supports from the bed; a hollow closed off inside isn't looked for.
 
 ## Boards (`backend/boards.py`)
 

@@ -109,6 +109,8 @@ import holdshapes  # noqa: E402
 import gymnames  # noqa: E402
 import describe as describe_mod  # noqa: E402
 import replica as replica_mod  # noqa: E402
+import holdsolid  # noqa: E402
+import holdkit  # noqa: E402
 import links as links_mod  # noqa: E402
 import thumbs as thumbs_mod  # noqa: E402
 import joinmodels  # noqa: E402
@@ -6255,6 +6257,185 @@ def replica_view(gid: str, pid: str) -> dict | None:
         got["board_library"] = [{"id": e["id"], "r_m": e.get("r_m"), "colours": e.get("colours"), "full": e.get("full"),
                                  "glb": f"/boards/{got['board']}/holds/{e['id']}.glb?v={int(e.get('model_v') or 1)}"} for e in holdlib.Library(bdir).holds if e["id"] not in gone]
     return got
+
+
+# ---------------------------------------------------------------------------------------------- holds to make
+# A climb's holds as solids to 3D print or machine in wood (holdsolid.py), and the kit of them to download or send to be
+# made (holdkit.py). Asked for from the viewer (its beta's "Make holds..."), made on a thread of its own, and kept in a
+# folder named by a key nobody can guess (it's made with the server's own secret), so that its files' links can be given
+# to a printing service or a slicer, which fetch them signed in as nobody. The same ask again finds the same kit.
+HOLDKITS = DATA / "holdkits"
+KITS_WAITING = 3        # kits an account that isn't an editor may have waiting at once
+KIT_DAYS = 30           # a kit nobody has asked for or read in this long is deleted: it's made again in seconds
+KIT_FILE = r"[a-z0-9][a-z0-9.-]{0,60}\.(stl|zip|txt|svg|json|ini)"
+_kits_wanted: "queue.Queue[str]" = queue.Queue()
+_kit_now: dict = {}
+_kits_lock = threading.Lock()
+
+
+def _kit_status(key: str) -> dict | None:
+    return _read_json(HOLDKITS / key / "status.json")
+
+
+def _kit_say(key: str, **kw) -> dict:
+    with _kits_lock:
+        got = {**(_kit_status(key) or {}), **kw}
+        tmp = HOLDKITS / key / "status.json.part"
+        tmp.write_text(json.dumps(got))
+        tmp.replace(HOLDKITS / key / "status.json")
+    return got
+
+
+def want_kit(mid: str, body: dict, by: str | None, owner: str | None = None) -> dict:
+    """Ask for a climb's holds as solids: {set | video, holds?: the ids of those wanted (all without), options?:
+    holdsolid.options()'s, check?: only how well the mesh shows each hold, no solids}. Returns the kit's status
+    ({id, status: "queued" | "making" | "done" | "failed", ...}), which make_kit() fills in: one asked for before, as
+    it is now, where nothing it's made from has changed.
+
+    Raises:
+        ValueError: no such set or video, a hold that isn't its, an option that isn't one, or the mesh's size isn't known.
+    """
+    set_id, video = body.get("set") or None, body.get("video") or None
+    if bool(set_id) == bool(video):
+        raise ValueError("give one of the mesh's sets of beta or videos")
+    size = metres_per_unit(mid)
+    if not size:
+        raise ValueError("the mesh's size isn't known, so neither is how big its holds are")
+    opts = holdsolid.options(body.get("options"))
+    holds, name = replica_holds(mid, set_id, video)
+    chosen = body.get("holds")
+    if chosen is not None:
+        if not isinstance(chosen, list) or not chosen or len(chosen) > 200:
+            raise ValueError("holds: the ids of the holds wanted")
+        chosen = sorted({str(x) for x in chosen})
+        if not set(chosen) <= {h["id"] for h in holds}:
+            raise ValueError("a hold asked for isn't one of the climb's")
+    row = q("SELECT filename FROM meshes WHERE id=?", mid, one=True)
+    f = MESHES / mid / ((row or {}).get("filename") or "mesh.glb")
+    ask = {"mesh": mid, "set": set_id, "video": video, "holds": chosen, "options": opts, "check": bool(body.get("check")),
+           "v": [holdsolid.VERSION, holdkit.VERSION], "size": round(size, 6),
+           "file": [glbpack.stamp(x) if x.is_file() else None for x in (f, MESHES / mid / "cleanup.json")],
+           "at": [[h["id"], h.get("role"), [round(float(x), 5) for x in h["p"]], h.get("r_m")] for h in holds]}
+    key = hmac.new(photo_key(), json.dumps(ask, sort_keys=True).encode(), hashlib.sha256).hexdigest()[:24]
+    had = _kit_status(key)
+    if had and had.get("status") in ("queued", "making", "done"):
+        return _kit_say(key, read=time.time())
+    (HOLDKITS / key).mkdir(parents=True, exist_ok=True)
+    (HOLDKITS / key / "ask.json").write_text(json.dumps(ask))
+    got = _kit_say(key, id=key, status="queued", asked=time.time(), read=time.time(), by=by, owner=owner, mesh=mid, name=name, how=opts["how"],
+                   check=ask["check"], error=None)
+    _kits_wanted.put(key)
+    return got
+
+
+def make_kit(key: str) -> dict:
+    """Make a kit asked for (want_kit()) and keep it: done, or failed with why."""
+    ask, began = _read_json(HOLDKITS / key / "ask.json"), time.time()
+    if not ask:
+        return _kit_say(key, status="failed", error="what was asked for is gone")
+    mid = ask["mesh"]
+    try:
+        holds, name = replica_holds(mid, ask.get("set"), ask.get("video"))
+        size = metres_per_unit(mid)
+        if not size:
+            raise ValueError("the mesh's size isn't known, so neither is how big its holds are")
+        _kit_say(key, status="making", step="reading the mesh")
+        V, F = gyms_mod.read_mesh(MESHES / mid, lean=True)
+        of = len(ask["holds"] or holds)
+        made = holdsolid.make(V, F, holds, size, ask["options"], chosen=ask["holds"], solids=not ask["check"], where=HOLDKITS / key,
+                              progress=lambda k, n: _kit_say(key, step=f"hold {min(k + 1, n)} of {n}" if k < n else "packing them", done=k, of=of))
+        del V, F
+        sized = scale_mod.load(MESHES / mid) or {}
+        low, high = sized.get("low"), sized.get("high")
+        about = {"name": name, "link": f"{SITE_URL}/m/{mid}" if SITE_URL else None,
+                 "scale_pct": round(50 * (high - low) / size, 1) if isinstance(low, (int, float)) and isinstance(high, (int, float)) and high > low else None}
+        if ask["check"]:
+            kept = holdkit.plain(made)
+        else:
+            if not any("error" not in h for h in made["holds"]):
+                raise ValueError(made["holds"][0]["error"] if len(made["holds"]) == 1 else "the mesh shows none of those holds")
+            kept = holdkit.write(HOLDKITS / key, made, ask["options"], about)
+        return _kit_say(key, **kept, status="done", step=None, name=name, scale_pct=about["scale_pct"], options=ask["options"],
+                        took_s=round(time.time() - began, 1))
+    except (ValueError, MemoryError) as e:
+        return _kit_say(key, status="failed", error=str(e))
+    except Exception as e:  # noqa: BLE001 - whoever asked is told, whatever it was
+        print(f"hold kit {key} of mesh {mid} failed ({type(e).__name__}: {e})\n{traceback.format_exc()}", flush=True)
+        return _kit_say(key, status="failed", error=f"{type(e).__name__}: {e}")
+
+
+def prune_kits() -> int:
+    """Delete the kits nobody has asked for or read in KIT_DAYS: how many."""
+    gone = 0
+    for d in HOLDKITS.iterdir() if HOLDKITS.is_dir() else ():
+        got = _read_json(d / "status.json") or {}
+        last = max(got.get("read") or 0, got.get("asked") or 0) or d.stat().st_mtime
+        if re.fullmatch(r"[0-9a-f]{24}", d.name) and got.get("status") in ("done", "failed", None) and time.time() - last > KIT_DAYS * 86400:
+            shutil.rmtree(d, ignore_errors=True)
+            gone += 1
+    return gone
+
+
+def kit_worker() -> None:
+    """Makes the kits asked for, one at a time, at the lowest CPU priority; those a restart left unmade first."""
+    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
+    for d in sorted(HOLDKITS.iterdir()) if HOLDKITS.is_dir() else ():
+        if (_read_json(d / "status.json") or {}).get("status") in ("queued", "making"):
+            _kits_wanted.put(d.name)
+    pruned = 0.0
+    while True:
+        key = _kits_wanted.get()
+        ok = False
+        try:
+            use_processing_cores()
+            _kit_now.update(mid=(_kit_status(key) or {}).get("mesh"))
+            ok = make_kit(key).get("status") == "done"
+            if time.time() - pruned > 86400:
+                pruned = time.time()
+                prune_kits()
+        except Exception as e:  # never let the thread die
+            print(f"hold kit {key} failed ({type(e).__name__}: {e})", flush=True)
+        _kit_now.clear()
+        HOLDKIT_WORK.ended(ok)
+
+
+def kit_view(key: str, base: str = "") -> dict | None:
+    """A kit's status for the page: with each made hold's file's link ("url"), the .zip's, and the links slicers open a
+    file by ("open": holdkit.slicer_links(), where the site has a public address for them to fetch from)."""
+    got = _kit_status(key)
+    if not got:
+        return None
+    if got.get("status") == "done" and not got.get("check"):
+        got["zip_url"] = f"/holdkits/{key}/{got['zip']}"
+        for h in got.get("holds") or []:
+            if h.get("file"):
+                h["url"] = f"/holdkits/{key}/{h['file']}"
+                if base.startswith("https://"):
+                    h["open"] = holdkit.slicer_links(base + h["url"])
+        got["services"] = ([{"id": "craftcloud", "name": "Craftcloud", "say": holdkit.SERVICE_SAY}] if base.startswith("https://") and got.get("how") == "print" else [])
+    return {k: v for k, v in got.items() if k not in ("by", "owner")}
+
+
+def order_kit(key: str, body: dict, base: str) -> dict:
+    """Put a kit's holds (or those of its numbers given: "holds") in a basket at a printing service ("service":
+    "craftcloud"), which fetches each file from its link here: {"url": the basket's page}.
+
+    Raises:
+        ValueError: no such kit or service, nothing to send, the site has no public address, or the service refused.
+    """
+    got = _kit_status(key)
+    if not got or got.get("status") != "done" or got.get("check"):
+        raise ValueError("no such kit")
+    if body.get("service") != "craftcloud":
+        raise ValueError("service: craftcloud")
+    if not base.startswith("https://"):
+        raise ValueError("the site has no public address for the service to fetch the files from")
+    want = body.get("holds")
+    files = [h["file"] for h in got.get("holds") or [] if h.get("file") and (want is None or h.get("n") in want)]
+    if not files:
+        raise ValueError("no holds to send")
+    _kit_say(key, read=time.time())
+    return {"url": holdkit.craftcloud([f"{base}/holdkits/{key}/{f}" for f in files])}
 
 
 def mesh_heading(mid: str) -> dict | None:
@@ -20656,6 +20837,8 @@ USER_MAY = (("POST", r"/api/meshes/[0-9a-f]+/beta/sets"), ("PATCH", r"/api/meshe
             ("POST", r"/api/meshes/[0-9a-f]+/scene"),
             # a climb set in a gym it may see, from a mesh it may see (the card's button: one plan at a time is made)
             ("POST", r"/api/gyms/[0-9a-f]{8}/replicas"), ("POST", r"/api/gyms/[0-9a-f]{8}/replicas/[0-9a-f]{8}/share"),
+            # a climb's holds of a mesh it may see as solids to print or machine (want_kit()), and sent to be printed
+            ("POST", r"/api/meshes/[0-9a-f]+/holdkit"), ("POST", r"/api/holdkits/[0-9a-f]{24}/order"),
             ("DELETE", r"/api/projects/[0-9a-f]+"), ("POST", r"/api/submissions/[0-9a-f]+/(approve|decline)"),
             # a large file of its own (a video, from the Upload tab) sent in parts, for the request that adds it to name
             ("POST", r"/api/uploads"), ("POST", r"/api/uploads/[0-9a-f]{12}"),
@@ -24857,6 +25040,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(described_view(m[1], (qs.get("set") or [None])[0], (qs.get("video") or [None])[0]))
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
+            m = re.fullmatch(r"/holdkits/([0-9a-f]{24})/(" + KIT_FILE + ")", p)
+            if m:   # a file of a kit of holds to make: for whoever has its link (a printing service or a slicer, too)
+                f = HOLDKITS / m[1] / m[2]
+                if m[2] in ("status.json", "ask.json") or not f.is_file():
+                    return self.send_json({"error": "not found"}, 404)
+                return self.send_file(f, download=True, cache="private, max-age=3600")
+            m = re.fullmatch(r"/api/holdkits/([0-9a-f]{24})", p)
+            if m:   # a kit of holds to make, as far as it's made: for whoever has its key
+                got = kit_view(m[1], SITE_URL or "")
+                if got and got.get("status") == "done":
+                    _kit_say(m[1], read=time.time())
+                return self.send_json(got) if got else self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/replicas(?:/([0-9a-f]{8}))?", p)
             if m:   # the climbs set in a gym (without their holds), or one of them
                 if self.gym_closed(m[1]) or not gym_view(m[1], gym_seen_by(self.who(), self.is_editor(), m[1])):
@@ -25822,6 +26017,23 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "not found"}, 404)
                 try:
                     return self.send_json(describe_hold(m[1], self.read_json(), self.who()))
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/holdkit", p)
+            if m:   # {set | video, holds?, options?, check?}: a climb's holds as solids to make (made in the background: want_kit())
+                if not (MESHES / m[1]).is_dir() or self.unseen(m[1]):
+                    return self.send_json({"error": "no such mesh"}, 404)
+                if not self.is_editor() and sum(1 for k in list(_kits_wanted.queue) if (_kit_status(k) or {}).get("by") == me.get("name")) >= KITS_WAITING:
+                    return self.send_json({"error": f"{KITS_WAITING} of yours are waiting to be made already: try again once one is done"}, 429)
+                try:
+                    got = want_kit(m[1], self.read_json(), me.get("name"), me.get("id"))
+                    return self.send_json(kit_view(got["id"], SITE_URL or ""), 201)
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+            m = re.fullmatch(r"/api/holdkits/([0-9a-f]{24})/order", p)
+            if m:   # {service, holds?}: a kit's holds put in a basket at a printing service: its page (order_kit())
+                try:
+                    return self.send_json(order_kit(m[1], self.read_json(), SITE_URL or ""))
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/replicas", p)
@@ -28686,6 +28898,7 @@ GYMLOOK_WORK = background.queue("gymlook", "Big gym captures' walls and holds, o
 DETAIL_WORK = background.queue("details", "Boards' holds in full detail, on machines",
                                lambda: {"waiting": len(_details_queued), "running": _work_named(_detail_now)})
 REPLICA_WORK = background.queue("replicas", "Climbs set in gyms", lambda: {"waiting": _replicas_wanted.qsize(), "running": _work_named(_replica_now)}, "plan")
+HOLDKIT_WORK = background.queue("holdkits", "Holds to print or machine", lambda: {"waiting": _kits_wanted.qsize(), "running": _work_named(_kit_now)}, "kit")
 THUMB_WORK = background.queue("thumbs", "Meshes' pictures", _thumb_left)
 SKYLINE_WORK = background.queue("skyline", "Which way meshes face, from skylines", _skyline_left)
 SCENERY_WORK = background.queue("scenery", "Captures' scenery, on machines", _scenery_left, "capture")
@@ -30174,6 +30387,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     want_shapes()
     threading.Thread(target=gyms_existing, daemon=True, name="gyms-existing").start()
     threading.Thread(target=replica_worker, daemon=True, name="replicas").start()
+    threading.Thread(target=kit_worker, daemon=True, name="hold-kits").start()
     threading.Thread(target=skyline_worker, daemon=True).start()
     threading.Thread(target=adopt_old_pools, daemon=True).start()
     threading.Thread(target=retire_all_covered, daemon=True, name="retire-covered").start()

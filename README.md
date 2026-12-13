@@ -20,6 +20,7 @@ of a boulder (source-page photos, beta video frames).
 - [Beta: hold detection](#beta-hold-detection)
   - [Climbs' lines](#climbs-lines)
   - [Climbers' bodies](#climbers-bodies)
+  - [A climb's holds, to print or machine](#a-climbs-holds-to-print-or-machine)
 - [How big a boulder is](#how-big-a-boulder-is)
 - [Real photogrammetry](#real-photogrammetry)
 - [Phone apps](#phone-apps)
@@ -93,6 +94,7 @@ flowchart TB
     bodies["Climbers' bodies"]
     effort["Muscles (effort)"]
     crop["Climber crop of uploaded videos"]
+    holdkit["Holds to print or machine"]
   end
   subgraph st_gym["Gyms"]
     gymlook["Gym look-over (walls and holds)"]
@@ -136,6 +138,7 @@ flowchart TB
   beta --> scale
   beta --> crop
   beta --> replica
+  beta --> holdkit
   lines --> bodies
   bodies --> effort
   gymlook --> boardlook
@@ -173,6 +176,7 @@ flowchart TB
   click bodies href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Climbers' bodies: its models and what starts it" _top
   click effort href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Muscles (effort): its models and what starts it" _top
   click crop href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Climber crop of uploaded videos: its models and what starts it" _top
+  click holdkit href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Holds to print or machine: its models and what starts it" _top
   click gymlook href "https://github.com/tom-f-oconnell/bouldermesh#stage-gym" "Gym look-over (walls and holds): its models and what starts it" _top
   click boardlook href "https://github.com/tom-f-oconnell/bouldermesh#stage-gym" "Board look-up: its models and what starts it" _top
   click boardholds href "https://github.com/tom-f-oconnell/bouldermesh#stage-gym" "Board holds identified: its models and what starts it" _top
@@ -610,6 +614,12 @@ _machine_`"]
 _server_`"]
   crop["`Climber crop of uploaded videos
 _server_`"]
+  subgraph holdkit["`Holds to print or machine
+_server_`"]
+    holdkit_m0["the walls its holds' backs are cut for"]
+    holdkit_m1["each hold a closed solid, with its bolt's and screws' holes"]
+    holdkit_m0 --> holdkit_m1
+  end
   texture["Texture (first) (Making the mesh)"]
   scale["Size (scale) (Measuring it)"]
   copies["Viewing copies (What the viewer loads)"]
@@ -620,13 +630,14 @@ _server_`"]
   beta --> scale
   beta --> crop
   beta --> replica
+  beta --> holdkit
   lines --> bodies
   bodies --> effort
   classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
   classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
   classDef away fill:none,stroke:#888,stroke-dasharray:4 3
   class beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1 ml
-  class beta_m3,bodies_m2 tool
+  class beta_m3,bodies_m2,holdkit_m0,holdkit_m1 tool
   class copies,replica,scale,texture away
 ```
 
@@ -656,13 +667,16 @@ flowchart LR
   effort_b0(["Muscles (viewer) · site"]) --> effort
   crop["Climber crop of uploaded videos"]
   crop_a0{{"an uploaded video's beta"}} -.->|"the streams' poll"| crop
+  holdkit["Holds to print or machine"]
+  holdkit_b0(["Make holds… (a mesh's list of beta) · site"]) --> holdkit
   beta ==> lines
   beta ==> crop
+  beta ==> holdkit
   lines ==> bodies
   bodies ==> effort
   classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
   classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
-  class beta_b0,beta_b1,beta_b2,lines_b0,bodies_b0,bodies_b1,bodies_b2,effort_b0 button
+  class beta_b0,beta_b1,beta_b2,lines_b0,bodies_b0,bodies_b1,bodies_b2,effort_b0,holdkit_b0 button
   class beta_a0,beta_a1,beta_a2,lines_a0,lines_a1,lines_a2,bodies_a0,bodies_a1,bodies_a2,bodies_a3,crop_a0 event
 ```
 
@@ -934,6 +948,12 @@ _machine_`"]
 _server_`"]
     crop["`Climber crop of uploaded videos
 _server_`"]
+    subgraph holdkit["`Holds to print or machine
+_server_`"]
+      holdkit_m0["the walls its holds' backs are cut for"]
+      holdkit_m1["each hold a closed solid, with its bolt's and screws' holes"]
+      holdkit_m0 --> holdkit_m1
+    end
   end
   subgraph st_gym["Gyms"]
     direction TB
@@ -1007,6 +1027,7 @@ _machine_`"]
   beta --> scale
   beta --> crop
   beta --> replica
+  beta --> holdkit
   lines --> bodies
   bodies --> effort
   gymlook --> boardlook
@@ -1021,7 +1042,7 @@ _machine_`"]
   classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
   classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
   class filter_m1,masks_m0,mapping_m1,join_m1,texture_m0,texture_m1,texture_m2,scale_m0,scale_m1,scale_m2,facing_m0,retexture_m0,retexture_m1,retexture_m2,splat_m1,beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1,makers_m0,detail_m0,detail_m1 ml
-  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m0,dense_m0,dense_m1,texture_m3,texture_m4,retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,splat_m2,beta_m3,bodies_m2,gymlook_m0,gymlook_m1,gymlook_m2,gymlook_m3,boardlook_m0,replica_m0,replica_m1,detail_m2 tool
+  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m0,dense_m0,dense_m1,texture_m3,texture_m4,retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,splat_m2,beta_m3,bodies_m2,holdkit_m0,holdkit_m1,gymlook_m0,gymlook_m1,gymlook_m2,gymlook_m3,boardlook_m0,replica_m0,replica_m1,detail_m2 tool
 ```
 
 </details>
@@ -1056,6 +1077,7 @@ Where each runs (a machine: `remote_job.py --task ...`), and what it writes:
 | Climbers' bodies | machine (`--task body`) | `body.json`, `body-<go>.json`, `sam-<go>.json.gz` |
 | Muscles (effort) | server | `effort/<go>.json` |
 | Climber crop of uploaded videos | server | (in its record) |
+| Holds to print or machine | server | `the kit: STLs, how to make them (holdkits/<key>/)` |
 | Gym look-over (walls and holds) | server (gyms' thread), or machine when too big (`--task gymlook`) | `gymholds.json`, `the gym's library and walls (gyms/<id>/)` |
 | Board look-up | server (gyms' thread) | `which board a capture is (boards' records)` |
 | Board holds identified | server (gyms' thread) | `the board's library (boards/<family>/)` |
@@ -1825,6 +1847,34 @@ login`): `model.ckpt`, `model_config.yaml`, `assets/mhr_model.pt` and `LICENSE`.
 goes, and any that failed), a `body-<key>.json` for each go with a `sam-<key>.json.gz` (what its frames showed: SAM's
 bodies and the frames' cameras, about 300 KB), and `body.log`. How it's worked out is in
 [design.md](design.md#climbers-bodies-backendbodypy).
+
+### A climb's holds, to print or machine
+
+A climb's holds can be had as files to make (`backend/holdsolid.py`, `holdkit.py`): each hold cut from the rock as an
+STL in millimetres, lying on its flat back, with a hole for a 3/8" or M10 bolt into a T-nut and one or two for screws
+that stop it turning.
+
+- **Asking** (anyone signed in): a mesh's list of beta has *Make holds…*, where the mesh's size is known. Tick a set
+  or a video, tap any hold to leave it out, then *Make…*. Holds the mesh shows too coarsely are ringed in orange and
+  said, and made all the same.
+- **3D printing**: the holds as the rock is, lips and all. The kit's README has the plastic, the settings (also as
+  `print-settings.ini` for PrusaSlicer) and how strong to expect them. *Order prints at Craftcloud* puts the files in
+  a basket there; each hold also opens in OrcaSlicer, Cura or Bambu Studio by a link.
+- **Wood (CNC)**: smoother, like a wooden board's holds: nothing a cutter coming straight down can't reach, every edge
+  rounded. *Smoothed over*, *Edges rounded to* and *Cutter* set how much. Download only: no machining service takes
+  a file by a link.
+- **Their backs** are cut for *the climb's walls*: one flat wall where the rock is flat enough, as few as it takes
+  where it isn't. *For a wall … ° overhanging* cuts them for a wall of your own angle; *each hold's own rock* makes
+  each as thin as can be.
+- **What you get**: *Download all* (a .zip of the STLs, `README.txt`, `layout.svg` of where each goes on its wall, and
+  `holds.json`), or each STL alone.
+
+**No hold from here has been load tested.** The kit says how to test one near the ground before trusting it.
+
+From a shell: `python3 backend/holdsolid.py <mesh folder> --video <tag> <out folder>` (or `--set <id>`; `--wood`,
+`--smooth`, `--edge`, `--tool`, `--across`, `--wall`, `--plane own`, `--bolt M10`, `--head countersunk`, `--holds a,b`).
+[design.md](design.md#holds-to-print-or-machine-backendholdsolidpy-holdkitpy) has how the solids are made, where the
+settings are from, which services were looked at, and what isn't handled.
 
 ## How big a boulder is
 
@@ -3177,6 +3227,10 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
     GET /api/submissions · POST /api/submissions/{id}/approve|decline   what accounts added, for the owner and moderators
     POST /api/meshes/{id}/beta/sets {name, climb, author, from, shared, anon}   a new set of beta: blank, or from {set} or {video}; an account's one a climb
     PATCH|DELETE /api/meshes/{id}/beta/sets/{set}       its name, climb, author, holds ([{id, p, role, r_m}]), shared or anon; or gone
+    POST /api/meshes/{id}/holdkit {set | video, holds?, options?, check?}   its holds as solids to print or machine (holdsolid.options()); check: only how well the mesh shows each
+    GET  /api/holdkits/{key}                            a kit: status, step, walls, holds (size, fixing, warnings, url), zip_url, services
+    POST /api/holdkits/{key}/order {service: "craftcloud", holds?}   its files in a basket at a printing service: {url}
+    GET  /holdkits/{key}/{file}                         a kit's file: a hold's .stl, or all of it as a .zip
     POST /api/meshes/{id}/scale                         find its size (scale.json: metres per unit, and each estimate)
     POST /api/meshes/scale-all {again}                  size every reconstructed mesh not yet sized, or all of them
     GET|POST|DELETE /api/meshes/{id}/cleanup · PATCH /api/meshes/{id}/cleanup {removed} · GET /meshes/{id}/mesh.glb?cleaned=1
@@ -3348,6 +3402,8 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
     python3 tests/test_replica.py     # offline: a made-up climb set in a made-up gym, anywhere and with only the holds on the wall; over a lip; unseen, described and part-guessed holds
     python3 tests/test_replica_server.py  # offline: a climb set in a fixture gym by the server, asked for and read as its page does; holds described by hand; some holds; sharing
     python3 tests/test_tnuts.py       # offline: T-nuts and a hold's bolt hole found in made-up photos of a wall
+    python3 tests/test_holdsolid.py   # offline: holds as solids to print or machine: closed, to size, bolt and screw holes, wood smoother with no undercut, walls, coarse mesh said
+    python3 tests/test_holdkit_server.py  # offline: a kit of holds asked of the server, made, read and downloaded; a check; sent to a (stood-in) printing service; old kits deleted
     python3 tests/test_api.py         # spins up the server on a free port, runs the whole flow incl. a harvest job
     python3 tests/test_public.py      # the editing token and read-only modes, other sites' pages refused, the page's policy and headers, what's served how
     python3 tests/test_links.py       # offline: the names in climbs' and boulders' links, clashes, renames, deleted meshes
