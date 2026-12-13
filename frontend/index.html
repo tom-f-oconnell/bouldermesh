@@ -1432,7 +1432,7 @@ const isDraftOnly = s => !!s && String(s.id).startsWith('local-');
 // sets of beta, what it adds on the Upload tab (a project of its own: made, its photos and videos sent, in parts if
 // large, its mesh asked for, its area chosen, whom it's shown to, or deleted), its own upload's mesh edited, a replica
 // set, and uploads it may approve
-const accountMay = url => /^\/api\/account\//.test(url) || (!!account && /^\/api\/(meshes\/[0-9a-f]+\/(beta\/sets(\/|$)|(beta\/merge|scene|holdkit|cleanup(\/edit|\/undo|\/claim)?|heading|lines\/[0-9a-f]+|links(\/[0-9a-f]+)?)(\?|$))|projects(\/[0-9a-f]+(\/(photos|capture|capture\/points|capture\/log|capture\/crash|reconstruct|scenery|scenery\/done|area|gym|clips|photos-public|grants))?)?(\?|$)|gyms\/[0-9a-f]{8}\/replicas(\/[0-9a-f]{8}\/share)?(\?|$)|holdkits\/[0-9a-f]{24}\/order(\?|$)|submissions\/[0-9a-f]+\/(approve|decline)(\?|$)|uploads(\/[0-9a-f]+)?(\?|$))/.test(url));
+const accountMay = url => /^\/api\/account\//.test(url) || (!!account && /^\/api\/(meshes\/[0-9a-f]+\/(beta\/sets(\/|$)|(beta\/merge|scene|cleanup(\/edit|\/undo|\/claim)?|heading|lines\/[0-9a-f]+|links(\/[0-9a-f]+)?)(\?|$))|projects(\/[0-9a-f]+(\/(photos|capture|capture\/points|capture\/log|capture\/crash|reconstruct|scenery|scenery\/done|area|gym|clips|photos-public|grants))?)?(\?|$)|gyms\/[0-9a-f]{8}\/replicas(\/[0-9a-f]{8}\/share)?(\?|$)|submissions\/[0-9a-f]+\/(approve|decline)(\?|$)|uploads(\/[0-9a-f]+)?(\?|$))/.test(url));
 // the server's renderer drawing a mesh's picture (backend/thumbs.py), at /m/<id>?thumb=auto or ?thumb=<a camera, as
 // JSON>: the view alone, its whole size, with no controls, notes or reports, from its preview copy without a splat
 const thumbMode = new URLSearchParams(location.search).get('thumb'), thumbFit = !!new URLSearchParams(location.search).get('fit');
@@ -5306,7 +5306,10 @@ function applySplatTune(){
   u.farA.value = tune('far') ? tune('farA') : 1e9; u.farB.value = tune('far') ? Math.max(tune('farB'), tune('farA') + 1e-3) : 2e9;
 }
 function showSplatTune(){
-  const on = !!current && !thumbMode && isOwner();      // not before a mesh is shown, which is also before statusCache is declared
+  // not before a mesh is shown, which is also before statusCache is declared; only for a mesh with a splat (a poor one
+  // too: its tick is here), while the Splat setting is on
+  const has = m => !!m?.splat || m?.splat_poor != null;
+  const on = !!current && !thumbMode && isOwner() && splatOn && has(meshesById[shownMesh]);
   $('#splattune').hidden = !on;
   if (!on) return;
   placeSplatTune();
@@ -6860,7 +6863,7 @@ async function startTiles(d){
   if (!d.released && holdBack()) d.released = 'background';      // (hidden since it was asked for)
   const removed = pieces?.id === d.id && !pieces.deleted ? new Set(pieces.record?.removed || []) : null;
   // (away: a hidden tab's, let go but the root: releaseTiles(); or opened in the background, held back: holdBack())
-  tiling = { d, rec, nodes, maps: new Map(), shown: new Set(), cut: [], loading: 0, timer: 0, removed: removed?.size ? removed : null, away: !!d.released,
+  tiling = { d, rec, nodes, maps: new Map(), sizes: new Map(), sizeGuess: sizeGuess(d), shown: new Set(), cut: [], loading: 0, texComing: 0, timer: 0, removed: removed?.size ? removed : null, away: !!d.released,
              stamp: removed?.size ? pieces.record?.stamp : null,
              incoming: 0, began: performance.now(), stats: { loaded: 0, failed: 0, dropped: 0, peak: 0, fetched: 0, ms: [], held: 0, sent: 0 },
              moves: 0, movedAt: performance.now(), q: tileQualityStart(),
@@ -7018,14 +7021,31 @@ function tileCut(){
     const err = Math.max(n.error, texel) * scale * perUnit / dist;
     return { n, seen, dist, facing, err, px: n.box.getSize(new THREE.Vector3()).length() * scale * perUnit / dist };
   };
-  // a leaf's share of the room for the textures it shows stays its own once it's come (n.gpu is its faces alone): left
-  // out then, the leaves' textures had no room and stayed blurred
-  // the leaves' textures: as much as the view last wanted of them (leafTextures()), up to TILE_TEX_MOST of the room,
-  // ahead of more faces; until that's known, TILE_LEAF_TEX a leaf's face
-  const texKnown = st.texWant != null;
-  const cost = n => (n.gpu || n.faces * TILE_FACE_BYTES + (n.texture ? tileSide(st, n) ** 2 * 16 / 3 : 0))
-    + (n.texture || texKnown ? 0 : n.faces * TILE_LEAF_TEX);
-  const room = tileRoom() - (texKnown ? Math.min(st.texWant, TILE_TEX_MOST * tileRoom()) : 0);
+  // The leaves' textures this cut would want (leafTextures()' sizes for it), up to TILE_TEX_MOST of the room, ahead of
+  // more faces: each leaf's pieces' as known once it's come (kept when it's let go), till then as much a face as those
+  // known took in the cut before (TILE_LEAF_TEX at first). A texture not yet come is taken to be of the mesh's textures'
+  // middling size.
+  // Reckoned from the cut before, the room for faces changed as the textures came and went: the cut swung between finer
+  // and coarser tiles, letting go of those it fetched again, the view sharpening and falling back over and over, as the
+  // Crack froze a laptop's tab (Dec 13, 2026)
+  const cost = n => n.gpu || n.faces * TILE_FACE_BYTES + (n.texture ? tileSide(st, n) ** 2 * 16 / 3 : 0);
+  const R = tileRoom(), texMost = TILE_TEX_MOST * R, sides = new Map(), rate = st.texRate || TILE_LEAF_TEX;
+  let guess = 0, tex = 0, knownFaces = 0;
+  const texFor = (xs, into) => {      // the textures' bytes with the leaves xs in the cut too (their sizes into into)
+    let g = guess, t = tex;
+    for (const x of xs) {
+      if (x.n.texture || x.n.children.length) continue;
+      if (!x.n.pieces) { g += x.n.faces * rate; continue; }
+      for (const pc of x.n.pieces) {
+        const was = into.get(pc.uri) ?? sides.get(pc.uri) ?? 0, side = Math.max(was, leafSide(st, pc.uri, x.seen ? leafNeed(x, pc.k) : REGION_FIRST));
+        if (side === was) continue;
+        const m = st.sizes.get(pc.uri) || st.sizeGuess;
+        t += heldAt(m, side) - (was ? heldAt(m, was) : 0);
+        into.set(pc.uri, side);
+      }
+    }
+    return { g, t };
+  };
   const root = st.nodes.get(st.rec.root), cut = new Map([[root.id, look(root)]]);
   let used = cost(root);
   const px = tilePx(), splittable = x => x.n.children.length && x.seen && x.facing > TILE_AWAY && x.err > px;
@@ -7034,14 +7054,33 @@ function tileCut(){
     let best = null;
     for (const x of cut.values()) if (splittable(x) && !x.full && (!best || x.err > best.err)) best = x;
     if (!best) break;
-    const kids = best.n.children.map(i => st.nodes.get(i));
-    const extra = kids.reduce((t, k) => t + cost(k), 0) - cost(best.n);
-    if (used + extra > room) { best.full = true; continue; }
+    const kids = best.n.children.map(i => look(st.nodes.get(i)));
+    const extra = kids.reduce((t, k) => t + cost(k.n), 0) - cost(best.n), into = new Map(), { g, t } = texFor(kids, into);
+    if (used + extra + Math.min(g + t, texMost) > R) { best.full = true; continue; }
     cut.delete(best.n.id);
-    for (const k of kids) cut.set(k.id, look(k));
-    used += extra;
+    for (const k of kids) cut.set(k.n.id, k);
+    for (const [uri, side] of into) sides.set(uri, side);
+    for (const k of kids) if (k.n.pieces && !k.n.children.length) knownFaces += k.n.faces;
+    used += extra; guess = g; tex = t;
   }
-  return { cut: [...cut.values()], used, room };
+  if (knownFaces) st.texRate = Math.max(TILE_LEAF_TEX, tex / knownFaces);
+  return { cut: [...cut.values()], used, room: R };
+}
+// The texture size a leaf's piece wants: its need (texels across it) as a size the server has, as far as this device and
+// the texture's own size go
+const leafMost = () => Math.min(deviceSide(), detailChoice === 'preview' ? TILE_LOW_SIDE : 4096);
+function leafSide(st, uri, need){
+  const side = Math.min(leafMost(), REGION_SIDES.find(s => s >= need) || 4096), top = st.sizes.get(uri)?.top;
+  return top ? Math.min(side, top) : side;
+}
+const leafNeed = (x, k) => REGION_SHARP * x.px * k / 2;
+// A leaf texture's size till it's come: the side of the mesh's textures' middling area (the TB1's and the Crack's ~2000
+// pixels), else as asked
+function sizeGuess(d){
+  const px = d.pk?.texture?.pixels?.[4096], n = d.pk?.regions;
+  if (!px || !n) return {};
+  const side = Math.round(Math.sqrt(px / n));
+  return { full: [side, side] };
 }
 // The room for detail on a device whose budget isn't known (desktops): a share of the memory its browser says it has
 function deviceMemoryRoom(){
@@ -7359,7 +7398,7 @@ async function loadTile(st, n, cost = 0){
       } else if (uri) {
         let m = st.maps.get(uri);
         if (!m) {
-          m = { uri, side: 0, busy: false, tex: base.clone(), users: new Set() };
+          m = { uri, side: 0, busy: false, tex: base.clone(), users: new Set(), ...st.sizes.get(uri) };
           m.tex.userData.shared = true;
           st.maps.set(uri, m);
           await tileMapSide(st, m, REGION_FIRST);
@@ -7377,6 +7416,8 @@ async function loadTile(st, n, cost = 0){
     }
     if (tiling !== st) { gltf.scene.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); return; }
     n.group = gltf.scene; n.gpu = gpu; n.state = 'ready';
+      // what of the leaves' textures it shows, kept when it's let go: tileCut() counts them for it
+      n.pieces = meshes.filter(o => o.userData.map && !o.userData.blank).map(o => ({ uri: o.userData.map, k: o.userData.size / Math.sqrt(o.userData.uvShare) }));
     for (const o of meshes) o.visible = false;
     current.add(n.group);
     const ms = performance.now() - t0;
@@ -7448,20 +7489,19 @@ function leafTextures(st, cut){
       // faces on another texture asked for it as if it filled the tile (TB1's whole board: 14's 1755 faces, 41 pixels
       // across, asked for 4096 as its tile's, 2235)
       if (!o.userData.map || o.userData.blank) return;
-      const need = x.seen ? REGION_SHARP * x.px * (o.userData.size ?? 1) / Math.sqrt(o.userData.uvShare) / 2 : REGION_FIRST;
+      const need = x.seen ? leafNeed(x, (o.userData.size ?? 1) / Math.sqrt(o.userData.uvShare)) : REGION_FIRST;
       want.set(o.userData.map, Math.max(want.get(o.userData.map) || 0, need));
       if (x.seen && x.facing > TILE_AWAY) seen.set(o.userData.map, Math.max(seen.get(o.userData.map) || 0, need));
     });
   }
   st.texSeen = seen;
-  const top = Math.min(deviceSide(), detailChoice === 'preview' ? TILE_LOW_SIDE : 4096);
-  const rows = [...want].map(([uri, need]) => ({ m: st.maps.get(uri), side: Math.min(top, REGION_SIDES.find(s => s >= need) || 4096), need })).filter(x => x.m);
-  for (const x of rows) if (x.m.top) x.side = Math.min(x.side, x.m.top);
-  st.texWant = rows.reduce((t, x) => t + heldAt(x.m, x.side), 0);     // what the view would have, for tileCut()
-  // within what the shown tiles' faces leave of the room: the least needed made smaller first, a step at a time
+  const rows = [...want].map(([uri, need]) => ({ m: st.maps.get(uri), side: leafSide(st, uri, need), need })).filter(x => x.m);
+  // within what the shown tiles' faces leave of the room: the least needed made smaller first, a step at a time. Tiles
+  // on their way count; textures on their way don't, being counted at the size wanted (counted twice before, so that
+  // while some grew others were made smaller, to grow again once they'd come)
   const tilesHeld = [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.gpu : 0), 0);
   const others = [...st.maps.values()].filter(m => !want.has(m.uri)).reduce((t, m) => t + (m.side ? heldAt(m, m.side) : 0), 0);
-  let room = tileRoom() - tilesHeld - others - st.incoming;
+  let room = tileRoom() - tilesHeld - others - (st.incoming - st.texComing);
   let total = rows.reduce((t, x) => t + heldAt(x.m, x.side), 0);
   // the view's textures before tiles kept only for looking back (not shown, nor wanted): on a phone, those left the
   // leaves in view their smallest textures, the rock's grain unseen however near (Dec 5, 2026)
@@ -7501,7 +7541,7 @@ async function tileMapSide(st, m, side){
   m.busy = true;
   const began = performance.now();
   let coming = heldAt(m, side);       // the old one is held till the new one's in its place
-  st.incoming += coming;
+  st.incoming += coming; st.texComing += coming;
   try {
     const { image, url, bytes } = await leafImage(st, m, side);
     const t = m.tex.clone();       // a texture of its own at the new size, in place of the old for every leaf that has it
@@ -7512,17 +7552,21 @@ async function tileMapSide(st, m, side){
     const old = m.tex;
     for (const o of m.users) if (o.material?.map === old) o.material.map = t;
     m.tex = t; m.side = side;
-    if (Math.max(image.width, image.height) < side) { m.top = side; m.full = [image.width, image.height]; }    // all it has: no bigger size asked for
+    if (Math.max(image.width, image.height) < side) {     // all it has: no bigger size asked for (known for its next map too)
+      // (the least size the server has that gives all of it: at the size asked, a smaller ask was a fetch for nothing)
+      m.top = Math.min(side, REGION_SIDES.find(s => s >= Math.max(image.width, image.height)) || side);
+      m.full = [image.width, image.height]; m.side = m.top; st.sizes.set(m.uri, { top: m.top, full: m.full });
+    }
     old.dispose();
     st.stats.fetched += bytes;
     if (bytes) st.stats.netLoads = (st.stats.netLoads || 0) + 1;
     (st.stats.texMs ||= []).push(performance.now() - began); if (st.stats.texMs.length > 400) st.stats.texMs.shift();
     const tb = (st.stats.texBy ||= { kept: [], net: [] })[bytes ? 'net' : 'kept'];
     tb.push(performance.now() - began); if (tb.length > 400) tb.shift();
-    st.incoming -= coming; coming = 0;
+    st.incoming -= coming; st.texComing -= coming; coming = 0;
     tileTally(st);
     woke();
-  } finally { m.busy = false; st.incoming -= coming; if (tiling === st) tileQuality(st); }
+  } finally { m.busy = false; st.incoming -= coming; st.texComing -= coming; if (tiling === st) tileQuality(st); }
 }
 // More faces (step.lod: every face, or a big mesh's middle copy), in place of those shown: each of its meshes takes the
 // new one's shape, keeping its material (and texture). Its pieces come with it, so the new shape is hidden in the same
@@ -11636,7 +11680,7 @@ function appCapture(mid, focus){
 // (backend/holdsolid.py, holdkit.py): each hold's STL, all of them zipped with how to print or machine them, and, for a
 // print, a basket of them at a printing service and links that open one in a slicer
 const MAKE_ROUGH = '#ff9a1f';
-const mayMakeHolds = () => mayBeta() && !APP && !embedMode;
+const mayMakeHolds = () => isOwner() && !APP && !embedMode;      // the owner's alone for now, as the server has it (OWNER_ONLY)
 const makeKey = ch => ch.sets.size === 1 ? [...ch.sets][0] : null;
 const makeAsk = key => key.startsWith('video:') ? { video: key.slice(6) } : { set: key };
 function makeOne(ch, ticked){      // one set or video at a time: its holds are one climb's

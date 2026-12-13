@@ -20837,8 +20837,6 @@ USER_MAY = (("POST", r"/api/meshes/[0-9a-f]+/beta/sets"), ("PATCH", r"/api/meshe
             ("POST", r"/api/meshes/[0-9a-f]+/scene"),
             # a climb set in a gym it may see, from a mesh it may see (the card's button: one plan at a time is made)
             ("POST", r"/api/gyms/[0-9a-f]{8}/replicas"), ("POST", r"/api/gyms/[0-9a-f]{8}/replicas/[0-9a-f]{8}/share"),
-            # a climb's holds of a mesh it may see as solids to print or machine (want_kit()), and sent to be printed
-            ("POST", r"/api/meshes/[0-9a-f]+/holdkit"), ("POST", r"/api/holdkits/[0-9a-f]{24}/order"),
             ("DELETE", r"/api/projects/[0-9a-f]+"), ("POST", r"/api/submissions/[0-9a-f]+/(approve|decline)"),
             # a large file of its own (a video, from the Upload tab) sent in parts, for the request that adds it to name
             ("POST", r"/api/uploads"), ("POST", r"/api/uploads/[0-9a-f]{12}"),
@@ -20861,6 +20859,10 @@ OWNER_ONLY = (("DELETE", r"/api/meshes/[0-9a-f]+"), ("DELETE", r"/api/climbs/[0-
               ("POST", r"/api/climbs/[0-9a-f]+/(harvest|whole|boulder)"),
               # finding beta or size, of one mesh or all
               ("POST", r"/api/meshes/[0-9a-f]+/(beta|scale)"), ("POST", r"/api/meshes/(beta-all|beta-stop|scale-all)"),
+              # a climb's holds as solids to print or machine (want_kit()), and sent to be printed: the owner's alone for
+              # now (the owner, Dec 13, 2026). To open it to accounts: move these to USER_MAY, and the page's mayMakeHolds()
+              # and accountMay() with them
+              ("POST", r"/api/meshes/[0-9a-f]+/holdkit"), ("POST", r"/api/holdkits/[0-9a-f]{24}/order"),
               # a project's job retried, stopped or meshed next; every one a restart interrupted retried
               ("POST", r"/api/gyms/[0-9a-f]{8}/seen"),
               # boards' jobs: started, stopped and removed

@@ -84,6 +84,11 @@ def refused(fn, code: int) -> str:
     raise AssertionError("not refused")
 
 
+# ---- the owner's alone for now: not among what accounts may do
+import re  # noqa: E402
+for path in (f"/api/meshes/{ROCK}/holdkit", "/api/holdkits/" + "0" * 24 + "/order"):
+    assert any(m == "POST" and re.fullmatch(r, path) for m, r in server.OWNER_ONLY) and not any(m == "POST" and re.fullmatch(r, path) for m, r in server.USER_MAY), path
+
 # ---- a check: how well the mesh shows each hold, no files ---------------------------------------------------------------
 K = f"/api/meshes/{ROCK}/holdkit"
 stub = post(K, {"set": "set1", "check": True})

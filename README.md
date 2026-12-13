@@ -1854,9 +1854,9 @@ A climb's holds can be had as files to make (`backend/holdsolid.py`, `holdkit.py
 STL in millimetres, lying on its flat back, with a hole for a 3/8" or M10 bolt into a T-nut and one or two for screws
 that stop it turning.
 
-- **Asking** (anyone signed in): a mesh's list of beta has *Make holds…*, where the mesh's size is known. Tick a set
-  or a video, tap any hold to leave it out, then *Make…*. Holds the mesh shows too coarsely are ringed in orange and
-  said, and made all the same.
+- **Asking** (the site's owner alone, for now): a mesh's list of beta has *Make holds…*, where the mesh's size is
+  known. Tick a set or a video, tap any hold to leave it out, then *Make…*. Holds the mesh shows too coarsely are
+  ringed in orange and said, and made all the same.
 - **3D printing**: the holds as the rock is, lips and all. The kit's README has the plastic, the settings (also as
   `print-settings.ini` for PrusaSlicer) and how strong to expect them. *Order prints at Craftcloud* puts the files in
   a basket there; each hold also opens in OrcaSlicer, Cura or Bambu Studio by a link.

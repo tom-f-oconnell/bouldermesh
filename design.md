@@ -5278,8 +5278,9 @@ in `.stl` as slicers want. Kits nobody has read for 30 days are deleted (`prune_
 
 ### Who, and what isn't handled
 
-- **Who**: editors and accounts that accepted the terms (`USER_MAY`); one that isn't an editor may have three kits waiting at once. Not in the
-  phone apps. The mesh's size must be known.
+- **Who**: the site's owner alone for now (`OWNER_ONLY`, and the page's `mayMakeHolds()`): the owner's choice, Dec 13,
+  2026. Once opened to accounts, one that isn't an editor may have three kits waiting at once (`KITS_WAITING`). Not in
+  the phone apps. The mesh's size must be known.
 - STL only: no 3MF (a 3MF could carry the print settings; slicers' formats differ).
 - A hold's footprint is a disc. A long rail is cut off at the disc's edge, or made as two.
 - Walls are flat pieces with no plan of how they join; a gym's walls aren't matched to them (that's a replica's job).
