@@ -3308,7 +3308,13 @@ function prepModel(o, plainBacks){
   seeThrough(o.material, ours);
   if (ours) addBacks(o);
   else Object.assign(o.material, { stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });   // for the person in front of it
-  if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+  if (o.material.type !== 'MeshBasicMaterial') litNormals(o);
+}
+// A mesh's normals, made when a lit material is put on it: a textured mesh's own material is unlit (OpenMVS's GLBs) and
+// never reads them, which took a third of a big mesh's tiles' faces' memory, in the page and on the graphics card (the
+// Crack close up: 136 of 502 MB, Dec 13, 2026). A lit material on a mesh without them draws it dark, not broken.
+function litNormals(o){
+  if (o.isMesh && !o.geometry.attributes.normal) o.geometry.computeVertexNormals();
 }
 function showObject(obj, label, plainBacks = false){
   if (current) scene.remove(current);
@@ -4818,6 +4824,7 @@ vec3 viridis(float t){
 };
 // Each model mesh's own copy, as each has its own sides and stencil (see applySeeThrough()), and plain backs or not
 function depthViewMaterial(o){
+  litNormals(o);
   const surface = o.userData.surface || o.material, plain = !seeThroughOn && backs.some(b => b.of === o);
   let m = o.userData.depthMat;
   if (!m || m.userData.plain !== plain) {
@@ -4904,6 +4911,7 @@ vec3 coverRamp(float t){
   }`);
 };
 function coverViewMaterial(o){
+  litNormals(o);
   const surface = o.userData.surface || o.material, plain = !seeThroughOn && backs.some(b => b.of === o);
   let m = o.userData.coverMat;
   if (!m || m.userData.plain !== plain) {
@@ -5951,11 +5959,62 @@ const tabsHolding = () => { othersHeld(); return [...otherTabs.values()].filter(
 const othersLost = () => [...otherTabs.values()].reduce((n, o) => n + (o.lost && Date.now() - o.at < 10e3 ? o.lost : 0), 0);
 // What this tab has room for: the device's budget less what the site's other tabs hold, and a quarter of it at least
 // (for others that don't let go: frozen in the background, or in view beside this one)
-const roomLess = b => isFinite(b) ? Math.max(b - othersHeld(), b / 4) : b;
+const roomLess = b => Math.min(strainCap, isFinite(b) ? Math.max(b - othersHeld(), b / 4) : b);
+// ---- strain: the device struggling while this page's detail grows, its timers late (the Crack's tab stopped answering
+// on a laptop as its mouse stuttered, as when it swaps, Dec 13, 2026). Whatever the settings:
+// - late by PACE_LATE_MS: a big mesh's tiles are fetched and made fewer at a time (tilePace), one more again each
+//   PACE_BACK_MS on time. On a CPU slowed 4 times, the page's timers were late 10 s of 20 at 6 tiles at once, 3 s at 2:
+//   a slow CPU's own work, not memory, which holding less would have cut detail for
+// - late by STRAIN_LATE_MS (seconds, the CPU slowed 4 times being late 1.5 s at most), or by STRAIN_TWICE_MS twice
+//   within STRAIN_WINDOW_MS, as a system swapping is: the page holds STRAIN_KEEP of what it held then, for as long as
+//   it's open, rather than grow till the browser hangs. Memory the device turned out not to have isn't the budget's.
+const STRAIN_TICK_MS = 250, STRAIN_LATE_MS = 4000, STRAIN_TWICE_MS = 2500, STRAIN_WINDOW_MS = 30e3, STRAIN_GROWING_MS = 15e3;
+const PACE_LATE_MS = 400, PACE_BACK_MS = 5000;
+let tilePace = 6, pacedAt = -Infinity;     // (TILE_AT_ONCE, declared later)
+const STRAIN_KEEP = 0.75, STRAIN_LEAST = 200e6, STRAIN_ASLEEP_MS = 60e3;
+// after holding less, this long for it to take: letting go is work too, and late timers meanwhile took it down a step
+// at a time to STRAIN_LEAST on a CPU slowed 40 times, where memory wasn't what was short
+const STRAIN_GRACE_MS = 30e3;
+let strainCap = Infinity, strainAt = -Infinity, grewAt = -Infinity, heldSeen = 0, strainTimer = 0, strainTick = 0;
+const strainLate = [];
+// what's held, each time it changes (sayHeld()): watched while it grows, and STRAIN_GROWING_MS after
+function noteHeld(){
+  const h = heldNow();
+  if (h > heldSeen + 1e6 && h >= STRAIN_LEAST && !thumbMode) {
+    grewAt = performance.now();
+    if (!strainTimer) { strainTick = grewAt; strainTimer = setInterval(watchStrain, STRAIN_TICK_MS); }
+  }
+  heldSeen = h;
+}
+function watchStrain(){
+  const now = performance.now(), late = now - strainTick - STRAIN_TICK_MS;
+  strainTick = now;
+  if (now - grewAt > STRAIN_GROWING_MS) { clearInterval(strainTimer); strainTimer = 0; strainLate.length = 0; return; }
+  // (hidden, timers are slowed on purpose; a laptop asleep comes back minutes late)
+  if (document.hidden || late > STRAIN_ASLEEP_MS) return;
+  if (late >= PACE_LATE_MS) { tilePace = Math.max(1, tilePace - 2); pacedAt = now; }
+  else if (tilePace < TILE_AT_ONCE && now - pacedAt > PACE_BACK_MS) { tilePace++; pacedAt = now; }
+  if (late < STRAIN_TWICE_MS || heldNow() < STRAIN_LEAST || now - strainAt < STRAIN_GRACE_MS) return;
+  strainLate.push(now);
+  while (now - strainLate[0] > STRAIN_WINDOW_MS) strainLate.shift();
+  if (late >= STRAIN_LATE_MS || strainLate.length >= 2) strained(late);
+}
+document.addEventListener('visibilitychange', () => { strainTick = performance.now(); });
+function strained(late){
+  const held = heldNow(), cap = Math.max(STRAIN_LEAST, held * STRAIN_KEEP);
+  strainLate.length = 0;
+  if (cap >= strainCap) return;
+  strainCap = cap; strainAt = performance.now();
+  reportError('strain', `the page was ${Math.round(late)} ms late while its detail grew to ${mb(held)} MB: held to ${mb(cap)} MB`,
+              { mesh: shownMesh || undefined, held_mb: Math.round(held / 1e6), late_ms: Math.round(late), gpu: gpuName(), data: dataChoice });
+  if (detailLoad) lowDetail(true);
+  roomChanged();
+}
 const gpuRoom = () => roomLess(gpuBudget());
 let saidHeld = -1, saidHidden = null, saidRel = null, sayTimer = 0;
 // What this tab holds, said to the others: at once (force), or within half a second of the last change of 4 MB or more
 function sayHeld(force = false){
+  noteHeld();
   if (!tabsChannel) return;
   const say = () => {
     clearTimeout(sayTimer); sayTimer = 0;
@@ -6191,24 +6250,27 @@ function stopDetail(){ detailLoad?.abort.abort(); detailLoad = null; regions = n
 // detail (Low, or Auto on a slow connection). Its title says how to change that; a click (a tap, on a phone) says so
 // too and opens the settings at Data use
 const LOW_WHY = {
+  strain: 'This device struggled as detail loaded (most likely short of memory), so less is kept, for as long as the page is open.',
   low: 'Data use is set to Low, so a simplified copy of this mesh shows, with smaller textures.',
   slow: 'The connection looks slow, so a simplified copy of this mesh shows, with smaller textures.',
 };
 const LOW_HOW = {
+  strain: 'Closing other tabs or programs and reloading the page tries for more.',
   low: 'For full detail on every mesh, set Data use to Everything (or Auto) in the settings (⚙). Full detail, under this, loads it for this mesh alone.',
   slow: 'Full detail, under this, loads it for this mesh. To always load it, set Data use to Everything in the settings (⚙).',
 };
 function lowDetail(on){
-  const el = $('#lowpill'), why = detailChoice === 'preview' ? 'low' : 'slow';
-  el.hidden = !on;
+  const strain = strainCap < Infinity && !!detailLoad, why = detailChoice === 'preview' ? 'low' : strain ? 'strain' : 'slow';
+  const el = $('#lowpill');
+  el.hidden = !(on || strain);
   el.dataset.why = why;
-  el.title = `${LOW_WHY[why]} ${LOW_HOW[why]} Click to open the settings.`;
+  el.title = `${LOW_WHY[why]} ${LOW_HOW[why]}${why === 'strain' ? '' : ' Click to open the settings.'}`;
 }
 $('#lowpill').onclick = () => {
   const why = $('#lowpill').dataset.why, btn = [...document.querySelectorAll('.prefsbtn')].find(b => b.offsetParent);
   const note = $('#lowwhy'), dm = $('#datamode');
   // said in the settings, over Data use, as a toast isn't shown over the view on a phone
-  note.textContent = `${LOW_WHY[why]} For full detail, choose Everything here.`;
+  note.textContent = `${LOW_WHY[why]} ${why === 'strain' ? LOW_HOW.strain : 'For full detail, choose Everything here.'}`;
   note.hidden = false;
   if (btn) setPrefs(true, btn);
   dm.classList.add('flash');
@@ -7289,7 +7351,7 @@ async function chooseTiles(){
   const now = performance.now();
   st.asked = (st.asked || []).filter(t => now - t < TILE_RATE_S * 1000);
   for (const n of todo) {
-    if (st.loading >= TILE_AT_ONCE) break;
+    if (st.loading >= tilePace) break;
     if (n.retryAt > now) continue;
     if (st.asked.length >= TILE_RATE) {     // the rest when the oldest asking leaves the window
       clearTimeout(st.paced);
@@ -7385,6 +7447,7 @@ async function loadTile(st, n, cost = 0){
         if (kept.length < idx.length) o.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(kept), 1));
       }
       start += faces;
+      narrowIndex(o.geometry);
       o.userData.model = true; o.userData.tile = true; o.userData.tileId = n.id; o.userData.uvShare = n.texture ? 1 : uvShare(o.geometry); o.userData.blank = !n.texture && blank(o.geometry);
       const base = o.material.map;     // the loader's stand-in image, with the glTF's sampler
       if (n.texture) {
@@ -7443,6 +7506,13 @@ async function loadTile(st, n, cost = 0){
     st.loading--; st.incoming -= cost;
     if (tiling === st) chooseTiles();
   }
+}
+// A shape's faces' corners as 16-bit numbers where it has few enough corners: the tiles' come as 32-bit, a fifth of
+// their faces' memory in the page and on the graphics card (the Crack close up: 93 of 502 MB, Dec 13, 2026)
+function narrowIndex(g){
+  const idx = g.index?.array;
+  if (!(idx instanceof Uint32Array) || g.attributes.position.count > 65535) return;
+  g.setIndex(new THREE.BufferAttribute(Uint16Array.from(idx), 1));
 }
 // The share of its texture a leaf's faces use (their texture coordinates' area): how big its texture must be for the
 // part of it the leaf shows to be as sharp as the screen is. Read as numbers 0-1 (getX()): the tiles' are stored as
@@ -14373,7 +14443,7 @@ const fitKey = T => [T.s, T.q.x, T.q.y, T.q.z, T.q.w, ...T.t].map(x => x.toPreci
 const rotOf = ({ x, y, z, w }) => [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
                                   2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)];     // a quaternion's matrix, by rows
 const turned = (R, x, y, z) => [R[0] * x + R[1] * y + R[2] * z, R[3] * x + R[4] * y + R[5] * z, R[6] * x + R[7] * y + R[8] * z];
-const setSurface = (o, m) => { if (o.userData.surface) o.userData.surface = m; else o.material = m; };      // under the wireframe, if that's on
+const setSurface = (o, m) => { if (m.type !== 'MeshBasicMaterial') litNormals(o); if (o.userData.surface) o.userData.surface = m; else o.material = m; };      // under the wireframe, if that's on
 // a share of A's size, as a percent with two figures or so
 const pc = (x, size) => { const v = 100 * x / size; return (v < .095 ? v.toFixed(3) : v < .95 ? v.toFixed(2) : v < 9.5 ? v.toFixed(1) : v.toFixed(0)) + '%'; };
 function mulberry(seed){ return () => { let t = seed += 0x6D2B79F5; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
