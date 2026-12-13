@@ -150,20 +150,25 @@ class Writer {
   }
 }
 
-function attribute(w, name, values, width, count, grid = 0) {
+function attribute(w, name, values, width, count, grid = 0, far = null) {
   if (!(values instanceof Float32Array)) throw new Error(`${name} isn't floats, which isn't supported`);
   if (name === 'POSITION' || name === 'NORMAL') {
     if (width !== 3) throw new Error(`${name} isn't 3D`);
     let bits = name === 'POSITION' ? POSITION_BITS : NORMAL_BITS;
     if (name === 'POSITION' && grid) {      // on the mesh's grid, with the bits to hold that exactly
       let most = 0;
-      values = values.map(x => { const r = Math.round(x / grid) * grid; most = Math.max(most, Math.abs(r)); return r; });
+      const was = values;     // far vertices (farOf()) kept as they are, off the grid
+      values = values.map((x, i) => { if (isFar(far, was, i / 3 | 0)) return x; const r = Math.round(x / grid) * grid; most = Math.max(most, Math.abs(r)); return r; });
       bits = Math.min(24, Math.max(bits, Math.ceil(Math.log2(most / grid + 1)) + 1));
     }
-    const raw = E.encodeFilterExp(values, count, 12, bits, 'SharedComponent'), shown = decodeExp(raw, count * 3);
+    // a primitive with far vertices: an exponent for each vertex, as one for all its x (or y, or z) would be the far ones',
+    // and round its near ones by units
+    let anyFar = false;
+    for (let v = 0; name === 'POSITION' && v < count && !anyFar; v++) anyFar = isFar(far, values, v);
+    const raw = E.encodeFilterExp(values, count, 12, bits, anyFar ? 'SharedVector' : 'SharedComponent'), shown = decodeExp(raw, count * 3);
     const extra = {};
     if (name === 'POSITION') {
-      if (grid && shown.some((x, i) => x !== values[i])) throw new Error('positions changed in packing');
+      if (grid && shown.some((x, i) => x !== values[i] && !isFar(far, values, i / 3 | 0))) throw new Error('positions changed in packing');
       extra.min = [Infinity, Infinity, Infinity]; extra.max = [-Infinity, -Infinity, -Infinity];
       for (let i = 0; i < shown.length; i++) { const k = i % 3; if (shown[i] < extra.min[k]) extra.min[k] = shown[i]; if (shown[i] > extra.max[k]) extra.max[k] = shown[i]; }
     }
@@ -199,16 +204,34 @@ function seamGap(parts) {
   return L.length ? SEAM_SHARE * Float64Array.from(L).sort()[L.length >> 1] : 0;
 }
 
+// Vertices this many times as far from the middle of a mesh's as its median one: bad depths, thousands to millions of
+// units out (Green Wall Boulder, Dec 8, 2026: 260,000 of its 952,717 faces, hidden by its cleanup as stray pieces). They
+// are left off the grid (gridOf()), at their own rounding: on it, every vertex had to be rounded to 2 units, and every
+// copy and its tiles failed their checks for days.
+const FAR_TIMES = 100;
+
+// Where a mesh's far vertices start (FAR_TIMES), from some primitives' positions ([{P}]): {c, r2}, the middle and the
+// squared distance from it, or null if they're all in one place
+function farOf(parts) {
+  const n = parts.reduce((t, p) => t + p.P.length / 3, 0), step = Math.max(1, Math.ceil(n / 100000)), xyz = [[], [], []];
+  for (const { P } of parts) for (let v = 0; v < P.length / 3; v += step) for (let k = 0; k < 3; k++) xyz[k].push(P[3 * v + k]);
+  if (!xyz[0].length) return null;
+  const median = a => Float64Array.from(a).sort()[a.length >> 1], c = xyz.map(median);
+  const d = median(xyz[0].map((x, i) => Math.hypot(x - c[0], xyz[1][i] - c[1], xyz[2][i] - c[2])));
+  return d > 0 ? { c, r2: (FAR_TIMES * d) ** 2 } : null;
+}
+const isFar = (far, P, v) => !!far && (P[3 * v] - far.c[0]) ** 2 + (P[3 * v + 1] - far.c[1]) ** 2 + (P[3 * v + 2] - far.c[2]) ** 2 > far.r2;
+
 // The grid all of a mesh's positions are put on, a power of two, or 0 if each primitive's own rounding is fine enough, or
 // it's the only one (on its own rounding alone, copies of a vertex stay together). POSITION_BITS round a primitive's to a
 // step by how far out it reaches: neighbours' differ, and so do their copies of the vertices where they meet, by up to
 // half a face on the biggest meshes (Spots of Time: 0.002, of edges of 0.0036). Fine cracks in every copy (Nov 28).
-function gridOf(parts) {
+function gridOf(parts, farAt = null) {
   if (parts.length < 2) return 0;
   let most = 0, step = 0;
   for (const { P } of parts) {
     const far = [0, 0, 0];
-    for (let i = 0; i < P.length; i++) far[i % 3] = Math.max(far[i % 3], Math.abs(P[i]));
+    for (let i = 0; i < P.length; i++) if (!isFar(farAt, P, i / 3 | 0)) far[i % 3] = Math.max(far[i % 3], Math.abs(P[i]));
     for (const x of far) if (x > 0) { most = Math.max(most, x); step = Math.max(step, 2 ** (Math.floor(Math.log2(x)) + 2 - POSITION_BITS)); }
   }
   const edge = seamGap(parts) / SEAM_SHARE, want = 2 ** Math.floor(Math.log2(edge * GRID_SHARE));
@@ -360,7 +383,7 @@ function pack(src, make, lod) {
     const { faces, was, origins } = reorder(made.faces, made.origin);
     const attributes = {}, shown = {};
     for (const [name, a] of Object.entries(prim.attributes)) {
-      const r = attribute(w, name, gather(a.values, a.width, was), a.width, was.length, src.grid);
+      const r = attribute(w, name, gather(a.values, a.width, was), a.width, was.length, src.grid, src.far);
       attributes[name] = r.index; shown[name] = r;
     }
     const indices = w.accessor(w.view(new Uint8Array(faces.buffer), faces.length, 4, 'TRIANGLES', null, 34963), 5125, faces.length, 'SCALAR');
@@ -499,7 +522,8 @@ async function main() {
   const parts = () => Object.values(src.prims).map(p => ({ P: p.attributes.POSITION.values.subarray(0, 3 * p.vertices), faces: p.faces }));
   let gapIs, openIs;
   const gap = () => gapIs ??= seamGap(parts());
-  src.grid = gridOf(parts());
+  src.far = farOf(parts());
+  src.grid = gridOf(parts(), src.far);
   // whether a copy made before is as it would be now, or as good: on no coarser a grid than it would be, and if simplified,
   // with no holes its source hasn't. A few seconds, where making it, and drawing the mesh's picture again, take a minute
   // or more. (On a coarse grid the holes couldn't be told from its rounding; but then it's made again anyway.)

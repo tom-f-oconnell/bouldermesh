@@ -364,6 +364,14 @@ console.log(JSON.stringify(json.meshes[0].primitives.map(p => {{
     write_glb(d / "lone" / "mesh.glb", [B])      # (the one past 4096)
     assert glbpack.pack(d / "lone" / "mesh.glb", lambda line: None, preview_faces=700, middle_faces=0)["grid"] == 0
 
+    # bad depths millions of units out (its cleanup hides them as stray pieces): left off the grid, which they made 2
+    # units coarse, so that every copy failed its check (Green Wall Boulder, Dec 2026); the rest as exact as ever
+    (d / "wild").mkdir()
+    Pw, Iw = grid(10, 10)
+    write_glb(d / "wild" / "mesh.glb", [rock, rock_b, ((Pw * 50000 + np.array([-1e6, 2e6, -5e6])).astype("<f4"), Iw)])
+    rec = glbpack.pack(d / "wild" / "mesh.glb", lambda line: None, preview_faces=700, middle_faces=0)
+    assert rec["full"]["faces"] == len(rock[1]) + len(rock_b[1]) + len(Iw) and rec["grid"] == 0, rec
+
     # a mesh of one primitive has no other to part from: its copies are as they ever were, so made again only if they
     # were made the way those of several are
     (d / "one").mkdir()
