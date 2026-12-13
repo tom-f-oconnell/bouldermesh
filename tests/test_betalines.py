@@ -219,9 +219,12 @@ assert len(bl.to_the_top(short_line, [], 1.0, 0.1)) == len(short_line)
 # and on, step by step, where the hands go on up: a highball's top half, filmed in clips of its own
 clip = lambda x: {"holds": [{"p": [x, y, 0], "contacts": [held("lh", 1, 2)]} for y in (3.2, 4.0, 4.8, 5.6)]}  # noqa: E731
 assert abs(bl.to_the_top(short_line, [clip(1.0), clip(1.1)], 1.0, 0.1)[-1][1] - 5.6) < 1e-9, "up its clips' holds, a reach at a time"
-# a reach: in metres where the scale is known, within bounds of the rock's size; else a share of it
+# a reach and the lengths here: in metres where the scale is known, whatever the rock's size; else shares of it
 assert bl.reach(4.0) == bl.REACH * 4.0 and abs(bl.reach(4.0, 1.0) - bl.REACH_M) < 1e-9 and abs(bl.reach(4.0, 2.5) - bl.REACH_M / 2.5) < 1e-9
-assert bl.reach(4.0, 0.1) == bl.REACH_BOUNDS[1] * 4.0 and bl.reach(4.0, 50.0) == bl.REACH_BOUNDS[0] * 4.0 and bl.reach(4.0, 0) == bl.reach(4.0)
+assert bl.reach(4.0, 0) == bl.reach(4.0) and abs(bl.reach(100.0, 1.0) - bl.REACH_M) < 1e-9, "a hillside's reach is a reach"
+assert bl.unit(4.0) == 4.0 and abs(bl.unit(100.0, 0.5) - bl.UNIT_M / 0.5) < 1e-9
+# a scale is gone by only where it makes the rock a size a rock can be
+assert bl.trusted(5.0, 1.2) == 1.2 and bl.trusted(5.0, 0) is None and bl.trusted(5.0, 777.0) is None and bl.trusted(5.0, 0.01) is None
 # a record as shown: off marked, roles given, what was found kept; nothing changed without lines for it
 rec = {"videos": [{"url": "a1", "holds": json.loads(json.dumps(found_holds))}, {"url": "zz", "holds": [dict(found_holds[1])]}]}
 seen = bl.shown(rec, {"holds": got})
@@ -448,4 +451,27 @@ assert np.cross(R[RF[0, 1]] - R[RF[0, 0]], R[RF[0, 2]] - R[RF[0, 0]])[1] < 0
 V2, F2 = joined(roof, sheet([0, 1, 0], [0, 2, 0], [0, 0, 6]))
 under = bl.Ground(V2, F2, 1.0)
 assert not under.seen and not under(np.array([[3.0, 1.0, 3.0]])).any(), "a roof isn't ground"
+# a mesh's rock size from its GLB's positions alone, as rock_size() of the whole: for lines made from its copy for phones
+def glb_of(parts, path):
+    import struct
+    body, views, accs, prims = b"", [], [], []
+    for P, F in parts:
+        for arr, kind, comp in ((np.asarray(P, "<f4"), "VEC3", 5126), (np.asarray(F, "<u4").ravel(), "SCALAR", 5125)):
+            views.append({"buffer": 0, "byteOffset": len(body), "byteLength": arr.nbytes})
+            accs.append({"bufferView": len(views) - 1, "componentType": comp, "count": len(arr), "type": kind})
+            body += arr.tobytes()
+        prims.append({"attributes": {"POSITION": len(accs) - 2}, "indices": len(accs) - 1})
+    j = json.dumps({"asset": {"version": "2.0"}, "buffers": [{"byteLength": len(body)}], "bufferViews": views,
+                    "accessors": accs, "meshes": [{"primitives": prims}]}).encode()
+    j += b" " * (-len(j) % 4)
+    path.write_bytes(struct.pack("<III", 0x46546C67, 2, 28 + len(j) + len(body)) + struct.pack("<II", len(j), 0x4E4F534A) + j
+                     + struct.pack("<II", len(body), 0x004E4942) + body)
+with tempfile.TemporaryDirectory() as td:
+    rock = rng.normal(0, 1, (3000, 3)) * [3, 1, 2]
+    parts = [(rock[:2000], [[0, 1, 2]]), (rock[2000:], [[0, 1, 2], [3, 4, 5]])]
+    glb_of(parts, pathlib.Path(td) / "mesh.glb")
+    assert abs(beta.glb_rock_size(pathlib.Path(td) / "mesh.glb") - beta.rock_size(rock.astype("<f4"))) < 1e-4
+    copy = rock[::7] * 1.5      # a copy whose vertices spread unlike its GLB's: the GLB's size, not the copy's
+    assert abs(beta.size_of(pathlib.Path(td), copy, np.zeros(1)) - beta.rock_size(rock.astype("<f4"))) < 1e-4
+    assert beta.size_of(pathlib.Path(td), copy) == beta.rock_size(copy), "the mesh itself, read whole: its own"
 print("ALL BETALINES TESTS PASSED")

@@ -2444,9 +2444,17 @@ lines, 334 videos, 6,117 holds found), in metres by each mesh's size as found.
 - Roles are given again over the holds left, as otherwise a video whose start or finish hold is hidden
   has none. They're given by the line (below), which changes 299 of them.
 
-The mesh's size as found is trusted for this within 8% to 50% of the rock's size. Hands' distances
+The mesh's size as found is trusted for this where it makes the rock 1 to 300 m across. Hands' distances
 from their climbers' centres, in metres by it, ran from 0.47 to 1.26 m across the 20 boulders, so it's
-right to within about half as much again.
+right to within about half as much again. It was once also kept to 8% to 50% of the rock's size, but a
+mesh of a hillside is 50-180 m across, and its reach then 4-15 m (Dec 13, 2026).
+
+Every other length lines are made by (how far apart videos may be and agree, how long a climb must
+be) is a share of 5.5 m, about the median rock's size, where the mesh's size is known, and of the
+rock's size only where it isn't. As shares of the rock's size, a hillside's climbs had to go 6 m or
+more, and had no lines. The rock's size is that of the GLB's own vertices even where lines are made
+from its copy for phones (as on the server, short of memory, for most meshes): the copy's vertices
+spread differently, The Crack's making it 9.4 across, not 5.8, and its line too short to keep.
 
 **Start and finish holds: what goes wrong, by the tracks.** Beta gives each hand's first hold as a
 start hold and its last as a finish, over what it looks at of a video (its first 150 s, when this was

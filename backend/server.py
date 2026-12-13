@@ -6603,8 +6603,8 @@ def regroup_due(mid: str, d: Path, record: dict) -> bool:
     scale = metres_per_unit(mid)
     stamp, had = (str(src), st.st_mtime_ns, st.st_size, scale), _grouped_now.get(mid)
     if not had or had[0] != stamp:
-        V, *_ = beta_mod.geometry_or_copy(d)
-        size = beta_mod.rock_size(V)
+        V, _, origin = beta_mod.geometry_or_copy(d)
+        size = beta_mod.size_of(d, V, origin)
         del V
         had = _grouped_now[mid] = (stamp, [beta_mod.HOLDS_VERSION, round(beta_mod.hold_radius(size, scale), 6),
                                            round(beta_mod.still_of(size, scale), 6), codestamp.of("grouped")])

@@ -65,8 +65,10 @@ FILE = "lines.json"
 NAMELESS = ""           # the climb a mesh of no climb's videos are told as: their holds are, but no line or zones are kept
 DRAWN_FILE = "lines_drawn.json"
 DRAWN_MOST = 200        # points a line drawn by hand may have
-VERSION = 8             # raised when lines, or what they say of holds, would come out differently, so that they're made again
-STEP = 0.02             # between a line's points, as a share of the rock's size (as every length here)
+VERSION = 9             # raised when lines, or what they say of holds, would come out differently, so that they're made again
+UNIT_M = 5.5            # metres: every length here but a reach is a share of this, where a mesh's scale is known (unit())
+STEP = 0.02             # between a line's points, as a share of UNIT_M, or of the rock's size where its scale isn't known
+                        # (as every length here)
 SMOOTH_SECONDS = 1.0    # a track is smoothed over about this long either side
 CHAIN_SECONDS = 4.0     # pieces of a track this close in time,
 CHAIN_JUMP = 0.15       # and this close in place, are one run: the tracker lost the climber for a moment
@@ -86,7 +88,7 @@ PATCH = 0.025           # the surface a point is laid on is fitted to the mesh's
 LABEL = (0.3, 0.8)      # a line's name goes by a point this far along it
 REACH_M = 1.75          # metres: a hold further than this from its climb's line isn't one of the climb's
 REACH = 0.3             # the same where a mesh's size in metres isn't known, as a share of the rock's size
-REACH_BOUNDS = (0.08, 0.5)      # and the least and most it is, as shares of the rock's size, whatever the scale found says
+ROCK_M = (1.0, 300.0)   # metres: a scale that makes the rock smaller or bigger than this is far out, not gone by (trusted())
 ASTRAY = 1 / 3          # a line this share of whose own videos' holds are beyond a reach of it says nothing of holds
 PARTWAY = 1 / 3         # a video that first shows its climber further than this along the line has no start holds
 OFF = 0.4               # of a reach: a hands' run is cut where it's further than this from the mesh (on_surface())
@@ -237,7 +239,7 @@ def runs(centre: list, size: float) -> list:
 
     Args:
         centre: its centre track, in pieces (beta.centre_track()): [[[t, x, y, z]]].
-        size: the rock's size (beta.rock_size()).
+        size: what lengths here are shares of (unit()): the rock's size where its scale isn't known.
 
     Returns:
         [points, an array n x 3], in time order: each a stretch the climber was followed through, smoothed, its points
@@ -326,7 +328,7 @@ def climb_line(own: list[list], others: list[list], size: float, sure: list[list
     Args:
         own: each of the climb's own videos' runs (runs()): those of videos of no other climb on the mesh.
         others: the same for its videos that are also of other climbs there: they can agree with a line, not start one.
-        size: the rock's size.
+        size: what lengths are shares of (unit()).
         sure: for each of own's videos, whether each of its runs is where the video's holds are (held()). A run that
             isn't is only the line if none is. All are, if not given.
         whole: a sure run that the line starts as is kept whole, not cut back towards where videos agree: a send's
@@ -395,7 +397,7 @@ def lines(videos: list[dict], of: dict[str, list[str]], size: float, far: float 
     Args:
         videos: beta.json's, each with its url, centre track and holds.
         of: each climb's videos' urls, by its id: every climb on the mesh.
-        size: the rock's size.
+        size: what lengths are shares of (unit()).
         far: reach(), for telling the runs their own videos' holds are along (held()); the mesh's size's, if not given.
         ran: each video's runs, by url, where they aren't its centre track's (runs()): its hands' (hand_runs()).
 
@@ -500,12 +502,14 @@ def lines_of_goes(ways: dict[str, list], of: dict[str, list[str]], size: float, 
     Args:
         ways: {url: [(sent, way)]} for the videos told by their goes: each go's betagoes.way(), and whether it was a send.
         of: each climb's videos' urls, by its id.
-        size: the rock's size.
+        size: what lengths are shares of (unit()).
         surface, off: the mesh's surface, and how far from it a run can be (on_surface()), if they're to be kept to it.
 
     Returns:
         {climb id: {points, videos, agree, near} or None}, for the climbs with a video told by its goes: None where
-        none of them has a go to lay a line along, which is then no line at all.
+        none of them has a go, which is then no line at all. One whose goes' hands went too short a way to lay a line
+        along isn't given: its line is where its videos' hands went otherwise (lines()), as The Crack's would have
+        been, with four goes (Dec 13, 2026).
     """
     out: dict[str, dict | None] = {}
     for cid, urls in of.items():
@@ -514,20 +518,39 @@ def lines_of_goes(ways: dict[str, list], of: dict[str, list[str]], size: float, 
             continue
         ran = {u: [(piece, bool(sent)) for sent, w in ways[u] for run in [hand_run(w, size)] if run is not None
                    for piece in on_surface(run, surface, off, size)] for u in mine}
+        went = [u for u in mine if ways[u]]
         mine = [u for u in mine if ran[u]]
         one = climb_line([[r for r, _ in ran[u]] for u in mine], [], size, [[ok for _, ok in ran[u]] for u in mine], whole=True) if mine else None
-        out[cid] = {**one, "near": [mine[k] for k in one["near"]]} if one else None
+        if one:
+            out[cid] = {**one, "near": [mine[k] for k in one["near"]]}
+        elif not went:
+            out[cid] = None
     return out
 
 
 # ------------------------------------------------------------------ holds by the lines
+def unit(size: float, metres_per_unit: float | None = None) -> float:
+    """What the lengths here given as shares of "the rock's size" are of: UNIT_M where the mesh's size in metres is
+    known, so that how long a climb must be, or how near videos must be to agree, is the same on any rock; else the
+    rock's size (beta.rock_size())."""
+    return UNIT_M / metres_per_unit if metres_per_unit else size
+
+
 def reach(size: float, metres_per_unit: float | None = None) -> float:
     """How far from its climb's line a hold can be and still be the climb's, in the mesh's units: REACH_M where its
-    scale is known (scale.py), kept within REACH_BOUNDS of the rock's size, as a scale found is sometimes far out; else
-    REACH of the rock's size."""
+    scale is known (scale.py; trusted(), else not); else REACH of the rock's size."""
     if not metres_per_unit or metres_per_unit <= 0:
         return REACH * size
-    return min(max(REACH_M / metres_per_unit, REACH_BOUNDS[0] * size), REACH_BOUNDS[1] * size)
+    return REACH_M / metres_per_unit
+
+
+def trusted(size: float, metres_per_unit: float | None) -> float | None:
+    """A mesh's scale, if it makes its rock (size, beta.rock_size()) between ROCK_M's sizes; else None, it being far
+    out. A reach was once kept to between 8% and 50% of the rock's size for this, but a mesh of a whole hillside is
+    50-180 m across, and 8% of that was a reach of 4-15 m, and its climbs had no lines (Dec 13, 2026)."""
+    if not metres_per_unit or metres_per_unit <= 0:
+        return None
+    return metres_per_unit if ROCK_M[0] <= size * metres_per_unit <= ROCK_M[1] else None
 
 
 def _from_line(p, P) -> float:
@@ -891,7 +914,7 @@ class Surface:
 
         Args:
             P: its points, near the surface.
-            size: the rock's size.
+            size: what lengths are shares of (unit()).
 
         Returns:
             (points, normals): each point moved onto the flat patch fitted to the vertices within PATCH of the vertex
@@ -1219,14 +1242,15 @@ def make(mesh_dir: Path, of: dict[str, list[str]], record: dict | None = None, m
     except ValueError:      # no mesh here that can be read: no lines, rather than trying again each time they're asked for
         V = None
     if V is not None:
-        size = beta.rock_size(V)
+        rock = beta.size_of(mesh_dir, V, origin)
+        scale = trusted(rock, metres_per_unit)
+        far, size = reach(rock, scale), unit(rock, scale)
         shown = shown_faces(mesh_dir, len(F))
         if origin is not None:      # a copy's faces: shown as the GLB's they come from are
             import meshclean
             whole = shown_faces(mesh_dir, (meshclean.load(mesh_dir) or {}).get("faces") or 0)
             shown = whole[origin] if whole is not None and int(origin.max()) < len(whole) else None
         surface = Surface(V, F if shown is None else F[shown], PATCH * size)
-        far = reach(size, metres_per_unit)
         poses, cams = _kept(mesh_dir / beta.POSES_FILE, {}), {c["name"]: c for c in _kept(mesh_dir / "cameras.json", [])}
         told = record.get("videos") or []
         if shown is not None:      # a hold on a piece that's hidden is a ray past the rock's edge: nobody held it

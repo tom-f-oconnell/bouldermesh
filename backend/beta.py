@@ -360,6 +360,53 @@ def rock_size(V) -> float:
     return float(max(hi - lo))
 
 
+def size_of(mesh_dir: Path, V, origin=None) -> float:
+    """rock_size() of a mesh as geometry_or_copy() read it (V, origin): where that was its copy for phones, of its GLB's
+    own vertices, read alone. A copy's vertices aren't spread as its GLB's are: its small pieces kept whole, its rock's
+    detail thinned out most, The Crack's copy was 9.4 across where its GLB is 5.8 (Dec 13, 2026). Of the copy's
+    vertices if the GLB's can't be read so."""
+    import meshclean
+    path = meshclean.mesh_file(mesh_dir) if origin is not None else None
+    if path is not None:
+        try:
+            return glb_rock_size(path)
+        except (OSError, ValueError, KeyError, MemoryError):
+            pass
+    return rock_size(V)
+
+
+def glb_rock_size(path: Path) -> float:
+    """rock_size() of a GLB's vertices, as geometry() would read them, but with only their positions in memory, an
+    axis at a time (a 19M-vertex GLB's: 78 MB). Raises ValueError where they aren't in its BIN chunk, plainly."""
+    import struct
+    import numpy as np
+    import glbjson
+    import meshclean
+    with open(path, "rb") as f:
+        if struct.unpack("<III", f.read(12))[0] != 0x46546C67:
+            raise ValueError("not a GLB file")
+        n, _ = struct.unpack("<II", f.read(8))
+        j = glbjson.load(f, n)
+    bin_at = 12 + 8 + n + 8
+    pieces = []
+    for _, _, p in meshclean._primitives(j):
+        a = j["accessors"][p["attributes"]["POSITION"]]
+        v = j["bufferViews"][a["bufferView"]]
+        if v.get("buffer", 0) != 0 or j["buffers"][0].get("uri") or a["componentType"] != 5126 or a["type"] != "VEC3" \
+                or v.get("byteStride", 12) != 12:
+            raise ValueError("positions not plainly in the BIN chunk")
+        pieces.append((bin_at + v.get("byteOffset", 0) + a.get("byteOffset", 0), a["count"]))
+    if not pieces:
+        raise ValueError("no geometry")
+    spans = []
+    for k in range(3):
+        col = np.concatenate([np.memmap(path, "<f4", "r", at, (count, 3))[:, k] for at, count in pieces])
+        lo, hi = np.percentile(col, [5, 95])
+        spans.append(hi - lo)
+        del col
+    return float(max(spans))
+
+
 class Mesh:
     """A mesh's triangles, ready to cast rays at, and its size."""
 
@@ -725,8 +772,8 @@ def regroup(mesh_dir: Path, metres_per_unit: float | None) -> int:
     todo = [v for v in record.get("videos") or [] if v.get("tracks") and v.get("centre") is not None]
     if not todo:
         return 0
-    V, *_ = geometry_or_copy(mesh_dir)
-    size, ground = rock_size(V), float(np.percentile(V[:, 1], 2))
+    V, _, origin = geometry_or_copy(mesh_dir)
+    size, ground = size_of(mesh_dir, V, origin), float(np.percentile(V[:, 1], 2))
     radius = hold_radius(size, metres_per_unit)
     grouped = [HOLDS_VERSION, round(radius, 6), round(still_of(size, metres_per_unit), 6), codestamp.of("grouped")]
     todo = [v for v in todo if v.get("grouped") != grouped and not any(_flat(tr) for tr in v["tracks"].values())]
