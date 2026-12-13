@@ -237,6 +237,20 @@ assert "job: FALLBACK: plain_sift: placed again" in r.stdout, "a step's fallback
 assert board.state()["machines"][0]["failed"] == 1
 print("a failing job OK")
 
+# --- a failing job's tools' kits (pipeline.failure_kit()): sent back with the failure, kept beside its project --------
+p = project("kit")
+logged = []
+got = in_thread(board.reconstruct, p / "photos", p / "work", TMP / "out-kit", logged.append)
+r = worker(hal["token"], "--once", env={**ENV, "FAKE_JOB": 'mkdir -p "$JOB/failed" && echo given > "$JOB/failed/1-InterfaceCOLMAP.tar" && '
+                                                         "echo 'FAILED: InterfaceCOLMAP exited with code 1'; exit 1"})
+got["thread"].join(30)
+assert "InterfaceCOLMAP exited with code 1" in str(got.get("error")), (got, r.stdout)
+(kit,) = (p / "failed").glob("*.tar")
+with tarfile.open(kit) as t:
+    assert t.getnames() == ["1-InterfaceCOLMAP.tar"] and t.extractfile("1-InterfaceCOLMAP.tar").read() == b"given\n"
+assert any("kept to run again elsewhere" in line for line in logged), logged
+print("a failing job's kits kept OK")
+
 # --- a job handed back for a machine with more memory, with what it had done: queued again for one with that much, its
 # input carrying what was done, which the next machine's run unpacks as its work/ (checkpoint.py) ----------------------
 import checkpoint  # noqa: E402

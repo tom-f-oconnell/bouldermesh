@@ -159,6 +159,7 @@ class NotTaken(compute.ComputeUnavailable):
 MEM_FILE = "machine-memory.json"   # in a project: the memory a machine needs free to mesh it ({"gb"}), once one ran out
 MEM_MORE = 1.5          # times the memory free on the machine that ran out, that the next must have
 CHECKPOINT_VERSION = 43     # the oldest script that takes what another machine had done in a job's input
+KITS_KEPT = 5     # failed tools' kits a project or mesh keeps (Board._keep_kit()), the newest
 MEM_WINDOW = 2 * 86400  # how long ago a machine's memory free counts towards the most any has (most_memory())
 OOM_SAID = "out-of-memory killer"   # in a tool's failure (diagnostics.describe_exit()): killed for memory
 
@@ -1558,6 +1559,25 @@ class Board:
         self._settle(job)
         job.output.unlink(missing_ok=True)
 
+    def _keep_kit(self, job: "Job", near: Path, log) -> Path | None:
+        """What a machine sent back with a failure (worker script 63 on): its failed tools' kits (pipeline.failure_kit(),
+        what each was given and its logs), kept in near's failed/ folder, the newest KITS_KEPT, to run them again
+        elsewhere. None if none came whole."""
+        try:
+            if job.out_size is None or not job.output.exists() or job.output.stat().st_size != job.out_size:
+                return None
+            d = near / "failed"
+            d.mkdir(parents=True, exist_ok=True)
+            kept = d / f"{time.strftime('%Y%m%d-%H%M%S')}-{job.id}.tar"
+            shutil.move(job.output, kept)
+            for old in sorted(d.glob("*.tar"))[:-KITS_KEPT]:
+                old.unlink()
+            log(f"remote: what its failed tools were given, and their logs, kept to run again elsewhere: {near.name}/failed/{kept.name}")
+            return kept
+        except OSError as e:
+            log(f"remote: what its failed tools were given couldn't be kept ({type(e).__name__}: {e})")
+            return None
+
     def _run(self, kind: str, files: dict[str, Path], args: dict, label: str, near: Path, log, tracker,
              version: int | None = None, take_within: float | None = None, same: dict | None = None,
              on: str | None = None, cpu_image: str | None = None, mem_gb: float = 0.0, hold: bool = False) -> tuple[dict, Path, "Job"]:
@@ -1608,6 +1628,7 @@ class Board:
                 if state == "running" and time.time() - touched > QUIET:
                     raise compute.ComputeUnavailable(f"lost {job.machine_name}: not heard from in {QUIET // 60} minutes")
                 if state == "failed":
+                    self._keep_kit(job, near, log)
                     if kind == "reconstruct" and OOM_SAID in (job.error or last) and job.machine_mem:
                         self._note_oom(near, job, log)
                     raise compute.job_failed(job.error or last)

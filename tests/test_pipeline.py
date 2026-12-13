@@ -1888,4 +1888,34 @@ with tempfile.TemporaryDirectory() as td:
             pipeline.gpu_free_mb = saved
     assert len(said) == 1 and "8037 MB is free: on the CPU" in said[0], said
 print("GPU SIFT's room OK")
+
+# a failed tool's kit (failure_kit()): what it was given and its logs, as a machine's job keeps it to send back
+import tarfile  # noqa: E402
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = pathlib.Path(tmp)
+    (tmp / "work" / "dense" / "sparse").mkdir(parents=True)
+    (tmp / "work" / "dense" / "images").mkdir()
+    (tmp / "work" / "dense" / "sparse" / "points3D.bin").write_bytes(b"p" * 1000)
+    (tmp / "work" / "dense" / "images" / "a.jpg").write_bytes(b"j" * 1000)
+    (tmp / "work" / "InterfaceCOLMAP-1.log").write_text("said\n")
+    (tmp / "work" / "big.bin").write_bytes(b"b" * 3000)
+    said, was = [], (pipeline.KIT_DIR, pipeline.KIT_FILE_MB, pipeline.KIT_MOST)
+    try:
+        pipeline.KIT_DIR, pipeline.KIT_FILE_MB, pipeline.KIT_MOST = None, 2000 / 2**20, 2
+        assert pipeline.failure_kit(["InterfaceCOLMAP", "-i", "dense"], tmp / "work", 1, said.append) is None, "only where a job keeps them"
+        pipeline.KIT_DIR = tmp / "failed"
+        cmd = ["/usr/bin/InterfaceCOLMAP", "-i", str(tmp / "work" / "dense"), "-o", "scene.mvs", "-w", str(tmp / "work")]
+        kit = pipeline.failure_kit(cmd, tmp / "work", 1, said.append)
+        with tarfile.open(kit) as t:
+            names = t.getnames()
+            about = json.loads(t.extractfile("kit.json").read())
+        assert names[0] == "kit.json" and names[1].endswith("InterfaceCOLMAP-1.log") and any(n.endswith("sparse/points3D.bin") for n in names), names
+        assert not any(n.endswith(("a.jpg", "big.bin")) for n in names), "photos are the server's, and a file over the most is listed only"
+        assert about["cmd"] == cmd and about["code"] == 1 and len(about["files"]) == 4 and len(about["kept"]) == 2, about
+        assert said and "2 of 4 files" in said[-1], said
+        pipeline.failure_kit(cmd, tmp / "work", 1, said.append)
+        assert pipeline.failure_kit(cmd, tmp / "work", 1, said.append) is None and len(list((tmp / "failed").glob("*.tar"))) <= 2, "KIT_MOST at most"
+    finally:
+        pipeline.KIT_DIR, pipeline.KIT_FILE_MB, pipeline.KIT_MOST = was
+print("failed tools' kits OK")
 print("ALL PIPELINE TESTS PASSED")

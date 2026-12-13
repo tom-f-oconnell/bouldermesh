@@ -6148,6 +6148,10 @@ if (tabsChannel) {
 // the next of the site's pages to open here, with what it and the others held when it last wrote, and whether hidden
 const LIVE_KEY = 'bm_live:', LIVE_ASK_MS = 4000;
 let hiddenSince = document.hidden ? Date.now() : null;
+// what the page last set out to do that takes it a while, said by a tab that went (tab-gone): a hidden tab of / went 32 s
+// after it fetched and drew the list of meshes again, which nothing in its report said (Dec 11, 2026)
+var doingNow = null;     // (var: writeLive() may be called before this line has run)
+function noteDoing(what, done = false){ doingNow = { what, at: Date.now(), done }; writeLive(); }
 function writeLive(){
   if (!tabsChannel || leaving) return;
   try {
@@ -6155,7 +6159,9 @@ function writeLive(){
     localStorage.setItem(LIVE_KEY + PAGE, JSON.stringify({ t: Date.now(), path: location.pathname, mesh: shownMesh || null,
       held_mb: Math.round(heldNow() / 1e6), hidden_s: hiddenSince ? Math.round((Date.now() - hiddenSince) / 1000) : null,
       let_go: detailLoad?.released || null, tiles: tiling ? true : undefined, lod: detailLoad?.lod || null,
-      heap_mb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1e6) : null, others }));
+      heap_mb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1e6) : null, others,
+      doing: doingNow ? { what: doingNow.what, s_ago: Math.round((Date.now() - doingNow.at) / 1000), done: doingNow.done || undefined } : undefined,
+      device_gb: navigator.deviceMemory || undefined }));
   } catch {}
 }
 // those that didn't answer this page's hello (heard()) and didn't close: gone
@@ -8276,6 +8282,7 @@ const climbOrder = () => `meshes=1&sort=${climbSort.sort}${climbSort.desc ? '' :
 const climbPage = (query, offset, limit = CLIMB_PAGE, order = climbOrder()) => api(`/api/climbs?${query ? query + '&' : ''}${order}&limit=${limit}&offset=${offset}`);
 async function refreshClimbs(){
   if (!editor) return;      // the list is under Jobs, the owner's; a visitor's search of climbs is the Meshes tab's
+  noteDoing(`fetching and drawing the list of climbs${document.hidden ? ', hidden' : ''}`);
   const n = Math.max(CLIMB_PAGE, climbsCache.length);     // as many as were scrolled to, so the list doesn't shrink under you
   const order = climbOrder();
   const [list, count] = await Promise.all([climbPage('', 0, n, order), api('/api/climbs/count').catch(() => ({}))]);
@@ -10475,6 +10482,7 @@ let pageListed = null;      // the page's first lists of meshes and climbs, as i
 async function refreshMeshes(current = false){
   hideSourceTip();
   setListPhase('Waiting for the server\'s list of meshes…');
+  noteDoing(`fetching the list of meshes${document.hidden ? ', hidden' : ''}`);
   const f = meshesFetch = api(current ? '/api/meshes?current=1' : '/api/meshes', { got: listGot })
     .then(list => {
       const had = meshesById;
@@ -10485,10 +10493,12 @@ async function refreshMeshes(current = false){
   try { await f; } finally { if (meshesFetch === f) meshesFetch = null; }
   listSeconds ??= performance.now() / 1000;
   await scrollStill();
+  noteDoing(`drawing the list of ${meshesCache.length} meshes${document.hidden ? ', hidden' : ''}`);
   renderMeshes(); showBetaButtons();     // beta found since for the mesh in view: its button
   if (shownMesh) showNewer();
   meshesReady = true; drawAreas();
   if (paneOn('oareas') || paneOn('lists')) renderOutdoor();
+  noteDoing(`drawing the list of ${meshesCache.length} meshes`, true);
 }
 // the cards whose list of climbs is open (folded away to start with), kept as the list is drawn again
 const climbListsOpen = new Set();
@@ -11129,6 +11139,7 @@ function viewMesh(id, from, via = '', climb = null){
   const m = meshesById[id];
   if (!m || addressGivenWay(via)) return;
   viewVia = via;
+  noteDoing(`opening the mesh ${id}`);
   const climbWas = viewedClimb;
   viewedClimb = climb;
   $('#vback').hidden = true;      // shown again by gymSaid() for a mesh opened from a gym's page

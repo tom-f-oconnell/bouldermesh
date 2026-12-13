@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import io
 import json
 import math
 import os
@@ -20,6 +21,7 @@ import re
 import shutil
 import struct
 import subprocess
+import tarfile
 import time
 from pathlib import Path
 from typing import Callable
@@ -685,6 +687,65 @@ def use_colmap(version: str):
         COLMAP, _as_391 = was
 
 
+# A failed tool's kit (failure_kit()): what it was given and its logs, for its failure to be run again elsewhere. Only a
+# machine's job sets where they go (remote_job.py), which sends them back with its failure (worker script 63 on): disco's
+# InterfaceCOLMAP ended with code 1 saying nothing, and its job's folder was gone with the next job (Dec 11, 2026)
+KIT_DIR: Path | None = None
+KIT_FILE_MB, KIT_MB, KIT_MOST = 25, 60, 3     # the most of a file, of a kit, and kits in a job
+KIT_LISTED = 5000       # files named in a kit's list (kit.json), kept or not
+KIT_SKIP = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".dmap", ".mp4", ".mov", ".mkv"}    # photos are the server's
+
+
+def failure_kit(cmd: list[str], cwd: Path, code: int, log: Log) -> Path | None:
+    """Keep in KIT_DIR, as a tar, what a failed tool was given: the files in its folder and in those its arguments name
+    (three folders deep), but photos, video and depth maps, and none over KIT_FILE_MB, its own logs (*.log) first and
+    then the smallest, to KIT_MB in all; and kit.json, its command and every file there with its size, kept or not.
+    None where there's no KIT_DIR, already KIT_MOST kits, or nothing could be kept (said, never raised)."""
+    if KIT_DIR is None:
+        return None
+    try:
+        KIT_DIR.mkdir(parents=True, exist_ok=True)
+        had = len(list(KIT_DIR.glob("*.tar")))
+        if had >= KIT_MOST:
+            return None
+        cwd = Path(cwd)
+        roots = [cwd] + [Path(a) if os.path.isabs(a) else cwd / a for a in cmd[1:] if a and not a.startswith("-")]
+        seen, listed, files = set(), [], []
+        for root in roots:
+            if not root.exists() or root.resolve() in seen:
+                continue
+            found = [root] if root.is_file() else (p for p in sorted(root.rglob("*")) if len(p.relative_to(root).parts) <= 3)
+            for p in found:
+                if not p.is_file() or p.resolve() in seen:
+                    continue
+                seen.add(p.resolve())
+                size = p.stat().st_size
+                listed.append([str(p), size])
+                if p.suffix.lower() not in KIT_SKIP and size <= KIT_FILE_MB * 2**20:
+                    files.append((p, size))
+        files.sort(key=lambda f: (f[0].suffix != ".log", f[1]))
+        kept, total = [], 0
+        for p, size in files:
+            if total + size <= KIT_MB * 2**20:
+                kept.append(p)
+                total += size
+        out = KIT_DIR / f"{had + 1}-{time.strftime('%H%M%S')}-{Path(cmd[0]).name}.tar"
+        about = json.dumps({"cmd": cmd, "cwd": str(cwd), "code": code, "kept": [str(p) for p in kept],
+                            "files": listed[:KIT_LISTED], "more_files": max(0, len(listed) - KIT_LISTED)}, indent=1).encode()
+        with tarfile.open(out, "w") as tar:
+            info = tarfile.TarInfo("kit.json")
+            info.size = len(about)
+            tar.addfile(info, io.BytesIO(about))
+            for p in kept:
+                tar.add(p, arcname=str(p).lstrip("/"))
+        log(f"failure kit: {len(kept)} of {len(listed)} files ({total / 1e6:.1f} MB) of what {Path(cmd[0]).name} was given, "
+            f"and its logs, sent back with the failure to be run again elsewhere")
+        return out
+    except Exception as e:  # noqa: BLE001 - the failure itself is what matters
+        log(f"failure kit: not made ({type(e).__name__}: {e})")
+        return None
+
+
 def _run(cmd: list[str], cwd: Path, log: Log, watch: Callable[[str], None] | None = None) -> None:
     if _as_391 and cmd and cmd[0] == COLMAP:
         cmd = [OPTIONS_391.get(a, a) for a in cmd]
@@ -714,6 +775,7 @@ def _run(cmd: list[str], cwd: Path, log: Log, watch: Callable[[str], None] | Non
         log(f"{failure}")
         for line in running.report(code, cwd):
             log(line)
+        failure_kit(cmd, cwd, code, log)
         raise failure
 
 

@@ -731,6 +731,7 @@ def main() -> int:
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
     log = lambda line: print(line, flush=True)  # noqa: E731
+    pipeline.KIT_DIR = a.job / "failed"     # a failed tool's kit, sent back by the worker script (pipeline.failure_kit())
     if a.task == "filter":
         return filter_task(a.job, log)
     if a.task == "splat":

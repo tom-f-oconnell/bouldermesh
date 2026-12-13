@@ -154,6 +154,7 @@ from pathlib import Path
 # 51: meshes a board's holds again at their photos' full size (--task detail), on machines with a GPU
 # 52: --native: jobs without Docker on an Apple Silicon Mac, from tools it fetches and the server's own job code
 # 61: looks gym captures' meshes over that are too big for the server's memory (--task gymlook), on any machine
+# 63: a job that fails sends back what its failed tools were given and their logs (the job's failed/), for the server to keep
 # 62: asks for work only once awake a few minutes after sleeping, not in the minute a sleeping Mac wakes every 15; a Mac
 #     on mains power is kept from sleeping while a job runs (caffeinate -s)
 # 59: a Mac that can't fetch the tools the server names (not published yet) says so and carries on with those it has,
@@ -163,7 +164,7 @@ from pathlib import Path
 #     forgotten; a job's Python is the tools' own, never the account's; a job that dies without saying why sends its last lines
 # 56: an Apple Silicon Mac set up anew runs jobs without Docker (--native) unasked; --setup there says there's nothing to install
 # 53: a Mac's jobs without Docker are fenced off from the account's files by macOS's sandbox, with a home of their own
-VERSION = 62
+VERSION = 63
 TOOLS_RETRY = 30 * 60       # seconds between tries to fetch tools that couldn't be fetched (not published yet)
 SLEPT_LEAST = 60            # seconds the wall clock ran on past the awake clock that say the machine slept (SleepWatch)
 AWAKE_FIRST = 180           # seconds awake after a sleep before it asks for work again
@@ -1807,13 +1808,25 @@ class Worker:
             if code and task == "abtest" and self.result_seen:     # its summary written: what failed after is no loss
                 log(f"job {jid} exited with {code} after its result: sending what it made")
                 code = 0
-            kept = work / "job" / "out" / "checkpoint.tar"
+            kept, sent_back = work / "job" / "out" / "checkpoint.tar", False
             if code and task == "reconstruct" and kept.is_file() and ("needs_mem_gb=" in (last or "") or "needs_other_machine=" in (last or "")):
                 try:    # handed back for a machine with more memory: what it had done, for that one to carry on from
                     log(f"job {jid} ran out of memory here: sending what it had done, for a machine with more to carry on from")
+                    sent_back = True
                     self.send(api, kept)
                 except urllib.error.HTTPError as e:     # (a server before 43's limit, say): it starts again there
                     log(f"couldn't send what it had done ({e}): the next machine starts again")
+            # (not with a job handed back for another machine: what's sent then is what it had done, for that one)
+            handed = re.search(r"needs_(gpu_mb|mem_gb|other_machine)=", last or "")
+            kits = sorted((work / "job" / "failed").glob("*.tar")) if code and not sent_back and not handed else []
+            if kits:    # what its failed tools were given (pipeline.failure_kit()), kept by the server to run again elsewhere
+                try:
+                    with tarfile.open(work / "failed.tar", "w") as tar:
+                        for k in kits:
+                            tar.add(k, arcname=k.name)
+                    self.send(api, work / "failed.tar")
+                except (OSError, tarfile.TarError, urllib.error.URLError) as e:
+                    log(f"couldn't send what its failed tools were given ({e})")
             if code:
                 self.server.call(f"{api}/done", {"status": "failed", "error": last or f"the job exited with {code}", **used},
                                  patience=AWAY_MAX)
