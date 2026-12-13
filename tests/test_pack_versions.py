@@ -98,4 +98,26 @@ assert listed(awaits_approval=True) == [] and not server.draw_thumb(MID) and not
 server.unapproved_meshes = waits
 assert listed() == [MID] and not server.draw_thumb(MID) and drew == [MID]
 print("only meshes visitors see have pictures drawn OK")
+
+# a row kept past MESH_ROW_TTL whose folder hasn't changed is listed as kept, and read again in the background
+import time  # noqa: E402
+
+server._mesh_rows.clear()
+first = {**row(), "source": "project:p", "hidden": None}
+server.mesh_files_fields(first)
+key, _, fields = server._mesh_rows[MID]
+assert "beta_sets" in fields, "kept with the rest"
+server._mesh_rows[MID] = (key, time.time() - server.MESH_ROW_TTL - 1, {**fields, "marked": -1})
+old = {**row(), "source": "project:p", "hidden": None}
+server.mesh_files_fields(old)
+assert old["marked"] == -1, "the kept row, not waited for"
+for _ in range(500):
+    if server._mesh_rows[MID][2]["marked"] != -1 and not server._rows_due:
+        break
+    time.sleep(0.01)
+assert server._mesh_rows[MID][2]["marked"] == first["marked"] and server._mesh_rows[MID][1] > time.time() - 60, "read again"
+again = {**row(), "source": "project:p", "hidden": None}
+server.mesh_files_fields(again)
+assert again["marked"] == first["marked"] and not server._rows_due
+print("rows past their time listed while read again OK")
 print("ALL PACK VERSION TESTS PASSED")

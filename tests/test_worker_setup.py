@@ -521,4 +521,23 @@ assert u.native_now() == {"platform": "macos-arm64", "tools": [1], "unfetched": 
 u.unfetched = (2, _time.time() - worker.TOOLS_RETRY - 1)
 assert u.native_now() == {"platform": "macos-arm64", "tools": [1]}, "told to fetch again once TOOLS_RETRY has passed"
 print("tools that couldn't be fetched OK")
+
+# --- a machine that slept asks for work only once it's been awake a while: not in the minute a Mac asleep wakes ------
+clock = {"wall": 1000.0, "awake": 50.0}
+watch = worker.SleepWatch(lambda: clock["wall"], lambda: clock["awake"])
+clock["wall"] += 30; clock["awake"] += 30
+assert watch.slept() == 0 and watch.settling() == 0, "awake all along"
+clock["wall"] += 15 * 60 + 40; clock["awake"] += 40        # 15 min asleep, then 40 s awake
+assert watch.slept() == 15 * 60 and watch.settling() == worker.AWAKE_FIRST
+clock["wall"] += 20; clock["awake"] += 20
+assert watch.slept() == 0 and watch.settling() == worker.AWAKE_FIRST - 20, "still waiting"
+clock["wall"] += 15 * 60; clock["awake"] += 0             # asleep again before it asked
+assert watch.slept() == 15 * 60 and watch.settling() == worker.AWAKE_FIRST, "woken again: waits from then"
+clock["wall"] += worker.AWAKE_FIRST; clock["awake"] += worker.AWAKE_FIRST
+assert watch.slept() == 0 and watch.settling() == 0, "awake long enough: it asks"
+clock["wall"] -= 3600
+assert watch.slept() == 0, "the clock set back isn't sleep"
+assert worker.awake_clock() <= worker.awake_clock()
+assert worker.keep_awake() is None or sys.platform == "darwin", "only a Mac is kept awake"
+print("sleeping OK")
 print("ALL WORKER SETUP TESTS PASSED")

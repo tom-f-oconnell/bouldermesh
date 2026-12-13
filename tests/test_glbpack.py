@@ -187,6 +187,12 @@ with tempfile.TemporaryDirectory() as td:
         # as the skyline and the backdrop read it, its cleanup's hidden faces left out by the GLB's faces they come from
         for got in (skyline.mesh_points(d), bowl.mesh_points(d)):
             assert len(got) and np.isin(got.astype(np.float32).view("V12"), MV.astype(np.float32).view("V12")).all()
+        # and the apps' capture plan, its guide made of the copy (a 500 at every asking for a big mesh's before)
+        import captureplan  # noqa: E402
+        captureplan.make(d, [], [], None, "copy")
+        cV, cF, _, _ = captureplan.read_guide((d / captureplan.DIR / captureplan.GUIDE_FILE).read_bytes())
+        assert len(cF) and np.isin(cV.astype(np.float32).view("V12"), MV.astype(np.float32).view("V12")).all(), "the copy's corners"
+        shutil.rmtree(d / captureplan.DIR)
     finally:
         beta.geometry = real_geometry
     assert GF.shape == MF.shape and np.array_equal(gorigin, morigin)

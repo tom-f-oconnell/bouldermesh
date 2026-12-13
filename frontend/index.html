@@ -9802,8 +9802,9 @@ async function campaignLoop(first = null){
   const shown = id => $('#pane-' + id).classList.contains('on') && !document.hidden;
   if (active && !polling && (shown('projects') || shown('upload')) && (editor || account)) poll();     // its jobs' progress, only where projects show
   // every 5 s while the Areas tab shows them working; otherwise each minute, to notice new meshes (a phone's lists
-  // were refetched and rebuilt every 5 s, over a MB, while areas ran)
-  campaignTimer = setTimeout(campaignLoop, active && shown('areas') ? 5000 : 60000);
+  // were refetched and rebuilt every 5 s, over a MB, while areas ran); not at all while hidden, till it shows again
+  // (visibilitychange): two editors' tabs left open made the server make the areas' list again each minute all night
+  campaignTimer = document.hidden ? null : setTimeout(campaignLoop, active && shown('areas') ? 5000 : 60000);
 }
 // Jobs > Server: how far the background work has got (background.py), as the admin page's Status tab, every 5 s while it shows
 let serverTimer = null, serverAsked = 0;
@@ -10908,6 +10909,7 @@ async function openFromAddress(){
 async function drawThumb(id){
   let pose = null;
   try { pose = thumbMode === 'auto' ? null : JSON.parse(thumbMode); } catch {}
+  if (!meshesById[id]) await refreshMeshes(true);     // still not in it: one with every mesh made, waited for
   if (meshesById[id]) await viewMesh(id, null, 'thumb');
   const m = meshesById[id];
   if (!m || shownMesh !== id || !current) {     // why, for the machine's error (thumbs.mjs)
@@ -10981,12 +10983,13 @@ async function openExact(id, fromSlug, r = null){
   const card = !meshesById[id] && !r?.gone ? await listedWithCard('the mesh in this link') : null;
   try {
     const m = meshesById[id];
-    if (m) return viewMesh(id, (m.boulder_climbs || []).find(c => c.slug === fromSlug)?.id, 'link');
+    if (m && !r?.gone) return viewMesh(id, (m.boulder_climbs || []).find(c => c.slug === fromSlug)?.id, 'link');
   } finally { card?.(); }
   const g = (r?.gone ? r : await api(`/api/links/m/${encodeURIComponent(id)}`)).gone;
   if (!g) return toast('That mesh isn\'t here any more.', 8000);
   await meshesOnce();      // what took its place: its successor, or its climbs' newest
-  const was = `The mesh this link was to${g.name ? ` (${g.name})` : ''} has been deleted`, next = newestOf(g.successor);
+  // away: an older version whose model went to the backup, with no copies to show it from (older_away())
+  const was = `The mesh this link was to${g.name ? ` (${g.name})` : ''} ${g.away ? 'is an older version, no longer kept to view' : 'has been deleted'}`, next = newestOf(g.successor);
   if (next) {
     if (newestLink === id) newestLink = next;
     await viewMesh(next, null, 'link');
@@ -15937,7 +15940,7 @@ if (!thumbMode && !embedMode) {      // the areas list from this browser's last 
 // as the meshes are listed, not after the projects too
 const linked = !thumbMode && /^\/[cbm]\//.test(location.pathname), linkCard = linked ? loading('the mesh in this link') : null;
 if (linkCard) $('#loading .detail').textContent = 'Finding it…';
-if (thumbMode) { detailChoice = 'preview'; await refreshMeshes(true); openFromAddress(); }   // with a mesh just made, which visitors' kept list may lack for a while
+if (thumbMode) { detailChoice = 'preview'; await refreshMeshes(); openFromAddress(); }   // the server's kept list, which it has made with the mesh first (visitors_list_with())
 else if (embedMode) {     // its picture's button pressed: its mesh, the picture kept under the loading card until it's in view
   const card = loading('the mesh'); $('#loading .detail').textContent = 'Finding it…';
   try { await openFromAddress(); } finally { card(); }

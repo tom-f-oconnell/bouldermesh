@@ -10780,9 +10780,12 @@ def timings_existing_meshes() -> None:
 # metrics, check, packed copies, picture...): kept, and read again only when its folder or one of its subfolders changes
 # (files are written by renaming over: that changes the folder), the settings these depend on change, or after
 # MESH_ROW_TTL. The list (/api/meshes) read every file of every mesh each time, 15 s on the public server on Nov 16, 2026.
+# One past MESH_ROW_TTL whose folder hasn't changed is listed as kept all the same, and read again in the background
+# (refresh_rows()): lists were made seldom enough that nearly every row had gone past it each time, ~20 s of the
+# server's CPU, and editors waited 20-77 s for theirs after each change (Dec 10-13, 2026).
 _mesh_rows: dict[str, tuple] = {}
 MESH_ROW_TTL = 600
-MESH_ROW_FIELDS = ("texture", "cleanup", "orientation", "sources", "uploads", "beta", "beta_public", "marked", "scale", "tie", "cameras_kept", "timings",
+MESH_ROW_FIELDS = ("texture", "cleanup", "orientation", "sources", "uploads", "beta", "beta_public", "marked", "beta_sets", "scale", "tie", "cameras_kept", "timings",
                    "metrics", "check", "splat", "splat_poor", "splat_rock", "pano", "bowl", "ground", "scene_has", "scene_hidden", "pack", "v", "thumb", "view")
 
 
@@ -10852,13 +10855,44 @@ def named_uploads(sources: dict | None, editor: bool, users: dict) -> dict | Non
     return {**sources, "sources": out}
 
 
-def mesh_files_fields(r: dict) -> None:
-    """Fill a mesh's row (from the meshes table) with what's read from its files: MESH_ROW_FIELDS, kept (_mesh_rows)."""
+_rows_due: dict[str, dict] = {}     # mesh id: its row, kept past MESH_ROW_TTL, to be read again (refresh_rows())
+_rows_due_cv = threading.Condition()
+_refreshing: list[threading.Thread] = []     # refresh_rows()'s thread, once started
+
+
+def refresh_rows() -> None:
+    """Read again, one at a time, the meshes' rows that lists found past MESH_ROW_TTL (mesh_files_fields()): a thread."""
+    while True:
+        with _rows_due_cv:
+            while not _rows_due:
+                _rows_due_cv.wait()
+            mid = next(iter(_rows_due))
+            row = _rows_due[mid]
+        try:
+            mesh_files_fields(row, fresh=True)
+        except Exception as e:  # noqa: BLE001 - read again as the next list finds it old
+            print(f"error: reading mesh {mid}'s row again: {type(e).__name__}: {e}", flush=True)
+        with _rows_due_cv:
+            _rows_due.pop(mid, None)
+        time.sleep(0.01)    # giving way to requests between meshes
+
+
+def mesh_files_fields(r: dict, fresh: bool = False) -> None:
+    """Fill a mesh's row (from the meshes table) with what's read from its files: MESH_ROW_FIELDS, kept (_mesh_rows).
+    One kept past MESH_ROW_TTL is used as it is and read again in the background (refresh_rows()), or with fresh, now."""
     st = settings()
     key = (_mesh_stamp(r["id"]), st.get("site.textures"), st.get("viewer.preview_faces"), st.get("viewer.splats_no_walk"), st.get("viewer.splat_min_psnr"), r.get("adds_to"), r.get("replaced_by"),
            r.get("filename"), r.get("source"), r.get("hidden"), r.get("awaits_approval"))
     got = _mesh_rows.get(r["id"])
-    if got and got[0] == key and time.time() - got[1] < MESH_ROW_TTL:
+    if got and got[0] == key and not fresh:
+        if time.time() - got[1] >= MESH_ROW_TTL:
+            with _rows_due_cv:
+                if r["id"] not in _rows_due:
+                    _rows_due[r["id"]] = dict(r)
+                    _rows_due_cv.notify()
+                    if not _refreshing:
+                        _refreshing.append(threading.Thread(target=refresh_rows, name="mesh-rows", daemon=True))
+                        _refreshing[0].start()
         r.update(got[2])
         return
     r["texture"] = texture_mode(r["id"], r["source"])
@@ -10869,7 +10903,7 @@ def mesh_files_fields(r: dict) -> None:
         r["sources"] = provenance.summary(record)
         if up := next((x for x in (r["sources"] or {}).get("sources") or [] if x["source"] == "upload"), None):
             up["uids"] = upload_uids(record, r["source"])      # named for who asks by named_uploads()
-        photos = record.get("photos") or []
+        photos = (record or {}).get("photos") or []     # none while a new mesh's record isn't written yet
         record = beta_mod.load(MESHES / r["id"])
         r["uploads"] = mesh_uploads(photos, record, r["source"])
         r["beta"] = beta_mod.summary(record)
@@ -25221,6 +25255,8 @@ class Handler(BaseHTTPRequestHandler):
                     rows = with_copies_now(list_rows(lkey, [key], own), key) or None     # one newer than the kept copy: the page waits for the list
                     if rows is None and not q("SELECT 1 FROM meshes WHERE id=?", key, one=True):
                         return self.send_json({"error": "no such mesh"}, 404)
+                    if away := older_away(key, own, rows):
+                        return self.send_json({"id": key, "gone": away})
                     return self.send_rows({"id": key}, rows)
                 found = find_link(kind, links_mod.slugify(key))
                 if not found:
@@ -25414,7 +25450,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "not found"}, 404)
                 try:
                     plan = capture_plan(m[1])
-                except ValueError as e:
+                except (ValueError, MemoryError) as e:     # MemoryError: too big to read here, with no copy for phones
                     return self.send_json({"error": f"no plan for this mesh: {e}"}, 409)
                 return self.send_json(plan) if plan else self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/api/capture/offline/([0-9a-f]+)", p)
@@ -25435,7 +25471,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "not found"}, 404)
                 try:
                     path = capture_measured(m[1])
-                except ValueError:
+                except (ValueError, MemoryError):
                     path = None
                 return self.send_bytes(path.read_bytes() if path else b"", "application/octet-stream", "no-cache")
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/beta/debug/([0-9a-f]{8})", p)
@@ -27371,6 +27407,20 @@ def gone_mesh(mid: str) -> dict | None:
     return g
 
 
+def older_away(mid: str, climbs: list[str], rows: list[bytes] | None) -> dict | None:
+    """An older version of a mesh that can't be shown: its model offloaded to the backup (offload_candidates()' "older
+    meshes"), and no packed copies of it kept to show it from (rows: list_rows()'s, its own first). Its /m/ links open
+    what replaced it, as a deleted one's do (gone_mesh()), with away: a link to The Chube's version of Nov 19 fetched its
+    GLB, gone since, and the page said nothing could be shown (Dec 12, 2026). None for any other mesh."""
+    m = q("SELECT name, filename, replaced_by FROM meshes WHERE id=?", mid, one=True)
+    if not m or not m["replaced_by"] or (MESHES / mid / m["filename"]).is_file():
+        return None
+    row = json.loads(rows[0]) if rows else {}
+    if row.get("id") == mid and row.get("pack"):
+        return None
+    return {"name": m["name"], "successor": m["replaced_by"], "climbs": climbs, "leaf": None, "away": True}
+
+
 def keep_gone(mid: str) -> None:
     """Before a mesh is deleted: what its /m/ links open instead (links_mod.mesh_gone())."""
     m = q("SELECT name, boulder, replaced_by FROM meshes WHERE id=?", mid, one=True)
@@ -27472,10 +27522,27 @@ def thumb_now(mid: str, mode: str | None) -> dict | None:
 
 
 def unseen(mid: str) -> bool:
-    """Whether visitors can't see a mesh: one hidden, or kept back (withheld_meshes()). Its picture can't be drawn, as it's drawn from
-    the page a visitor gets."""
+    """Whether visitors can't see a mesh: one hidden, kept back (withheld_meshes()), or still to be split into tiles
+    (tiles_coming(), left out of their list till it is). Its picture can't be drawn, as it's drawn from the page a
+    visitor gets: machines were asked for big meshes' before their tiles, and each failed (Dec 11, 2026)."""
     m = q("SELECT hidden FROM meshes WHERE id=?", mid, one=True)
-    return bool(m and m["hidden"]) or mid in withheld_meshes()
+    return bool(m and m["hidden"]) or mid in withheld_meshes() or tiles_coming(mid)
+
+
+_thumb_list_lock = threading.Lock()     # one making of visitors' list at a time for pictures (visitors_list_with())
+
+
+def visitors_list_with(mid: str) -> None:
+    """Make visitors' kept list (kept_mesh_list()) again here, if it lacks a mesh whose picture is to be drawn: the page
+    that draws it is a visitor's, and it asked for the list with every mesh made (?current=1), waiting while the server
+    made it. That took 25-125 s while the server was busy, and past Cloudflare's 100 s the picture failed (Dec 10-12,
+    2026). The list is made at most once a mesh, as it would be for the next visitor anyway, in the pictures' thread."""
+    with _thumb_list_lock:
+        with _mesh_list_lock:
+            kept = _mesh_lists_kept.get(None)
+            if kept and kept.rows is not None and mid in kept.rows:
+                return
+        _make_mesh_list(None, lambda: mesh_list(False, None, withheld_meshes()), time.time(), concurrent.futures.Future())
 
 
 def thumb_info(r: dict, version: str | None) -> dict | None:
@@ -27560,6 +27627,7 @@ def draw_thumb(mid: str, urgent: bool = False) -> bool:
     try:
         camera = pose or thumb_pose(mid)
         query = f"thumb={quote(json.dumps(camera) if camera else 'auto')}" + ("" if pose else "&fit=1")
+        visitors_list_with(mid)
         took = draw_away(mid, query, tmp, urgent)
         if took is None:
             with _thumb_here:

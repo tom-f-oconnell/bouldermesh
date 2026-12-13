@@ -483,19 +483,23 @@ def make(mesh_dir: Path, holds: list[dict], climbs: list[dict], metres_per_unit:
 
     Raises:
         ValueError: it has no mesh that can be read.
+        MemoryError: it's too big to read here, and has no copy for phones.
     """
     import beta
+    import meshclean
     import scale
-    mesh = beta.Mesh.load(mesh_dir)
-    kept = scale.kept_faces(mesh_dir, len(mesh.F))
-    F = mesh.F if kept is None else mesh.F[kept]
+    # where the mesh is too big to read here, its copy for phones: the guide keeps GUIDE_FACES of it at most, and a gym
+    # wall's and The Crack's whole meshes had no plan at all on the server, only errors (Dec 11-12, 2026)
+    V, F, origin = beta.geometry_or_copy(mesh_dir)
+    kept = scale.kept_faces(mesh_dir, len(F) if origin is None else meshclean.faces_in(meshclean.mesh_file(mesh_dir)))
+    F = F if kept is None else F[kept if origin is None else kept[origin]]
     try:
         cams = json.loads((mesh_dir / "cameras.json").read_text())
     except (OSError, ValueError):
         cams = []
     # how well tied in each photo is, where the mesh's cameras say (those kept since orientation.read_cameras() counted it)
     rank = {c["name"]: c["seen"] for c in cams if isinstance(c, dict) and isinstance(c.get("seen"), (int, float)) and c.get("name")}
-    plan, guide = build(mesh.V, F, cams, holds, climbs, metres_per_unit, rank or None, sets)
+    plan, guide = build(V, F, cams, holds, climbs, metres_per_unit, rank or None, sets)
     plan["key"] = made_from
     out = mesh_dir / DIR
     out.mkdir(exist_ok=True)

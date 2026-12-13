@@ -154,6 +154,8 @@ from pathlib import Path
 # 51: meshes a board's holds again at their photos' full size (--task detail), on machines with a GPU
 # 52: --native: jobs without Docker on an Apple Silicon Mac, from tools it fetches and the server's own job code
 # 61: looks gym captures' meshes over that are too big for the server's memory (--task gymlook), on any machine
+# 62: asks for work only once awake a few minutes after sleeping, not in the minute a sleeping Mac wakes every 15; a Mac
+#     on mains power is kept from sleeping while a job runs (caffeinate -s)
 # 59: a Mac that can't fetch the tools the server names (not published yet) says so and carries on with those it has,
 #     trying again every half hour, where it stopped asking for work meanwhile
 # 58: a Mac without Docker takes climbers' bodies too, on its own GPU, once it has version 2 of the tools and 16 GB of memory
@@ -161,8 +163,10 @@ from pathlib import Path
 #     forgotten; a job's Python is the tools' own, never the account's; a job that dies without saying why sends its last lines
 # 56: an Apple Silicon Mac set up anew runs jobs without Docker (--native) unasked; --setup there says there's nothing to install
 # 53: a Mac's jobs without Docker are fenced off from the account's files by macOS's sandbox, with a home of their own
-VERSION = 61
+VERSION = 62
 TOOLS_RETRY = 30 * 60       # seconds between tries to fetch tools that couldn't be fetched (not published yet)
+SLEPT_LEAST = 60            # seconds the wall clock ran on past the awake clock that say the machine slept (SleepWatch)
+AWAKE_FIRST = 180           # seconds awake after a sleep before it asks for work again
 TAIL_LINES, TAIL_CHARS = 6, 900     # of a job that dies without a "FAILED:" line: what's sent as why (stream())
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
@@ -1461,6 +1465,49 @@ def forget_token(home) -> bool:
     return had
 
 
+def awake_clock() -> float:
+    """Seconds this machine has been awake since some point, not counting time asleep: macOS's uptime clock (its
+    monotonic one counts sleep), Linux's monotonic one."""
+    if sys.platform == "darwin" and hasattr(time, "CLOCK_UPTIME_RAW"):
+        return time.clock_gettime(time.CLOCK_UPTIME_RAW)
+    return time.monotonic()
+
+
+class SleepWatch:
+    """Whether this machine slept lately, told by its wall clock running on past awake_clock(). A Mac asleep wakes for
+    under a minute every 15 or so, its network up: taytay (a MacBook) took 16 climbers' bodies in those minutes overnight
+    and slept again, and each was lost once the server hadn't heard from it for 15 min (Dec 11-13, 2026)."""
+
+    def __init__(self, wall=time.time, awake=awake_clock):
+        self.wall, self.awake = wall, awake
+        self.gap = wall() - awake()
+        self.woke: float | None = None      # awake() as it last woke
+
+    def slept(self) -> float:
+        """Seconds it slept since last asked, or 0, noting when it woke."""
+        gap = self.wall() - self.awake()
+        slept, self.gap = gap - self.gap, gap
+        if slept < SLEPT_LEAST:
+            return 0.0
+        self.woke = self.awake()
+        return slept
+
+    def settling(self) -> float:
+        """Seconds still to wait before asking for work: until it's been awake AWAKE_FIRST since it last woke."""
+        return 0.0 if self.woke is None else max(0.0, AWAKE_FIRST - (self.awake() - self.woke))
+
+
+def keep_awake() -> subprocess.Popen | None:
+    """While a job runs on a Mac: kept from sleeping on mains power (caffeinate -s holds only then; on battery it sleeps
+    as it would), ending with this script if it dies. None elsewhere."""
+    if sys.platform != "darwin" or not shutil.which("caffeinate"):
+        return None
+    try:
+        return subprocess.Popen(["caffeinate", "-s", "-w", str(os.getpid())], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+
+
 class Worker:
     def __init__(self, args):
         self.args = args
@@ -2220,7 +2267,14 @@ class Worker:
             + (f"; it doesn't update itself ({blocked})" if blocked else "; it updates itself when the server says to"))
         updates = not blocked and not self.args.once
         usage = Usage(Path(self.args.home).expanduser())
+        sleep, said_sleep = SleepWatch(), 0.0
         while True:
+            if (slept := sleep.slept()) and time.time() - said_sleep > 3600:     # said once an hour at most, not each waking in the night
+                log(f"this machine slept {slept / 60:.0f} min: it asks for work once it's been awake {AWAKE_FIRST // 60} min")
+                said_sleep = time.time()
+            if (wait := sleep.settling()) and not self.args.once:
+                time.sleep(min(wait, 15))
+                continue
             held, self.short = self.held_back(), self.memory_short()
             asking = {**client, **({"native": self.native_now()} if self.native else {}), "updates": updates, "held": held,     # a GPU whose memory it can't read isn't measured: --gpu all, cdi
                       **({"short": self.short[0], "short_tasks": self.short[1]} if self.short and not held else {}),
@@ -2276,6 +2330,7 @@ class Worker:
                 self.what = said + (f" ({r['job']['url']})" if r["job"].get("url") else "")
                 log(f"job {r['job'].get('id')}, {self.what}: {r['job'].get('size', 0) / 1e6:.0f} MB of photos, in {r['job'].get('image')}")
                 began, self.outcome = time.time(), "stopped"
+                awake = keep_awake()
                 try:
                     if self.watch:
                         self.watch.ours(True)
@@ -2292,6 +2347,8 @@ class Worker:
                     if not self.args.once:
                         time.sleep(300)
                 finally:
+                    if awake:
+                        awake.terminate()
                     if self.watch:
                         self.watch.ours(False)
                     usage.job(str(r["job"].get("id")), str(r["job"].get("task") or "reconstruct"), time.time() - began, self.outcome)
