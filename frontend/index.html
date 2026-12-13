@@ -7413,11 +7413,11 @@ async function loadTile(st, n, cost = 0){
     if (!n.texture) {   // each piece's size against the tile's biggest it shows, for leafTextures()
       const ext = meshes.map(o => o.userData.blank ? 0 : extent(o.geometry)), most = Math.max(...ext, 1e-12);
       meshes.forEach((o, k) => { o.userData.size = ext[k] / most; });
+      // what of the leaves' textures it shows, kept when it's let go: tileCut() counts them for it
+      n.pieces = meshes.filter(o => o.userData.map && !o.userData.blank).map(o => ({ uri: o.userData.map, k: o.userData.size / Math.sqrt(o.userData.uvShare) }));
     }
     if (tiling !== st) { gltf.scene.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); return; }
     n.group = gltf.scene; n.gpu = gpu; n.state = 'ready';
-      // what of the leaves' textures it shows, kept when it's let go: tileCut() counts them for it
-      n.pieces = meshes.filter(o => o.userData.map && !o.userData.blank).map(o => ({ uri: o.userData.map, k: o.userData.size / Math.sqrt(o.userData.uvShare) }));
     for (const o of meshes) o.visible = false;
     current.add(n.group);
     const ms = performance.now() - t0;
@@ -7540,7 +7540,9 @@ function keepOnCard(t, image){
 async function tileMapSide(st, m, side){
   m.busy = true;
   const began = performance.now();
-  let coming = heldAt(m, side);       // the old one is held till the new one's in its place
+  // the old one is held till the new one's in its place; a texture whose size isn't known yet at the mesh's textures'
+  // middling size (at 4096 pixels, a first big fetch was counted four times what came)
+  let coming = heldAt(m.full ? m : { ...m, ...st.sizeGuess }, side);
   st.incoming += coming; st.texComing += coming;
   try {
     const { image, url, bytes } = await leafImage(st, m, side);
