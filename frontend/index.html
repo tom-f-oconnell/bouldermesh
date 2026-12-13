@@ -3309,13 +3309,31 @@ function prepModel(o, plainBacks){
   if (ours) addBacks(o);
   else Object.assign(o.material, { stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });   // for the person in front of it
   if (o.material.type !== 'MeshBasicMaterial') litNormals(o);
+  else if (o.geometry.attributes.normal && !o.userData.tile) o.geometry.deleteAttribute('normal');     // (a copy's own, unread)
+  if (!o.userData.tile) for (const m of [o.material].flat()) if (m?.map) keepMapOnCard(m.map);
+}
+// A texture's image let go in the page once it's on the graphics card, where it held as much again as the card's copy
+// less its mipmaps (a mesh's own textures, as GLTFLoader gives them, Dec 13, 2026), keeping its size (userData.dims) and
+// a 64-pixel copy for the colour of the rock's foot (footing()). A lost view isn't restored: the page is reloaded.
+function keepMapOnCard(t){
+  const image = t.image;
+  if (t.userData.dims || typeof ImageBitmap === 'undefined' || !(image instanceof ImageBitmap)) return;
+  delete t.userData.small;      // (a clone's, as copied: not an image)
+  t.userData.dims = [image.width, image.height];
+  const small = createImageBitmap(image, { resizeWidth: 64, resizeHeight: 64 }).then(b => { t.userData.small = b; }, () => {});
+  t.addEventListener('dispose', () => small.then(() => t.userData.small?.close()));
+  t.onUpdate = () => { t.onUpdate = null; small.then(() => image.close()); };
 }
 // A mesh's normals, made when a lit material is put on it: a textured mesh's own material is unlit (OpenMVS's GLBs) and
 // never reads them, which took a third of a big mesh's tiles' faces' memory, in the page and on the graphics card (the
 // Crack close up: 136 of 502 MB, Dec 13, 2026). A lit material on a mesh without them draws it dark, not broken.
 function litNormals(o){
   if (!o.isMesh || o.geometry.attributes.normal) return;
-  o.geometry.computeVertexNormals();
+  // from all its faces, those hidden as stray pieces too, so that they're lit right if shown again (applyPieces())
+  const g = o.geometry, part = o.userData.part, shown = g.index, all = part?.mesh === o && part.faces;
+  if (all) g.setIndex(new THREE.BufferAttribute(all, 1));
+  g.computeVertexNormals();
+  if (all) g.setIndex(shown);
   const n = o.userData.tileId != null && tiling?.nodes.get(o.userData.tileId);     // a tile's held so much more
   if (n?.state !== 'ready') return;
   const more = 2 * o.geometry.attributes.normal.array.byteLength, st = tiling;
@@ -3397,7 +3415,6 @@ async function attachPieces(gltf, id, lod = null, v = null, got = null){
       if (!o.isMesh || o.userData.hiddenPieces || o.userData.beta) return;     // not what's drawn over the mesh (climbs' lines)
       const at = gltf.parser.associations.get(o), slice = at && slices.find(s => s.mesh === at.meshes && s.primitive === at.primitives);
       if (!slice || !o.geometry.index || o.geometry.index.count !== slice.faces * 3) throw new Error('it doesn\'t match this mesh');
-      if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();   // while all of it is there, for a grey material
       parts.push({ mesh: o, faces: o.geometry.index.array, labels: slice.labels, start: slice.start });
     });
     if (pieces && pieces.id !== id) letGo();     // another mesh: this one's claim let go
@@ -5196,10 +5213,10 @@ function footing(obj){
   for (const [, o, i] of foot.filter((q, k) => k % Math.max(1, Math.floor(foot.length / 2000)) === 0)) {
     const g = o.geometry, map = o.material?.map;
     if (g.attributes.color) cols.push([g.attributes.color.getX(i), g.attributes.color.getY(i), g.attributes.color.getZ(i)]);
-    else if (map?.image && g.attributes.uv) {
+    else if ((map?.userData.small || map?.image?.width) && g.attributes.uv) {
       let ctx = canvases.get(map);
       if (ctx === undefined) {
-        try { const c = document.createElement('canvas'); c.width = c.height = 256; ctx = c.getContext('2d', { willReadFrequently: true }); ctx.drawImage(map.image, 0, 0, 256, 256); }
+        try { const c = document.createElement('canvas'); c.width = c.height = 256; ctx = c.getContext('2d', { willReadFrequently: true }); ctx.drawImage(map.userData.small || map.image, 0, 0, 256, 256); }
         catch { ctx = null; }
         canvases.set(map, ctx);
       }
@@ -5831,11 +5848,14 @@ function deviceSide(){
   return Math.min(renderer.capabilities.maxTextureSize, smallDevice() ? 4096 : 8192);
 }
 // Graphics memory the mesh in view takes, roughly, from its list's pack: its textures' pixels at 4 bytes and a third
-// more for mipmaps, and each face's share of positions, normals, texture coordinates and indices. An iPhone or iPad
+// more for mipmaps, and each face's share of positions, texture coordinates and indices, on the card and as much again
+// in the page (GPU_FACE_BYTES: 50-70 bytes a face measured on six meshes' copies, Dec 13, 2026; counted at 40 before,
+// for the card alone). Once a copy has come it's counted as it is (modelHeld()), and its faces' bytes for those to come
+// (d.faceBytes). An iPhone or iPad
 // (any browser there is Safari's WebKit) drops a page that takes much more than a few hundred MB and loads it again,
 // which, with the detail fetched at once, does the same again: Exodia's nine textures at 4096 and 7.8M faces, about
 // 1.1 GB, kept reloading on an iPhone (Nov 27). So a phone gets only what fits GPU_BUDGET, and the rest on a button.
-const GPU_FACE_BYTES = 40, GPU_BUDGET = { ios: 256e6, small: 640e6 }, GPU_LEARNT = 'bm_gpu_budget', DETAIL_TRY = 'bm_detail_try';
+const GPU_FACE_BYTES = 64, GPU_BUDGET = { ios: 256e6, small: 640e6 }, GPU_LEARNT = 'bm_gpu_budget', DETAIL_TRY = 'bm_detail_try';
 // the least a budget learnt from a lost view is taken to be: views far smaller are lost for other reasons, as a laptop's
 // was at 31 MB on Dec 2, which then asked before every mesh's detail for days though it held 523 MB
 const GPU_LEARNT_LEAST = 128e6;
@@ -5855,6 +5875,37 @@ const getTry = () => { try { return JSON.parse(localStorage.getItem(tryKey()) ||
 function clearTry(t){ try { if (t == null || getTry()?.t === t) localStorage.removeItem(tryKey()); } catch {} }
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const texGpu = (t, side) => texAt(t?.pixels, side) * 4 * 4 / 3;
+// What the mesh in view's own copy (not its tiles) holds, as it is: its shapes' arrays, in the page and on the card (in
+// the page alone for its hidden pieces' while they're not shown), the lists the page keeps of its pieces' faces, and its
+// textures, at their size (with mipmaps, where they have them), and their images too while the page has them (keepMapOnCard()). Its faces'
+// bytes kept for planning more of them (d.faceBytes).
+function modelHeld(d){
+  if (!current) return 0;
+  const arrays = new Set(), maps = new Set();
+  let shape = 0, tex = 0, faces = 0;
+  current.traverse(o => {
+    if (!o.isMesh || o.userData.tile || !(o.userData.model || o.userData.hiddenPieces)) return;
+    const g = o.geometry;
+    if (o.userData.model) faces += (g.index ? g.index.count : g.attributes.position.count) / 3;
+    for (const a of [...Object.values(g.attributes), g.index]) {
+      const arr = a?.isInterleavedBufferAttribute ? a.data.array : a?.array;
+      if (arr && !arrays.has(arr)) { arrays.add(arr); shape += (o.visible ? 2 : 1) * arr.byteLength; }
+    }
+    const list = o.userData.faceList;
+    if (list && !arrays.has(list)) { arrays.add(list); shape += list.byteLength; }
+    for (const m of [o.userData.surface || o.material].flat()) if (m?.map) maps.add(m.map);
+  });
+  if (pieces?.parts && pieces.id === d?.id) for (const part of pieces.parts) for (const arr of [part.faces, part.labels])
+    if (arr && !arrays.has(arr)) { arrays.add(arr); shape += arr.byteLength; }
+  for (const t of maps) {
+    const [w, h] = t.userData.dims || [t.image?.width || 0, t.image?.height || 0];
+    const mips = t.generateMipmaps !== false && t.minFilter !== THREE.LinearFilter && t.minFilter !== THREE.NearestFilter;
+    tex += w * h * 4 * ((mips ? 4 / 3 : 1) + (t.userData.dims ? 0 : 1));
+  }
+  if (d && faces) d.faceBytes = shape / faces;
+  return shape + tex;
+}
+const faceBytes = d => d?.faceBytes || GPU_FACE_BYTES;
 // A pack's pixels or bytes at a side its record may not list (the smallest copies, made as asked for: server.py's
 // SHRINK_SIDES): from the least side listed above it, a quarter for each halving (more than a texture smaller than that has)
 function texAt(by, side){
@@ -6158,11 +6209,11 @@ function releaseDetail(why){
   else if (d.firstLod && d.lod !== d.firstLod && !d.fetching && !(pieces?.id === d.id && pieces.editing)) dropToFirst(d);
   else if (regions?.d === d) { regions.away = true; sharpenRegions(); }
   else if (d.first && d.side > d.first && !d.fetching) {
-    const was = { side: d.side, gpu: d.gpu }, job = d.texJob = (d.texJob || 0) + 1, t = texOf(d.pk, d.lod);
+    const was = { side: d.side, gpu: d.gpu }, job = d.texJob = (d.texJob || 0) + 1;
     d.restore = was;
     sharpenTexture(d, { side: d.first }, () => {}, job).then(() => {
       if (detailLoad !== d || d.texJob !== job) return;
-      d.side = d.first; d.gpu = Math.max(0, was.gpu - texGpu(t, was.side) + texGpu(t, d.first));
+      d.side = d.first; d.gpu = modelHeld(d);
       sayHeld();
     }).catch(e => { if (e.name !== 'AbortError') reportError('mesh-detail', e, { mesh: d.id }); });
   }
@@ -6184,7 +6235,7 @@ function dropToFirst(d){
     if (regions?.d === d) { regions.away = true; sharpenRegions(); }
     else if (!swap && d.first && d.side > d.first) await sharpenTexture(d, { side: d.first }, () => {}, job);
     if (detailLoad !== d || d.texJob !== job) return;
-    d.side = d.first; d.gpu = d.firstGpu;
+    d.side = d.first; d.gpu = modelHeld(d);
     sayHeld();
   })().catch(e => { if (e.name !== 'AbortError') reportError('mesh-detail', e, { mesh: d.id, why: 'letting go, hidden' }); })
     .finally(() => { d.dropping = null; });
@@ -6212,7 +6263,7 @@ function restoreDetail(){
     d.restore = null;
     sharpenTexture(d, { side: was.side }, () => {}, job).then(() => {
       if (detailLoad !== d || d.texJob !== job) return;
-      d.side = was.side; d.gpu = was.gpu;
+      d.side = was.side; d.gpu = modelHeld(d);
       sayHeld();
     }).catch(e => { if (e.name !== 'AbortError') reportError('mesh-detail', e, { mesh: d.id }); });
   }
@@ -6298,12 +6349,12 @@ function moreDetail(d){
   const t = regionsN ? null : d.pk.texture;
   if (grouped) d.first = REGION_FIRST;      // and sharper as they come into view (startRegions())
   const texCost = (side, lod) => baked[lod] ? texGpu(baked[lod], side) : regionsN ? REGION_FIRST_GPU * regionsN : texGpu(t, side);
-  const cost = (side, lod) => texCost(side, lod) + (faces[lod] || 0) * GPU_FACE_BYTES;
+  d.gpu = modelHeld(d);      // as it came (d.faceBytes too, for the rest)
+  const cost = (side, lod) => texCost(side, lod) + (faces[lod] || 0) * faceBytes(d);
   let side = d.first;
   d.view = Math.random().toString(36).slice(2, 10);
   d.side = d.first;
-  d.gpu = cost(side, d.lod);
-  d.firstLod ??= d.lod; d.firstGpu ??= d.gpu;     // as it opened: what a hidden tab goes back to (dropToFirst())
+  d.firstLod ??= d.lod;     // as it opened: what a hidden tab goes back to (dropToFirst())
   // the most a copy's textures can be wanted at on this device (as for the full mesh's: one size up from its own)
   const topSide = lod => baked[lod] ? Math.min(deviceSide(), baked[lod].side) : regionsN ? REGION_FIRST
     : Math.min(deviceSide(), DETAIL_SIDES.find(s => s >= t.side) || 8192);
@@ -6356,7 +6407,7 @@ function moreDetail(d){
 }
 // Every face, for editing: the texture still to come, if any, and every face in place of the copy shown
 function allFaces(d){
-  const full = { kind: 'shape', lod: 'full', bytes: d.pk.full, gpu: (d.gpu || 0) + ((d.pk.faces?.full || 0) - (d.pk.faces?.[d.lod] || 0)) * GPU_FACE_BYTES };
+  const full = { kind: 'shape', lod: 'full', bytes: d.pk.full, gpu: (d.gpu || 0) + ((d.pk.faces?.full || 0) - (d.pk.faces?.[d.lod] || 0)) * faceBytes(d) };
   if (!overSure({ over: [full] }, 'Editing with every face is not expected to work on this device. Hiding or showing pieces '
     + 'from the list, and moving the mesh, work without them.')) return;
   if (d.pk.baked?.[d.lod]) Object.assign(full, { swap: true, side: d.pk.regions ? REGION_FIRST : Math.min(deviceSide(), 2048) });   // its own textures with it
@@ -6453,10 +6504,7 @@ async function fetchDetail(d){
     }
     if (detailLoad !== d) return done();
     before += step.bytes;
-    d.gpu = step.gpu ?? d.gpu;
-    // (a step's counts grouped textures at REGION_FIRST: those kept through a shape step are as sharp as they've come)
-    if (step.gpu != null && !step.swap && regions?.d === d)
-      d.gpu += regions.list.reduce((n, r) => n + heldAt(r, r.side), 0) - REGION_FIRST_GPU * regions.list.length;
+    d.gpu = modelHeld(d);
     if (step.kind === 'texture' || step.swap) d.side = step.side;
     sayHeld();
   }
@@ -6503,6 +6551,7 @@ async function sharpenTexture(d, step, progress, job){
     const t = old.clone();
     t.source = new THREE.Source(decoded); t.needsUpdate = true;
     t.addEventListener('dispose', () => { decoded.close?.(); if (url) URL.revokeObjectURL(url); });
+    delete t.userData.dims; keepMapOnCard(t);
     if (detailLoad !== d || (job != null && d.texJob !== job)) return t.dispose();
     const gl = renderer.getContext();
     clearGlErrors(gl);
@@ -6552,7 +6601,7 @@ function startRegions(d){
     for (const m of [o.userData.surface || o.material].flat()) {
       if (!m?.map || byMap.has(m.map)) continue;
       const at = d.gltf.parser.associations.get(m.map), uri = at?.textures != null ? json.images?.[json.textures[at.textures]?.source]?.uri : null;
-      const img = m.map.image, w = img?.width || 1, h = img?.height || 1;
+      const img = m.map.image, [w, h] = m.map.userData.dims || [img?.width || 1, img?.height || 1];
       // side: the size last asked for; top: the least size that gives all it has (the server's copy at its own size)
       if (uri) byMap.set(m.map, { map: m.map, uri, side: REGION_FIRST, top: Math.max(w, h) < REGION_FIRST ? REGION_FIRST : null,
                                   aspect: Math.min(w, h) / Math.max(w, h), objects: [], busy: false });
@@ -6610,7 +6659,7 @@ function regionWants(){
     return { r, seen, dist, want: Math.min(want, top, r.top || Infinity) };
   });
   // within this tab's room: the farthest in view given less, a step at a time, till it fits
-  const faces = (d.pk.faces?.[d.lod] || 0) * GPU_FACE_BYTES, room = gpuRoom() - faces;
+  const faces = (d.pk.faces?.[d.lod] || 0) * faceBytes(d), room = gpuRoom() - faces;
   let total = rows.reduce((n, x) => n + heldAt(x.r, x.want), 0);
   if (total > room) askRoom();
   const order = rows.filter(x => x.seen).sort((a, b) => b.dist - a.dist);
@@ -6660,7 +6709,7 @@ async function sharpenRegions(){
     if (/memory/.test(failed.message)) lowerBudget(used(), 'a texture didn\'t fit in the graphics card');
     return viewNote(`Some of its texture is less sharp than it could be: ${failed.message}`);
   }
-  st.d.gpu = used() + (st.d.pk.faces?.[st.d.lod] || 0) * GPU_FACE_BYTES;
+  st.d.gpu = modelHeld(st.d);
   sayHeld();
   st.settle();      // the view may have moved meanwhile (or the tab been hidden: releaseDetail())
 }
@@ -6671,6 +6720,7 @@ async function regionSide(st, r, side){
   const t = old.clone();
   t.source = new THREE.Source(image); t.needsUpdate = true;
   t.addEventListener('dispose', () => { image.close?.(); if (url) URL.revokeObjectURL(url); });
+  delete t.userData.dims; keepMapOnCard(t);
   if (regions !== st) return t.dispose();
   const gl = renderer.getContext();
   clearGlErrors(gl);
@@ -6706,7 +6756,7 @@ let tiling = null;      // {d, rec, nodes: Map, maps: Map uri → {tex, side, bu
 // took of those come (st.faceBytes), TILE_FACE_BYTES till one has. Counted at TILE_FACE_BYTES a face always, the Crack's
 // tiles took 30 bytes a face once their normals and 32-bit indices were gone, and the page stopped with a third of its
 // room unused (Dec 13, 2026).
-const TILE_FACE_BYTES = 2 * GPU_FACE_BYTES;
+const TILE_FACE_BYTES = 80;
 const tileFaceBytes = st => st.faceBytes || TILE_FACE_BYTES;
 function shapeBytes(g){
   const seen = new Set();
@@ -7680,8 +7730,9 @@ async function moreShape(d, step, progress){
       const at = o.userData.model && d.gltf.parser.associations.get(o), g = at && shapes.get(`${at.meshes}/${at.primitives}`);
       if (!g) return;
       o.geometry.dispose(); o.geometry = g; taken.add(g);
-      if (!g.attributes.normal) g.computeVertexNormals();
       delete o.userData.faceList; delete o.userData.part;
+      if ((o.userData.surface || o.material).type !== 'MeshBasicMaterial' || o.material.type !== 'MeshBasicMaterial') litNormals(o);
+      else if (g.attributes.normal) g.deleteAttribute('normal');      // (unread, as prepModel() has it)
     });
     d.lod = lod;
     if (pieces?.id === d.id && pieces.parts) {
@@ -7817,7 +7868,8 @@ async function loadNeighbour(n){
       o.material = new THREE.MeshStandardMaterial({ vertexColors: !!o.geometry.attributes.color, color: o.geometry.attributes.color ? 0xffffff : 0xb8c4d6, side: THREE.DoubleSide, roughness: .8 });
     else o.material.side = THREE.DoubleSide;
     seeThrough(o.material, !!o.material.map);     // see-through in front of a spot looked at, as the mesh in view is
-    if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+    if (o.material.type !== 'MeshBasicMaterial') litNormals(o);
+    else if (o.geometry.attributes.normal) o.geometry.deleteAttribute('normal');
     o.userData.nearby = n.id;
   });
   return gltf.scene;
