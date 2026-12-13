@@ -3314,7 +3314,13 @@ function prepModel(o, plainBacks){
 // never reads them, which took a third of a big mesh's tiles' faces' memory, in the page and on the graphics card (the
 // Crack close up: 136 of 502 MB, Dec 13, 2026). A lit material on a mesh without them draws it dark, not broken.
 function litNormals(o){
-  if (o.isMesh && !o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+  if (!o.isMesh || o.geometry.attributes.normal) return;
+  o.geometry.computeVertexNormals();
+  const n = o.userData.tileId != null && tiling?.nodes.get(o.userData.tileId);     // a tile's held so much more
+  if (n?.state !== 'ready') return;
+  const more = 2 * o.geometry.attributes.normal.array.byteLength, st = tiling;
+  n.gpu += more; n.shape += more;
+  if (!st.normalsDue) { st.normalsDue = true; queueMicrotask(() => { st.normalsDue = false; if (tiling === st) { tileTally(st); clearTimeout(st.timer); st.timer = setTimeout(chooseTiles, TILE_SETTLE_MS); } }); }
 }
 function showObject(obj, label, plainBacks = false){
   if (current) scene.remove(current);
@@ -6696,7 +6702,21 @@ let tiling = null;      // {d, rec, nodes: Map, maps: Map uri → {tex, side, bu
 // A tile's faces take their graphics memory and as much again in the page, kept for picking spots on them: on a laptop
 // whose graphics share its memory (Intel HD 520, 8 GB, Dec 5, 2026), counting only the first let it freeze at 845 MB
 // counted. Its textures' own copies in the page are let go once they're on the graphics card (keepOnCard()).
+// A tile that's come is counted by its shape's own arrays, twice (shapeBytes()); one that hasn't, at the most a face
+// took of those come (st.faceBytes), TILE_FACE_BYTES till one has. Counted at TILE_FACE_BYTES a face always, the Crack's
+// tiles took 30 bytes a face once their normals and 32-bit indices were gone, and the page stopped with a third of its
+// room unused (Dec 13, 2026).
 const TILE_FACE_BYTES = 2 * GPU_FACE_BYTES;
+const tileFaceBytes = st => st.faceBytes || TILE_FACE_BYTES;
+function shapeBytes(g){
+  const seen = new Set();
+  let n = 0;
+  for (const a of [...Object.values(g.attributes), g.index]) {
+    const arr = a?.isInterleavedBufferAttribute ? a.data.array : a?.array;
+    if (arr && !seen.has(arr)) { seen.add(arr); n += arr.byteLength; }
+  }
+  return 2 * n;
+}
 // a tile's own texture's side: as tiles.json says (since Dec 5, 2026), else as all were made before
 const tileSide = (st, n) => n.side || (n.id === st.rec.root ? 2048 : 1024);
 const TILE_LEAF_TEX = 60;   // graphics bytes a leaf's face is taken to need of its textures, before they're known
@@ -7063,7 +7083,7 @@ function dropTile(n){
                             if (o.isLineSegments) { o.geometry.dispose(); } });
     if (tiling) tiling.stats.dropped++;
   }
-  n.group = null; n.state = 'none'; n.gpu = 0;
+  n.group = null; n.state = 'none'; n.gpu = 0; n.shape = 0;
 }
 // What the view wants: the tiles to show (cut), splitting the most visible error first within the room
 function tileCut(){
@@ -7090,7 +7110,7 @@ function tileCut(){
   // Reckoned from the cut before, the room for faces changed as the textures came and went: the cut swung between finer
   // and coarser tiles, letting go of those it fetched again, the view sharpening and falling back over and over, as the
   // Crack froze a laptop's tab (Dec 13, 2026)
-  const cost = n => n.gpu || n.faces * TILE_FACE_BYTES + (n.texture ? tileSide(st, n) ** 2 * 16 / 3 : 0);
+  const cost = n => n.gpu || n.faces * tileFaceBytes(st) + (n.texture ? tileSide(st, n) ** 2 * 16 / 3 : 0);
   const R = tileRoom(), texMost = TILE_TEX_MOST * R, sides = new Map(), rate = st.texRate || TILE_LEAF_TEX;
   let guess = 0, tex = 0, knownFaces = 0;
   const texFor = (xs, into) => {      // the textures' bytes with the leaves xs in the cut too (their sizes into into)
@@ -7154,7 +7174,7 @@ const tileRoom = () => roomLess(Math.min(gpuBudget(), deviceMemoryRoom()));
 // Graphics memory the tiles hold now: their faces and own textures, and the leaves' shared textures
 const tileHeld = st => [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.gpu : 0), 0)
   + [...st.maps.values()].reduce((t, m) => t + (m.side ? heldAt(m, m.side) : 0), 0);
-const tileCost = (st, n) => n.faces * (TILE_FACE_BYTES + (n.texture ? 0 : TILE_LEAF_TEX)) + (n.texture ? tileSide(st, n) ** 2 * 16 / 3 : 0);
+const tileCost = (st, n) => n.faces * (tileFaceBytes(st) + (n.texture ? 0 : TILE_LEAF_TEX)) + (n.texture ? tileSide(st, n) ** 2 * 16 / 3 : 0);
 // TILE_MARGIN of the room may be held for a moment, as a tile's children come while it still shows; never more
 const TILE_MARGIN = 1.1;
 // After each change: what's held, for the page to learn from if it's dropped (DETAIL_TRY, as fetchDetail() leaves),
@@ -7191,7 +7211,7 @@ function tileSummary(st){
   for (const id of st.shown) { let k = 0; for (let n = st.nodes.get(id); n.parent; n = n.parent) k++; depth = Math.max(depth, k); }
   const q = st.q, pct = (xs, f) => { xs = [...xs].sort((a, b) => a - b); return xs.length ? Math.round(xs[Math.min(xs.length - 1, Math.floor(f * xs.length))]) : undefined; };
   const at = f => pct(q.settle, f);
-  const faces = [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.faces * TILE_FACE_BYTES : 0), 0);
+  const faces = [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.shape : 0), 0);
   // the tiles loaded most often, for those looked at more than expected (and loaded again and again)
   const hot = [...q.loads].sort((a, b) => b[1] - a[1]).slice(0, 40);
   return { room_mb: MB(tileRoom()), held_mb: MB(s.held), peak_mb: MB(s.peak), shown: st.shown.size, loaded: s.loaded, failed: s.failed,
@@ -7434,7 +7454,7 @@ async function loadTile(st, n, cost = 0){
     if (tiling !== st) return gltf.scene.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
     const images = gltf.parser.json.images || [], json = gltf.parser.json;
     const label = labels && new (pieces?.record?.label_bytes === 4 ? Uint32Array : Uint16Array)(labels);
-    let start = 0, gpu = 0;
+    let start = 0, gpu = 0, shape = 0;
     const meshes = [];
     gltf.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
     for (const o of meshes) {
@@ -7471,8 +7491,10 @@ async function loadTile(st, n, cost = 0){
       }
       prepModel(o, !!current?.userData.plainBacks);
       if (backs.some(b => b.of === o)) sideFor(o);
-      gpu += faces * TILE_FACE_BYTES;
+      shape += shapeBytes(o.geometry);
     }
+    gpu += shape;
+    st.faceBytes = Math.max(st.faceBytes || 0, shape / n.faces);
     if (!n.texture) {   // each piece's size against the tile's biggest it shows, for leafTextures()
       const ext = meshes.map(o => o.userData.blank ? 0 : extent(o.geometry)), most = Math.max(...ext, 1e-12);
       meshes.forEach((o, k) => { o.userData.size = ext[k] / most; });
@@ -7480,7 +7502,7 @@ async function loadTile(st, n, cost = 0){
       n.pieces = meshes.filter(o => o.userData.map && !o.userData.blank).map(o => ({ uri: o.userData.map, k: o.userData.size / Math.sqrt(o.userData.uvShare) }));
     }
     if (tiling !== st) { gltf.scene.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); return; }
-    n.group = gltf.scene; n.gpu = gpu; n.state = 'ready';
+    n.group = gltf.scene; n.gpu = gpu; n.shape = shape; n.state = 'ready';
     for (const o of meshes) o.visible = false;
     current.add(n.group);
     const ms = performance.now() - t0;
