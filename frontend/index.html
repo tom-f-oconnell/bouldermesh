@@ -3310,7 +3310,19 @@ function prepModel(o, plainBacks){
   else Object.assign(o.material, { stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });   // for the person in front of it
   if (o.material.type !== 'MeshBasicMaterial') litNormals(o);
   else if (o.geometry.attributes.normal && !o.userData.tile) o.geometry.deleteAttribute('normal');     // (a copy's own, unread)
+  for (const m of [o.material].flat()) if (m?.map) rockFilter(m.map);
   if (!o.userData.tile) for (const m of [o.material].flat()) if (m?.map) keepMapOnCard(m.map);
+}
+// The rock's textures drawn with mipmaps, smaller copies read where the rock is drawn smaller than its texture, and
+// anisotropic filtering where its surface is seen at a slant: OpenMVS's GLBs and copies made of them ask for neither, and
+// without them a mesh seen whole was grainy and shimmered as it turned (compared on the Dev tab, Dec 13, 2026). Mipmaps
+// hold a third more on the graphics card, which modelHeld() and heldAt() count.
+const ROCK_ANISOTROPY = 8;
+function rockFilter(t){
+  if (t.minFilter === THREE.LinearMipmapLinearFilter && t.anisotropy > 1) return;
+  Object.assign(t, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
+                     anisotropy: Math.min(ROCK_ANISOTROPY, renderer.capabilities.getMaxAnisotropy()) });
+  t.needsUpdate = !!t.image;
 }
 // A texture's image let go in the page once it's on the graphics card, where it held as much again as the card's copy
 // less its mipmaps (a mesh's own textures, as GLTFLoader gives them, Dec 13, 2026), keeping its size (userData.dims) and
@@ -7529,7 +7541,7 @@ async function loadTile(st, n, cost = 0){
       if (n.texture) {
         const blob = await tileBlob(st, `${st.d.base}tiles/${uri}${v}`, st.d.abort.signal);
         const { image, url } = await decodeImage(blob, base?.image);
-        const t = base.clone(); t.source = new THREE.Source(image); t.needsUpdate = true;
+        const t = base.clone(); t.source = new THREE.Source(image); rockFilter(t); t.needsUpdate = true;
         t.addEventListener('dispose', () => { image.close?.(); if (url) URL.revokeObjectURL(url); });
         keepOnCard(t, image);
         o.material.map = t;
@@ -7538,6 +7550,7 @@ async function loadTile(st, n, cost = 0){
         let m = st.maps.get(uri);
         if (!m) {
           m = { uri, side: 0, busy: false, tex: base.clone(), users: new Set(), ...st.sizes.get(uri) };
+          rockFilter(m.tex);
           m.tex.userData.shared = true;
           st.maps.set(uri, m);
           await tileMapSide(st, m, REGION_FIRST);
@@ -7873,6 +7886,7 @@ async function loadNeighbour(n){
     if (!o.material?.map && (!o.material || o.material.type === 'MeshBasicMaterial'))
       o.material = new THREE.MeshStandardMaterial({ vertexColors: !!o.geometry.attributes.color, color: o.geometry.attributes.color ? 0xffffff : 0xb8c4d6, side: THREE.DoubleSide, roughness: .8 });
     else o.material.side = THREE.DoubleSide;
+    if (o.material.map) rockFilter(o.material.map);
     seeThrough(o.material, !!o.material.map);     // see-through in front of a spot looked at, as the mesh in view is
     if (o.material.type !== 'MeshBasicMaterial') litNormals(o);
     else if (o.geometry.attributes.normal) o.geometry.deleteAttribute('normal');
