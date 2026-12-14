@@ -2815,6 +2815,10 @@ and brushes. Now:
   squares above it are refitted out. A hold within 0.3 m of the ground, where the mesh faces up, is on it.
   Where under half the squares fitted face up, the mesh has no ground. 24 of the 56 test meshes have none:
   under a roof the lowest part is the roof's underside. That case first took a whole roof for ground.
+  Nor has one where over half the holds found are on its ground: that's the face climbed. Of 106 meshes with
+  holds (Dec 13), all others had 5% or fewer on it. [Boulder of the Gods](https://boulderme.sh/m/08a364e046d3)
+  had 100%. Placed from 8 photos, it was made as a sheet tilted 24° back, with its face's foot as its lowest
+  part. Those photos' lens centres were refined far from the middle, and half their pairs were planar.
 - *Standing* (`standing()`): a hand on a hold, where the feet are found in half the frames within 4 s of it
   and on the rock in none, is someone standing on the ground or a pad. Feet on the ground don't count as on
   the rock.

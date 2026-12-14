@@ -451,6 +451,8 @@ assert np.cross(R[RF[0, 1]] - R[RF[0, 0]], R[RF[0, 2]] - R[RF[0, 0]])[1] < 0
 V2, F2 = joined(roof, sheet([0, 1, 0], [0, 2, 0], [0, 0, 6]))
 under = bl.Ground(V2, F2, 1.0)
 assert not under.seen and not under(np.array([[3.0, 1.0, 3.0]])).any(), "a roof isn't ground"
+held = np.array([[1.0, 0.2, 1.0], [1.0, 0.3, 2.0], [1.5, 0.45, 4.0], [2.0, 1.5, 3.0]])    # three of four on the floor
+assert bl.Ground(V, F, 1.0, held[3:]).seen and not bl.Ground(V, F, 1.0, held).seen, "the face climbed isn't ground"
 # a mesh's rock size from its GLB's positions alone, as rock_size() of the whole: for lines made from its copy for phones
 def glb_of(parts, path):
     import struct

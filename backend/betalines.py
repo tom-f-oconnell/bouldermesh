@@ -94,7 +94,10 @@ PARTWAY = 1 / 3         # a video that first shows its climber further than this
 OFF = 0.4               # of a reach: a hands' run is cut where it's further than this from the mesh (on_surface())
 GROUND_CELL_M = 0.5     # metres: the squares across a mesh whose lowest points its ground is fitted to (Ground)
 GROUND_LOW = 0.2        # each square's height is this quantile of its vertices' (Ground)
-GROUND_SEEN = 0.5       # a mesh has ground if this share of the squares it's fitted to face up
+GROUND_SEEN = 0.5       # a mesh has ground if this share of the squares it's fitted to face up,
+GROUND_HELD = 0.5       # and no more than this share of the holds found on it are on it (of 106 meshes with holds on Dec 13,
+                        # 2026, every other had 5% or fewer; Boulder of the Gods' 100%: placed with its lenses' middles far
+                        # off, it was made a sheet tilted 24 degrees, its face's foot the lowest of it)
 GROUND_M = 0.3          # a point within this many metres above the ground, where the mesh faces up, is on it
 FLAT_M = 0.15           # the mesh within this many metres of a point says how flat it is there,
 FLAT = 0.7              # flat being within this (a cosine) of facing up
@@ -957,10 +960,12 @@ class Ground:
     it unseen, and are left out as it's fitted again), and in each square that is the ground, that height. A point is
     on the ground if it's within GROUND_M above it and the mesh there faces up (flat()). Where under GROUND_SEEN of the
     squares it was fitted to face up, the mesh has no ground (a roof's underside, with the ground under it unseen, is
-    its lowest part), and nothing is on it."""
+    its lowest part), and nothing is on it; so too where over GROUND_HELD of the holds found on it are on it: what it was
+    fitted to is the face climbed (a mesh made wrongly, its face tilted back, with no ground below it made)."""
 
-    def __init__(self, V, F, per_m: float):
-        """V, F: the mesh's vertices (+Y up) and faces; per_m: its units a metre."""
+    def __init__(self, V, F, per_m: float, held=None):
+        """V, F: the mesh's vertices (+Y up) and faces; per_m: its units a metre; held: where holds were found on it
+        (n x 3), if any were."""
         import numpy as np
         V = np.asarray(V, float)
         self.V, self.per_m = V, per_m
@@ -1001,6 +1006,8 @@ class Ground:
         np.add.at(cells, key[low], self.N[low])
         up = [cells[c][1] / max(float(np.linalg.norm(cells[c])), 1e-12) >= FLAT for c in self.floor]
         self.seen = bool(up) and float(np.mean(up)) >= GROUND_SEEN      # else what it was fitted to isn't ground
+        if self.seen and held is not None and len(held):
+            self.seen = float(np.mean(self(held))) <= GROUND_HELD
 
     def height(self, P):
         """How high each of the points P is above the ground under it, in metres."""
@@ -1260,7 +1267,7 @@ def make(mesh_dir: Path, of: dict[str, list[str]], record: dict | None = None, m
             videos = [v for v in told if v.get("url") in wanted and v.get("holds")]
         # first along where hands went in each stretch they were on the rock, whatever the order: for telling goes by
         prepared: dict[str, dict] = {}
-        ground = Ground(V, F if shown is None else F[shown], far / REACH_M)
+        ground = Ground(V, F if shown is None else F[shown], far / REACH_M, np.asarray([h["p"] for v in videos for h in v["holds"]], float))
         found = {cid: one for cid, one in lines(videos, of, size, far, hand_runs(videos, of, size, far / REACH_M, poses, cams, prepared,
                                                                                surface, OFF * far, ground)).items() if cid not in drawn}
         by_url = {v.get("url"): v for v in told}
