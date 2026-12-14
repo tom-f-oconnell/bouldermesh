@@ -32,13 +32,17 @@ import glbpack
 import meshclean
 
 Log = Callable[[str], None]
-BAKE = 1                            # how copies are baked: a record's "baked" says which, to make them again when it changes
+BAKE = 2                            # how copies are baked: a record's "baked" says which, to make them again when it changes
+                                    # (2: texture shared by the source's own pixels, not by area, Dec 13, 2026)
 SIDES = {"preview": 2048, "middle": 4096}
 ERRORS = {"preview": 0.01, "middle": 0.002}     # glbpack.mjs's PREVIEW_ERROR and MIDDLE_ERROR
 STALLED = 1.5                       # a copy with more than this many times the faces wanted is baked
 WELD_SHARE = 1 / 8                  # of the median edge: positions this close are one, closing patches' edges
 CHUNK_FACES = 8000                  # faces of each part xatlas lays out on its own
 GUTTER = 8                          # pixels each patch's colours are carried out past its edge, for mipmaps
+FILL = 0.6                          # of a copy's image its layout is planned to cover (xatlas packs about so tightly)
+LEAST_TEXELS = 4                    # each copy face's texels at the least, however few the source has there
+NEAR = 8                            # source faces whose pixels per square metre a copy's face takes the median of
 QUALITY = 88                        # its JPEG's
 LACKED = "this machine's image hasn't xatlas, scipy or node"
 
@@ -137,9 +141,55 @@ def _simplify(V, W, want: int, error: float, lock, holds: dict | None, work: Pat
     return np.frombuffer((work / "S.u32").read_bytes(), np.uint32).reshape(-1, 3).astype(np.int64), json.loads(r.stdout.strip().splitlines()[-1])
 
 
-def _atlas(V, F, side: int):
+def _density(P, U, F, which, images: list[Path]):
+    """For each of F's faces, the pixels of its image it has per unit of its area."""
+    import numpy as np
+    from PIL import Image
+    Image.MAX_IMAGE_PIXELS = None
+    wh = np.zeros(len(images))
+    for k, path in enumerate(images):
+        with Image.open(path) as im:      # its header only
+            wh[k] = im.size[0] * im.size[1]
+    out = np.empty(len(F), np.float32)
+    for lo in range(0, len(F), 2_000_000):
+        f = F[lo:lo + 2_000_000]
+        a = np.linalg.norm(np.cross(P[f[:, 1]] - P[f[:, 0]], P[f[:, 2]] - P[f[:, 0]]), axis=1)
+        u1, u2 = U[f[:, 1]] - U[f[:, 0]], U[f[:, 2]] - U[f[:, 0]]
+        out[lo:lo + 2_000_000] = np.abs(u1[:, 0] * u2[:, 1] - u1[:, 1] * u2[:, 0]) * wh[which[lo:lo + 2_000_000]] / np.maximum(a, 1e-12)
+    return out
+
+
+def _source_pixels(V, S, tree, density):
+    """For each of faces S (of positions V), about how many pixels the source has of it: its area by the median pixels
+    per area of the NEAR source faces nearest its middle (tree: a cKDTree of the source's faces' middles)."""
+    import numpy as np
+    _, near = tree.query(V[S].mean(axis=1), k=NEAR, workers=-1)
+    area = np.linalg.norm(np.cross(V[S[:, 1]] - V[S[:, 0]], V[S[:, 2]] - V[S[:, 0]]), axis=1) / 2
+    return np.median(density[near], axis=1) * area
+
+
+def _shares(pixels, budget: float):
+    """Texels for faces the source has pixels of: the same share of each's (as many as it has at most, LEAST_TEXELS at
+    the least), adding to budget."""
+    import numpy as np
+    hi = np.maximum(pixels, LEAST_TEXELS)
+    if hi.sum() <= budget:
+        return hi * (budget / hi.sum())
+    lo_c, hi_c = 0.0, 1.0
+    for _ in range(60):
+        c = (lo_c + hi_c) / 2
+        lo_c, hi_c = (lo_c, c) if np.clip(c * pixels, LEAST_TEXELS, hi).sum() > budget else (c, hi_c)
+    return np.clip(lo_c * pixels, LEAST_TEXELS, hi)
+
+
+def _atlas(V, F, side: int, pixels=None):
     """A texture layout for faces F of positions V, by xatlas in parts of about CHUNK_FACES (split by halving the
-    longest side): (positions, texture coordinates 0-1, faces of them, each new vertex's vertex of V)."""
+    longest side): (positions, texture coordinates 0-1, faces of them, each new vertex's vertex of V).
+
+    pixels: _source_pixels()'s, for each part a share of the image by the source's own pixels of it rather than by
+    area. A copy's biggest faces are mostly where the photos saw least (far ground, the backs of things): by area they
+    took most of the image, more than the source has there, and left 67-93% of the faces of The Crack's and
+    Distortion's copies under half a texel (Dec 13, 2026). Laid out so, square, in an image of side x side."""
     import numpy as np
     import xatlas
     # laid out at a size of about 1: xatlas leaves out faces under its own least area, so a part of a few millimetres
@@ -155,19 +205,37 @@ def _atlas(V, F, side: int):
         c = centre[big]
         o = np.argsort(c[:, int(np.argmax(np.ptp(c, axis=0)))], kind="stable")
         parts += [big[o[: len(o) // 2]], big[o[len(o) // 2:]]]
+    areas = np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1) / 2
+    want = None if pixels is None else _shares(pixels, FILL * side * side)
     a, used = xatlas.Atlas(), []
     for p in parts:
         u, inv = np.unique(F[p], return_inverse=True)
         used.append(u)
-        a.add_mesh(V[u], inv.reshape(-1, 3).astype(np.uint32))
-    area = float(np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1).sum() / 2)
-    po = xatlas.PackOptions()
-    po.padding = 2
-    po.bilinear = True
-    po.texels_per_unit = float(side * np.sqrt(0.6 / max(area, 1e-12)))    # about side x side once packed
-    a.generate(xatlas.ChartOptions(), po, verbose=False)
-    if a.atlas_count != 1:
-        raise RuntimeError(f"xatlas made {a.atlas_count} images of the layout, not one")
+        grow = 1.0 if want is None else float(np.sqrt(want[p].sum() / max(areas[p].sum(), 1e-20)))   # its texels a side
+        a.add_mesh(V[u] * grow, inv.reshape(-1, 3).astype(np.uint32))
+    if want is None:
+        area = float(areas.sum())
+        po = xatlas.PackOptions()
+        po.padding = 2
+        po.bilinear = True
+        po.texels_per_unit = float(side * np.sqrt(FILL / max(area, 1e-12)))    # about side x side once packed
+        a.generate(xatlas.ChartOptions(), po, verbose=False)
+        if a.atlas_count != 1:
+            raise RuntimeError(f"xatlas made {a.atlas_count} images of the layout, not one")
+    else:
+        tpu = 1.0
+        for _ in range(30):     # into one square image of side, a little smaller each time it doesn't fit
+            po = xatlas.PackOptions()
+            po.padding = 2
+            po.bilinear = True
+            po.resolution = side
+            po.texels_per_unit = tpu
+            a.generate(xatlas.ChartOptions(), po, verbose=False)
+            if a.atlas_count == 1:
+                break
+            tpu *= 0.93
+        else:
+            raise RuntimeError(f"xatlas made {a.atlas_count} images of the layout, not one")
     Vs, UVs, Fs, of, n = [], [], [], [], 0
     V = V0
     for k, u in enumerate(used):
@@ -309,6 +377,7 @@ def bake(src: Path, out: Path, wants: dict[str, int], holds: dict | None = None,
     corner = np.zeros(len(V), np.int64)     # for each welded vertex, a source face it's a corner of
     corner[W.ravel()] = np.repeat(kept, 3)
     tree = cKDTree(P[F].mean(axis=1))
+    density = _density(P, U, F, which, [src.parent / u for u in images])
     log(f"baked copies: {len(F)} faces read and welded to {len(W)} in {time.time() - began:.0f} s")
     made = {}
     out.mkdir(parents=True, exist_ok=True)
@@ -317,7 +386,7 @@ def bake(src: Path, out: Path, wants: dict[str, int], holds: dict | None = None,
         with tempfile.TemporaryDirectory(prefix="bm-bake-", dir=out) as td:
             work = Path(td)
             S, said = _simplify(V, W, want, ERRORS[lod], lock, holds, work)
-            Va, UVa, Fa, of = _atlas(V, S, SIDES[lod])
+            Va, UVa, Fa, of = _atlas(V, S, SIDES[lod], _source_pixels(V, S, tree, density))
             pixels = _bake(Va, UVa, Fa, SIDES[lod], P, U, F, which, [src.parent / u for u in images], tree)
             name = texture_name(src, lod)
             Image.fromarray(pixels).save(out / name, quality=QUALITY)
