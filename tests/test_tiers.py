@@ -136,9 +136,15 @@ try:
         (server.MESHES / name / "models.json").write_text(json.dumps(models))
         if join:
             (server.MESHES / name / server.joinmodels.RECORD).write_text(json.dumps(join))
+    # over a fifth of its lenses can't be real, placed before their middles could be held: placed again; not once they've
+    # been looked at (held or not), nor with few such lenses
+    for name, made, odd in (("lenses", current, 3), ("lensesfew", current, 2), ("lensesheld", {**current, "lenses": {"kept": "refined"}}, 3)):
+        mesh(name, made=made, tex=tex_now)
+        (server.MESHES / name / "check.json").write_text(json.dumps({"placed": 10, "odd_lenses": odd}))
     t = server.mesh_tiers(fresh=True)
+    assert t["ids"]["lenses"] == ["lenses"] and t["lenses"] == 1, t["ids"]["lenses"]
     assert set(t["ids"]["split"]) == {"split", "splitskipped"} and t["split"] == 2, t["ids"]["split"]
-    assert (t["meshes"], t["rules"], t["pipeline"], t["fallback"]["n"]) == (20, 1, 2, 1), t
+    assert (t["meshes"], t["rules"], t["pipeline"], t["fallback"]["n"]) == (23, 1, 2, 1), t
     assert t["ids"]["vggt"] == ["novggt"] and t["vggt"] == 1, "VGGT needed where it couldn't run: a tier of its own"
     assert t["ids"]["clip"] == ["filtered"] and t["clip"] == 1 and t["clip_waits"] == 1, (t["ids"]["clip"], t["clip_waits"])
     assert set(t["ids"]["pipeline"]) == {"oldpipe", "before"} and t["ids"]["fallback"] == ["cpu"] and t["fallback"]["why"] == {"not-tried": 1}
@@ -155,7 +161,7 @@ try:
             break
         time.sleep(0.05)
     got = server.tiers_state()
-    assert got["meshes"] == 20 and "oldtex" in got["texture_ids"] and "ids" not in got and "counting" not in got, got
+    assert got["meshes"] == 23 and "oldtex" in got["texture_ids"] and "ids" not in got and "counting" not in got, got
     server.tiers_changed()
     assert counted._stale and server._tiers["at"] == 0.0
     # what made a mesh from before then, from its files: its kept reconstruction's features, counted as version 1

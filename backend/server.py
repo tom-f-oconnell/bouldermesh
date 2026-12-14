@@ -8931,7 +8931,7 @@ _tiers: dict = {"at": 0.0, "report": None}
 # remade by the admin page's buttons at low priority, after old meshes (old_rerun 1) and YouTube's re-searches (2):
 # old_rerun's value for each, the order _claim_old() takes them in
 REMAKE_RANKS = {"pipeline": 3, "new_data": 3, "grouping": 3, "fallback": 4, "roi": 3, "collapsed": 1, "vggt": 3, "clip": 3,
-                "frames": 3, "alone": 3, "lost": 3, "split": 3, "found": 3}
+                "frames": 3, "alone": 3, "lost": 3, "split": 3, "found": 3, "lenses": 3}
 ROI_URGENT_RANK = 1     # a mesh OpenMVS cut over roicrop.URGENT of goes with old meshes
 
 
@@ -9229,7 +9229,8 @@ def mesh_tiers(fresh: bool = False) -> dict:
     without the people's limbs limbmask.py would mask more of, or from videos' bars barmask.py would mask; only those
     whose reconstruction was kept can be textured again), and with new photos they weren't made from. A mesh is
     counted in the first of rules, pipeline and fallback that it's in; texture, new photos, OpenMVS's cropping, VGGT
-    not run where its photos needed it (pipeline.vggt_tier()), other models of its photos that might be joined to its own
+    not run where its photos needed it (pipeline.vggt_tier()), lenses that can't be real, placed before their middles
+    could be held (pipeline.lenses_tier()), other models of its photos that might be joined to its own
     now (joinmodels.could_join(): "split") and photos its filter now rejects (filtered_from(); with
     clip_waits, how many still wait for today's CLIP to say) apart. Kept for TIERS_EVERY.
 
@@ -9237,13 +9238,14 @@ def mesh_tiers(fresh: bool = False) -> dict:
         {pipeline_version, texture_version, meshes, rules, pipeline, fallback: {n, why: {why: n}}, texture,
         texture_unkept, new_data, new_photos, grouping, roi (possibly cropped by OpenMVS: roicrop.py), roi_urgent,
         roi_flagged, roi_unknown, roi_replace (cropped, whose cameras couldn't be taken as they were: run_kept()),
-        collapsed (that placed photos collapsed: collapsed_existing_meshes()), vggt, split, clip, clip_waits, ids: {pipeline,
-        fallback, texture, new_data, grouping, roi (those cut most first), roi_replace, collapsed, vggt, split, clip}}.
+        collapsed (that placed photos collapsed: collapsed_existing_meshes()), vggt, lenses, split, clip, clip_waits, ids:
+        {pipeline, fallback, texture, new_data, grouping, roi (those cut most first), roi_replace, collapsed, vggt, lenses,
+        split, clip}}.
     """
     if not fresh and _tiers["report"] and time.time() - _tiers["at"] < TIERS_EVERY:
         return _tiers["report"]
     ids: dict[str, list[str]] = {"pipeline": [], "fallback": [], "texture": [], "new_data": [], "grouping": grouping_tier(),
-                                 "collapsed": [], "vggt": [], "clip": [], "frames": [], "split": [], "found": []}
+                                 "collapsed": [], "vggt": [], "clip": [], "frames": [], "split": [], "found": [], "lenses": []}
     framing = frames_tier()
     found = found_tier()
     rules, unkept, why, photos, clip_waits = 0, 0, collections.Counter(), 0, 0
@@ -9262,6 +9264,8 @@ def mesh_tiers(fresh: bool = False) -> dict:
             why[pipeline.fallback_tier(made)] += 1
         if pipeline.vggt_tier(made):    # whatever else: placed again, where VGGT can run
             ids["vggt"].append(m["id"])
+        if rec.get("kind") in ("climb", "other", "boulder", "pool") and pipeline.lenses_tier(made, modelcheck.load(MESHES / m["id"])):
+            ids["lenses"].append(m["id"])      # placed again, its lenses' middles held where they can't be real
         if rec.get("kind") != "rest" and joinmodels.could_join(pipeline.load_models(MESHES / m["id"]),      # other models to join
                                                                _read_json(MESHES / m["id"] / joinmodels.RECORD), pipeline.TIE_LEAST):
             ids["split"].append(m["id"])
@@ -9307,7 +9311,7 @@ def mesh_tiers(fresh: bool = False) -> dict:
     ids["lost"] = [x["mid"] for x in lost_tier()]
     report = {"lost": len(ids["lost"]), "alone": alone["climbs"], "alone_boulders": len(alone["carriers"]), "roi": len(cropped), "roi_urgent": sum(s is not None and s > roicrop.URGENT for s in shares),
               "roi_flagged": sum(s is not None and s > roicrop.FLAG for s in shares), "roi_unknown": shares.count(None),
-              "roi_replace": len(replace), "collapsed": len(ids["collapsed"]), "vggt": len(ids["vggt"]), "split": len(ids["split"]), "clip": len(ids["clip"]), "clip_waits": clip_waits,
+              "roi_replace": len(replace), "collapsed": len(ids["collapsed"]), "vggt": len(ids["vggt"]), "lenses": len(ids["lenses"]), "split": len(ids["split"]), "clip": len(ids["clip"]), "clip_waits": clip_waits,
               "frames": len(ids["frames"]), "frames_unchecked": len(framing["unchecked"]), "frames_check": dict(_frames_check),
               "found": len(ids["found"]),
               "pipeline_version": pipeline.PIPELINE_VERSION, "texture_version": pipeline.TEXTURE_VERSION, "meshes": len(rows), "adds": adds,
@@ -9425,6 +9429,7 @@ def queue_remakes(mids: list[str], tier: str, add: bool = False) -> dict:
             "new_data": "it has new photos", "grouping": "meshed on its own, on a boulder with more problems",
             "roi": "OpenMVS cropped it to a region it guessed", "collapsed": "it placed some photos collapsed, shrunk to a speck",
             "vggt": "its photos needed VGGT, which couldn't run where it was made",
+            "lenses": "lenses it placed can't be real, which bend it: its photos placed again, their middles held",
             "split": "the mapper made models apart of its photos, which may be joined now",
             "clip": "it was made from photos its filter now rejects"}[tier]
     free = "ci.status IN ('done','skipped','failed','hidden') AND ci.redo IS NULL AND ci.blocked IS NULL"
@@ -10214,6 +10219,7 @@ def add_default(pid: str, inputs: dict | None, log, to: str | None = None) -> st
     why = ("it was made by an older pipeline" if (made.get("version") or 0) < pipeline.PIPELINE_VERSION else
            "it was made from the CPU's SIFT, unjudged" if pipeline.fallback_tier(made) else
            "its photos needed VGGT, which couldn't run where it was made" if pipeline.vggt_tier(made) else
+           "lenses it placed can't be real" if pipeline.lenses_tier(made, modelcheck.load(MESHES / mid)) else
            "it placed some photos collapsed" if (rec.get("collapsed") or {}).get("n") else None)
     changed = [n for n in placed if n not in now or n in was and list(was[n]) != list(now[n])]
     if not why and changed:
@@ -30195,7 +30201,7 @@ def admin_holder_set(body: dict) -> dict:
 
 def admin_remake_tier(body: dict) -> dict:
     """Queue the meshes of one of mesh_tiers()'s tiers to be made again at low priority (queue_remakes()):
-    {"tier": "pipeline" | "fallback" | "new_data" | "grouping" | "roi" | "collapsed" | "vggt" | "split" | "clip" | "frames" | "found" | "alone" | "lost", "add": true to add new photos to meshes' models rather than
+    {"tier": "pipeline" | "fallback" | "new_data" | "grouping" | "roi" | "collapsed" | "vggt" | "lenses" | "split" | "clip" | "frames" | "found" | "alone" | "lost", "add": true to add new photos to meshes' models rather than
     remake, "urgent": with "roi", only those OpenMVS cut over roicrop.URGENT of}."""
     tier = body.get("tier")
     if tier not in REMAKE_RANKS:

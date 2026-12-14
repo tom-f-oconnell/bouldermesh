@@ -584,6 +584,23 @@ def fallback_tier(record: dict | None) -> str | None:
     return f.get("why") if f.get("kept") in ("cpu", "gpu+cpu") and f.get("why") in ("gpu-failed", "not-tried") else None
 
 
+def lenses_record(work: Path) -> dict | None:
+    """What a placing's lenses came to, for the mesh's record: _hold_lenses()'s record ({why, refined, held, better,
+    kept}) where its middles were held to try, {"kept": "refined"} where they were looked at and needn't be, or None
+    where they weren't (photos not from the internet, or made before Dec 14, 2026)."""
+    try:
+        return json.loads((work / LENSES_FILE).read_text())
+    except (OSError, ValueError):
+        return {"kept": "refined"} if _finished(work, "lenses") else None
+
+
+def lenses_tier(record: dict | None, check: dict | None) -> bool:
+    """Whether a mesh's placing (pipeline.json's record, and its check.json) should be placed again with its lenses'
+    middles held, which it was made before (_hold_lenses()): over LENSES_ODD of its lenses can't be real."""
+    placed, odd = (check or {}).get("placed") or 0, (check or {}).get("odd_lenses") or 0
+    return (record or {}).get("lenses") is None and placed > 0 and odd > LENSES_ODD * placed
+
+
 def write_record(work: Path, out_dir: Path, texture: dict | None) -> dict:
     """What made this mesh (PIPELINE_FILE in out_dir): PIPELINE_VERSION, the tools' versions, the features its placing
     kept and why, the mapper, OpenMVS's settings, and how it was textured (texture_record(), None if it wasn't)."""
@@ -593,7 +610,7 @@ def write_record(work: Path, out_dir: Path, texture: dict | None) -> dict:
            "image": os.environ.get("BOULDERMESH_COMMIT") or None,
            "features": {**features_record(read(work / EXTRACT_FILE), how, read(work / FALLBACKS_FILE) or []),
                         "gpu_sift": GPU_SIFT, "least": PLAIN_SIFT_LEAST},
-           "mapper": how.get("mapper"), "vggt_skipped": next((f["why"] for f in read(work / FALLBACKS_FILE) or []
+           "mapper": how.get("mapper"), "lenses": lenses_record(work), "vggt_skipped": next((f["why"] for f in read(work / FALLBACKS_FILE) or []
                                                                if f.get("step") == VGGT_SKIPPED), None), "dense": _mvs24(MVS24_DENSIFY), 
            "neighbours_given": len((work / neighbours.FILE).read_text().splitlines()) if (work / neighbours.FILE).exists() else 0, "mesh": _mvs24(MVS24_MESH) + (MVS_DEV_MESH if mvs_develop() else []), "texture": texture}
     try:
@@ -1667,14 +1684,14 @@ def _place_rest(db: Path, model: Path, work: Path, log: Log, tracker: Tracker, p
     return model, n
 
 
-def global_args(min_registered: int, internet: bool, gpu: bool = False) -> list[str]:
+def global_args(min_registered: int, internet: bool, gpu: bool = False, middles: bool | None = None) -> list[str]:
     """The global mapper's options: the app's own for the incremental mapper, in its spelling (models down to what a
-    mesh can be made from; for photos from the internet each lens's principal point refined and pairs of 20 matches
-    or more), its solves on the GPU or the CPU, from seed 0."""
+    mesh can be made from; for photos from the internet each lens's principal point refined, unless middles is False
+    (refine_middles()), and pairs of 20 matches or more), its solves on the GPU or the CPU, from seed 0."""
     args = ["--log_target", "stderr", "--default_random_seed", "0", "--GlobalMapper.random_seed", "0",
             "--GlobalMapper.min_model_size", str(min_registered)]
     if internet:
-        args += ["--GlobalMapper.ba_refine_principal_point", "1", "--GlobalMapper.min_num_matches", "20"]
+        args += ["--GlobalMapper.ba_refine_principal_point", "0" if middles is False else "1", "--GlobalMapper.min_num_matches", "20"]
     on = "1" if gpu else "0"
     return args + ["--GlobalMapper.gp_use_gpu", on, "--GlobalMapper.ba_ceres_use_gpu", on]
 
@@ -1752,7 +1769,7 @@ def _global_mapper(db: Path, images: Path, sparse: Path, work: Path, log: Log, t
         for f in work.glob(copy.name + "*"):
             f.unlink()
         shutil.copyfile(db, copy)
-        args, lines, progress = global_args(min_registered, internet, gpu), [], _global(tracker)
+        args, lines, progress = global_args(min_registered, internet, gpu, refine_middles(work, internet)), [], _global(tracker)
 
         def watch(line: str) -> None:
             progress(line)
@@ -1792,7 +1809,7 @@ def _global_mapper(db: Path, images: Path, sparse: Path, work: Path, log: Log, t
                                     "device_why": why, "solves": solves}))
         _finish(work, "global")
     ran = json.loads(done.read_text()) if done.exists() else {}
-    seconds, args = ran.get("seconds"), ran.get("args") or global_args(min_registered, internet)
+    seconds, args = ran.get("seconds"), ran.get("args") or global_args(min_registered, internet, middles=refine_middles(work, internet))
     models = sorted((m for m in out.iterdir() if (m / "images.bin").exists()), key=lambda m: m.name) if out.exists() else []
     if not models:
         return None, "the global mapper made no model"
@@ -1906,7 +1923,7 @@ def _incremental_mapper(db: Path, images: Path, sparse: Path, work: Path, log: L
     cmd = [COLMAP, "mapper", "--database_path", str(db), "--image_path", str(images), "--output_path", str(sparse),
            "--Mapper.min_model_size", str(min_registered)]
     if internet:
-        cmd += ["--Mapper.ba_refine_principal_point", "1", "--Mapper.min_num_matches", "20"]
+        cmd += ["--Mapper.ba_refine_principal_point", "1" if refine_middles(work, internet) else "0", "--Mapper.min_num_matches", "20"]
     # COLMAP 3.9's mapper can abort on one failing model ("NumRegImages() >= 2"; 2 of 25 runs when
     # tried), or throw away a whole model it had grown, leaving too little (design.md), or place many fewer
     # photos of the same set from one run to the next (meshopts.py). It works from the database, so another seed
@@ -2176,15 +2193,16 @@ def plain_sift_better(gpu: dict, cpu: dict) -> bool:
     return cpu["placed"] > gpu["placed"] and (cpu["ok"] is not False or gpu["ok"] is False)
 
 
-def _set_aside_placing(work: Path) -> None:
-    """Moves what placing the photos made into work/PLAIN_SIFT_ASIDE, and forgets those steps were done."""
-    aside = work / PLAIN_SIFT_ASIDE
+def _set_aside_placing(work: Path, aside_name: str = PLAIN_SIFT_ASIDE, files: tuple = PLACING_FILES,
+                       steps: tuple = PLACING_STEPS) -> None:
+    """Moves what placing the photos made (files) into work/aside_name, and forgets those steps were done."""
+    aside = work / aside_name
     shutil.rmtree(aside, ignore_errors=True)
     aside.mkdir()
-    for pattern in PLACING_FILES:
+    for pattern in files:
         for f in work.glob(pattern):
             f.rename(aside / f.name)
-    for step in PLACING_STEPS:
+    for step in steps:
         (work / "finished" / step).unlink(missing_ok=True)
     (work / "sparse").mkdir()
 
@@ -2493,6 +2511,112 @@ def _swap_back_placing(work: Path) -> None:
         _finish(work, step)
 
 
+# Photos from the internet have each lens's principal point (its middle) refined, as a cropped photo's isn't its
+# picture's. Where the photos are few, or most pairs see only a flat face, that's ill-posed: the middles wander far
+# off, and the whole model is bent to match. Boulder of the Gods (Dec 13, 2026): 8 photos placed, half their pairs
+# planar, middles up to 280 px off in a 960 px picture; its near-vertical face was made a sheet tilted 24 degrees
+# back. Where over LENSES_ODD of a placing's lenses can't be real (modelcheck: focal length or middle), whatever
+# their number, it's placed again with every middle held at its picture's, and that's kept where it's no worse
+# (lenses_held_better()). Said in work/LENSES_FILE, mapper.json ("lenses") and the mesh's pipeline.json.
+LENSES_FILE = "lenses.json"         # in work/: {why, refined, held, better, kept}
+LENSES_ASIDE = "lenses-refined"     # in work/: the placing with middles refined, set aside while they're held
+LENSES_ODD = 0.2                    # modelcheck's THRESHOLDS["odd_lens_share"]
+LENSES_KEEP = 0.9                   # held middles' placing must place this share of the refined one's photos
+# what a placing again from the same features and matches leaves in work/, and the steps that made it
+MAPPER_FILES = ("sparse", "sparse_global", "global.db*", "global.json", "global_text", "untied.txt", "tied", "vggt", "rest",
+                "mapper_*", MAPPER_FILE, MODELS_FILE)
+MAPPER_STEPS = ("global", "mapper", "rest")
+
+
+def refine_middles(work: Path, internet: bool) -> bool:
+    """Whether the mappers refine each lens's middle: for photos from the internet, unless placing them with the
+    middles held is under way or was kept (_hold_lenses())."""
+    if not internet:
+        return False
+    try:
+        return json.loads((work / LENSES_FILE).read_text()).get("kept") == "refined"
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def odd_lenses(model: Path) -> tuple[int, int]:
+    """How many of a model's lenses can't be real (modelcheck's odd_lenses), and how many photos it places."""
+    import modelcheck
+    cams, _, _ = modelcheck.read_model(model)
+    return modelcheck.odd_count(cams), len(cams)
+
+
+def lenses_held_better(refined: dict, held: dict | None) -> bool:
+    """Whether a placing with the lenses' middles held (placing_summary() and odd) is kept over the one with them
+    refined: fewer of its lenses can't be real, it places LENSES_KEEP of the photos the other did, and its check
+    passed or the other's failed too."""
+    if not held or not held.get("placed"):
+        return False
+    return (held["odd"] / held["placed"] < refined["odd"] / max(refined["placed"], 1)
+            and held["placed"] >= LENSES_KEEP * refined["placed"] and (held["ok"] is not False or refined["ok"] is False))
+
+
+def _hold_lenses(work: Path, db: Path, sparse: Path, model: Path, registered: int, log: Log,
+                 place: Callable[[], tuple[Path | None, int]]) -> tuple[Path | None, int]:
+    """A placing of photos from the internet over LENSES_ODD of whose lenses can't be real, placed again from the same
+    features and matches with every lens's middle held at its picture's, and kept where that's better
+    (lenses_held_better()); else as it was. Carried on after an interruption, `model` is the held placing, which the
+    job's first place() made. Returns the model and how many photos it places."""
+    record_file = work / LENSES_FILE
+    if not record_file.exists():
+        try:
+            odd, placed = odd_lenses(model)
+        except Exception as e:  # noqa: BLE001 - a check that can't be made decides nothing
+            log(f"lenses: not judged ({type(e).__name__}: {e})")
+            return model, registered
+        if odd <= LENSES_ODD * placed:
+            return model, registered
+        refined = {**placing_summary(model, registered, db, log), "odd": odd}
+        why = f"{odd} of the {placed} lenses its placing refined can't be real"
+        log(f"lenses: {why}: placing the photos again with each lens's middle held at its picture's")
+        _set_aside_placing(work, LENSES_ASIDE, MAPPER_FILES, MAPPER_STEPS)
+        record_file.write_text(json.dumps({"why": why, "refined": refined}))
+        model = None
+    record = json.loads(record_file.read_text())
+    if record.get("kept"):      # judged before an interruption, and placed again as kept
+        return model, registered
+    held = None
+    try:
+        if model is None:
+            model, registered = place()
+        # else carried on after an interruption, and the job's first place() has placed them, held
+        if model is not None:
+            held = {**placing_summary(model, registered, db, log), "odd": odd_lenses(model)[0]}
+    except (NeedsBiggerGPU, NeedsAnotherMachine):
+        raise
+    except Exception as e:  # noqa: BLE001 - the refined placing stands
+        log(f"lenses: placing them again failed ({type(e).__name__}: {e})")
+    better = lenses_held_better(record["refined"], held)
+    if not better and (work / LENSES_ASIDE).is_dir():      # the refined placing back, the held one kept aside
+        tried = work / "lenses-held"
+        shutil.rmtree(tried, ignore_errors=True)
+        tried.mkdir()
+        for pattern in MAPPER_FILES:
+            for f in work.glob(pattern):
+                f.rename(tried / f.name)
+        for f in (work / LENSES_ASIDE).iterdir():
+            f.rename(work / f.name)
+        (work / LENSES_ASIDE).rmdir()
+        (work / "finished").mkdir(exist_ok=True)
+        for step in ("rest",) + (("global",) if (work / "global.json").exists() else ()):
+            _finish(work, step)
+        model, registered = _largest_model(sparse)
+    record.update(held=held, better=better, kept="held" if better else "refined")
+    record_file.write_text(json.dumps(record))
+    how = json.loads((work / MAPPER_FILE).read_text()) if (work / MAPPER_FILE).exists() else {}
+    (work / MAPPER_FILE).write_text(json.dumps({**how, "lenses": record}, indent=1))
+    said = lambda x: _said(x) + f", {x['odd']} lens(es) that can't be real" if x else "it placed none"  # noqa: E731
+    _fell_back(work, "lenses", f"{record['why']}: placed again with their middles held. Refined, it {said(record['refined'])}; "
+               f"held, {said(held)}: " + ("held is kept" if better else "refined is kept"), log, refined=record["refined"],
+               held=held, better=better, kept=record["kept"])
+    return model, registered
+
+
 def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log, use_gpu: bool,
                                internet: bool = False, min_registered: int = MIN_REGISTERED, tracker: Tracker | None = None,
                                add_to: Path | None = None, kept: Path | None = None, carry: list[str] | None = None) -> Path:
@@ -2667,6 +2791,9 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                                                   "the CPU's did no better, so the GPU's is kept"),
                    log, gpu=record["gpu"], cpu=cpu, better=record["better"], kept=record["kept"])
     _finish(work, "sift-judged")
+    if internet and kept is None and model is not None and not _was_added(work) and not _finished(work, "lenses"):
+        model, registered = _hold_lenses(work, db, sparse, model, registered, log, place)
+        _finish(work, "lenses")
     if (work / ADD_ASIDE).is_dir():     # all placed again as an add's growth asked: that, or the add, by the cameras it keeps
         model, registered = _resolve_or_add(work, sparse, model, registered, log)
     if not _finished(work, "consistent") and model is not None:

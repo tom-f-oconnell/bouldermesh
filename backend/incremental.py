@@ -126,10 +126,11 @@ def resolve_due(placed_before: int, placed_at_solve: int | None, tried_linked: i
     return out(None, "the model takes the new photos as it is")
 
 
-def _options(threads: int):
+def _options(threads: int, middles: bool = True):
+    """The mapper's options: each lens's principal point refined unless middles is False (pipeline.refine_middles())."""
     import pycolmap
     o = pycolmap.IncrementalPipelineOptions()
-    o.min_num_matches, o.ba_refine_principal_point = MIN_MATCHES, True
+    o.min_num_matches, o.ba_refine_principal_point = MIN_MATCHES, middles
     o.mapper.filter_min_tri_angle = o.triangulation.min_angle = MIN_TRI_ANGLE
     o.num_threads = o.mapper.num_threads = threads
     o.extract_colors = False
@@ -287,7 +288,7 @@ def add(kept_mesh: Path, unpacked: Path, images: Path, masks: Path | None, work:
     # registration against the model, its cameras and lenses held, then the added ones refined alone
     import pycolmap
     t2 = time.time()
-    o = _options(threads or 0)
+    o = _options(threads or 0, ((build.get("mapper") or {}).get("lenses") or {}).get("kept") != "held")    # as the model's were
     rec = pycolmap.Reconstruction(str(unpacked / "model"))
     was = {rec.image(i).name for i in rec.reg_image_ids()}
     ids, link = db_images(db), links(db)

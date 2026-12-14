@@ -224,6 +224,14 @@ def pair_list(cams: dict[str, dict], db: Path) -> list[tuple[str, str, float]]:
     return out
 
 
+def odd_count(cams: dict[str, dict]) -> int:
+    """How many of the cameras (read_model()) have a lens that can't be real: a focal length outside 0.3-6 of the
+    picture's longer side, or the principal point over a quarter of it from the middle."""
+    return sum(1 for c in cams.values()
+               if not (0.3 * max(c["w"], c["h"]) < c["f"] < 6 * max(c["w"], c["h"]))
+               or math.hypot(c["cx"] - c["w"] / 2, c["cy"] - c["h"] / 2) > 0.25 * max(c["w"], c["h"]))
+
+
 def numbers_of(cams: dict[str, dict], errs, track: float, db: Path) -> dict:
     """The numbers, from cameras, point errors and track length already read (the incremental pipeline has them in
     memory; numbers() reads them from a model's files)."""
@@ -232,9 +240,7 @@ def numbers_of(cams: dict[str, dict], errs, track: float, db: Path) -> dict:
     errs = errs[~(errs < 0)]    # COLMAP's -1: not worked out (a NaN is kept, to be counted below)
     sane = np.isfinite(errs) & (errs <= ERR_MOST_PX)
     unread, errs = int((~sane).sum()), errs[sane]
-    odd = sum(1 for c in cams.values()
-              if not (0.3 * max(c["w"], c["h"]) < c["f"] < 6 * max(c["w"], c["h"]))
-              or math.hypot(c["cx"] - c["w"] / 2, c["cy"] - c["h"] / 2) > 0.25 * max(c["w"], c["h"]))
+    odd = odd_count(cams)
     pairs = pair_list(cams, db)
     ang = [a for _, _, a in pairs]
     groups, judged = agreeing_groups(cams, db, pairs=pairs)

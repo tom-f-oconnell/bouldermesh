@@ -3444,7 +3444,7 @@ What it measures, from the levelled model and COLMAP's database:
   between that turn, read through the model's lenses, and the turn the model has between the two. A median over 5
   degrees fails. This is the part that sees a wrong model, as it doesn't come from the model's own points.
 - **Lenses that can't be real** (a focal length outside 0.3-6 of the picture's longer side, or a principal point over
-  a quarter of it from the middle): over a fifth of them fails.
+  a quarter of it from the middle): over a fifth of them fails, where 10 or more photos are placed.
 - Recorded only: how many pairs, their 90th percentile, cameras seeing under 15 of the model's points, photos
   placed, points and track length.
 
@@ -3516,6 +3516,22 @@ before); two boulders from 21 to 26 and 51 to 55. Two green holds' stayed as the
 point with the rest. Lined up by the cameras both place, the surfaces are 3 to 5 mm apart (median; 1 between two runs of the
 red hold's photos); which is nearer the truth isn't known. The second boulder's mesh is no bigger for its four photos. Ten of
 the red hold's were placed only once its photos weren't masked as people; a filter dropped for a whole capture wasn't needed.
+
+**Lenses' middles held** (`pipeline._hold_lenses()`, Dec 14). Photos from the internet have each lens's principal point
+refined, as a cropped photo's middle isn't its picture's. Where few photos are placed, or most pairs see only a flat face,
+that's ill-posed: the middles wander and the whole model bends to match. [Boulder of the
+Gods](https://boulderme.sh/m/08a364e046d3) was placed from 8 photos, half their pairs planar, with middles up to 280 px
+off in a 960 px picture. Its near-vertical face came out a sheet tilted 24 degrees back, and its climbs got no lines.
+
+So where over a fifth of a placing's lenses can't be real, however few photos it places (the check above judges lenses
+only from 10), the photos are placed again from the same features and matches with every middle held. That's kept where
+fewer of its lenses can't be real, it places 90% of the photos the other did or more, and its check passed or the other's
+failed too. Said in mapper.json and pipeline.json (`lenses`). On Dec 13, 70 of 829 meshes had over a fifth such lenses:
+28 of them with under 10 photos placed, which passed. Those made before this are the admin page's "lenses" tier.
+
+Boulder of the Gods' photos placed again on hal: refined, 9 placed, 4 of them lenses that can't be real; held, 10 placed
+and none. Its face, against the cameras' mean up, went from 28 degrees off vertical to 18 (59 in the live mesh's placing:
+the mapper doesn't place the same twice).
 
 ## Climbers' bodies (`backend/body.py`)
 

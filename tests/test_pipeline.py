@@ -988,6 +988,73 @@ assert any("the CPU's did no better, so the GPU's is kept" in l for l in logged)
 print("GPU SIFT's fallback to the CPU's OK")
 
 
+# ---- lenses that can't be real: the photos placed again with each lens's middle held, kept where that's better
+H = pipeline.lenses_held_better
+refined = {"placed": 8, "ok": True, "odd": 4}
+assert H(refined, {"placed": 8, "ok": True, "odd": 0}) and H(refined, {"placed": 8, "ok": None, "odd": 1})
+assert not H(refined, {"placed": 7, "ok": True, "odd": 0}), "under 90% of the photos"
+assert not H(refined, {"placed": 8, "ok": False, "odd": 0}) and H({**refined, "ok": False}, {"placed": 8, "ok": False, "odd": 0})
+assert not H(refined, {"placed": 8, "ok": True, "odd": 4}) and not H(refined, None) and not H(refined, {"placed": 0, "ok": False, "odd": 0})
+assert pipeline.lenses_tier({}, {"placed": 8, "odd_lenses": 4}) and not pipeline.lenses_tier({"lenses": {"kept": "refined"}}, {"placed": 8, "odd_lenses": 4})
+assert not pipeline.lenses_tier({}, {"placed": 10, "odd_lenses": 2}) and not pipeline.lenses_tier({}, None)
+
+
+def lens_fallback(held_n: int, odd: int = 4, interrupt: bool = False):
+    """A job of 12 photos from the internet whose placing with the middles refined has `odd` of its 12 lenses that
+    can't be real, and with them held, none, placing held_n; stopped at levelling. Returns the mapper commands' middles
+    flags, the log, mapper.json, fallbacks.json, what's left in work/ and the record kept."""
+    with tempfile.TemporaryDirectory() as td:
+        tmp, cmds, logged = pathlib.Path(td), [], []
+        images, work = tmp / "images", tmp / "work"
+        images.mkdir()
+        for i in range(12):
+            (images / f"{i}.jpg").write_bytes(b"x")
+        state = {"stop": interrupt}
+
+        def fake_run(cmd, cwd, log, watch=None):
+            cmds.append(cmd)
+            if cmd[1] == "mapper":
+                held = cmd[cmd.index("--Mapper.ba_refine_principal_point") + 1] == "0"
+                if held and state["stop"]:
+                    state["stop"] = False
+                    raise Cancelled()
+                model(work / "sparse", "0", held_n if held else 12)
+                (work / "sparse" / "0" / "held").write_text("1" if held else "0")
+            if cmd[1] == "model_orientation_aligner":
+                raise Stop()
+        saved = (pipeline._run, pipeline.COLMAP, occlusion.available, pipeline.placing_summary, pipeline.GPU_SIFT, pipeline.odd_lenses)
+        pipeline._run, pipeline.COLMAP, occlusion.available, pipeline.GPU_SIFT = fake_run, "colmap", (lambda: True), False
+        pipeline.placing_summary = lambda m, n, db, log: {"placed": n if m else 0, "matched": 12, "ok": True, "why": None}
+        pipeline.odd_lenses = lambda m: (0 if (m / "held").read_text() == "1" else odd, 12)
+        try:
+            for _ in range(2):
+                try:
+                    pipeline.reconstruct_colmap_openmvs(images, work, tmp / "out", logged.append, False, internet=True)
+                except (Stop, Cancelled) as e:
+                    if isinstance(e, Stop):
+                        break
+        finally:
+            (pipeline._run, pipeline.COLMAP, occlusion.available, pipeline.placing_summary, pipeline.GPU_SIFT, pipeline.odd_lenses) = saved
+        read = lambda f: json.loads(f.read_text()) if f.exists() else None  # noqa: E731
+        return (flags(cmds, "mapper", "--Mapper.ba_refine_principal_point"), logged, read(work / pipeline.MAPPER_FILE),
+                read(work / pipeline.FALLBACKS_FILE), (work / "sparse" / "0" / "held").read_text(), pipeline.lenses_record(work))
+
+
+middles, logged, how, fell, which, record = lens_fallback(12, odd=2)
+assert middles == ["1"] and which == "0" and not fell and "lenses" not in how and record == {"kept": "refined"}, (middles, fell, record)
+for interrupted in (False, True):
+    middles, logged, how, fell, which, record = lens_fallback(12, interrupt=interrupted)
+    assert middles == ["1", "0"] + (["0"] if interrupted else []) and which == "1", (middles, which, logged)
+    assert how["lenses"]["kept"] == "held" and how["lenses"]["refined"]["odd"] == 4 and how["lenses"]["held"]["odd"] == 0, how
+    assert record["kept"] == "held" and fell[0]["step"] == "lenses" and "held is kept" in fell[0]["why"], fell
+    assert pipeline.refine_middles(pathlib.Path(td := tempfile.mkdtemp()), True) and not pipeline.refine_middles(pathlib.Path(td), False)
+# held places too few: the refined placing is put back, and later mappers refine the middles again
+middles, logged, how, fell, which, record = lens_fallback(9)
+assert middles == ["1", "0"] and which == "0" and record["kept"] == "refined" and how["lenses"]["held"]["placed"] == 9, (middles, how)
+assert any("refined is kept" in l for l in logged), logged
+print("lenses held OK")
+
+
 # ---- levelling: a reading it believes turns the model and is kept; anything else keeps the estimate
 def levelled(status, fails=False):
     """_level_from_readings() with a model of 8 placed photos, whose check says this."""
