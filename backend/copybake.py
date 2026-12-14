@@ -168,18 +168,27 @@ def _source_pixels(V, S, tree, density):
     return np.median(density[near], axis=1) * area
 
 
-def _shares(pixels, budget: float):
-    """Texels for faces the source has pixels of: the same share of each's (as many as it has at most, LEAST_TEXELS at
-    the least), adding to budget."""
+def _shares(pixels, areas, budget: float):
+    """Texels for faces of areas the source has pixels of, adding to budget: by area times the square root of the
+    source's pixels per area, and as many as the source has at most (LEAST_TEXELS at the least, or a quarter of an even
+    share where that's less: a tile's 40k faces have about 4 each).
+
+    By area alone, the big faces the photos saw least took most of the image; by the source's pixels alone, parts the
+    photos saw from close took it from parts seen well enough, which came out softer than by area; the square root
+    between them did as well as the better of the two on each (The Crack's and Distortion's copies and tiles, Dec 13)."""
     import numpy as np
-    hi = np.maximum(pixels, LEAST_TEXELS)
+    least = min(LEAST_TEXELS, budget / max(len(pixels), 1) / 4)
+    hi = np.maximum(pixels, least)
     if hi.sum() <= budget:
         return hi * (budget / hi.sum())
-    lo_c, hi_c = 0.0, 1.0
+    w = np.sqrt(np.maximum(areas, 0) * np.maximum(pixels, 0))
+    lo_c, hi_c = 0.0, budget / max(float(w.sum()), 1e-30)
+    while np.clip(hi_c * w, least, hi).sum() < budget:
+        hi_c *= 2
     for _ in range(60):
         c = (lo_c + hi_c) / 2
-        lo_c, hi_c = (lo_c, c) if np.clip(c * pixels, LEAST_TEXELS, hi).sum() > budget else (c, hi_c)
-    return np.clip(lo_c * pixels, LEAST_TEXELS, hi)
+        lo_c, hi_c = (lo_c, c) if np.clip(c * w, least, hi).sum() > budget else (c, hi_c)
+    return np.clip(lo_c * w, least, hi)
 
 
 def _atlas(V, F, side: int, pixels=None):
@@ -189,7 +198,8 @@ def _atlas(V, F, side: int, pixels=None):
     pixels: _source_pixels()'s, for each part a share of the image by the source's own pixels of it rather than by
     area. A copy's biggest faces are mostly where the photos saw least (far ground, the backs of things): by area they
     took most of the image, more than the source has there, and left 67-93% of the faces of The Crack's and
-    Distortion's copies under half a texel (Dec 13, 2026). Laid out so, square, in an image of side x side."""
+    Distortion's copies under half a texel (Dec 13, 2026). Laid out so (tiles' too), square, in an image of side x
+    side."""
     import numpy as np
     import xatlas
     # laid out at a size of about 1: xatlas leaves out faces under its own least area, so a part of a few millimetres
@@ -206,7 +216,7 @@ def _atlas(V, F, side: int, pixels=None):
         o = np.argsort(c[:, int(np.argmax(np.ptp(c, axis=0)))], kind="stable")
         parts += [big[o[: len(o) // 2]], big[o[len(o) // 2:]]]
     areas = np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1) / 2
-    want = None if pixels is None else _shares(pixels, FILL * side * side)
+    want = None if pixels is None else _shares(pixels, areas, FILL * side * side)
     a, used = xatlas.Atlas(), []
     for p in parts:
         u, inv = np.unique(F[p], return_inverse=True)

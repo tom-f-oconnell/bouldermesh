@@ -35,8 +35,8 @@ import glbpack
 import meshclean
 
 Log = Callable[[str], None]
-TILES = 2                   # how tiles are made: tiles.json's "version", to make them again when it changes (2: 40k
-                            # faces, Dec 5, 2026)
+TILES = 3                   # how tiles are made: tiles.json's "version", to make them again when it changes (2: 40k
+                            # faces, Dec 5, 2026; 3: textures shared by the source's pixels, as copybake's, Dec 13)
 DIR = "tiles"
 RECORD = "tiles.json"
 # Tiles of 40k faces with 512 textures let a phone with 256 MB for detail show every face of what's in view, zoomed in on
@@ -225,6 +225,7 @@ def build(src: Path, out: Path, hidden: bytes | None = None, log: Log = print, s
     byleaf = np.argsort(leafW, kind="stable")
     starts = np.searchsorted(leafW[byleaf], np.arange(len(leaves) + 1))
     tree = cKDTree(C)
+    density = copybake._density(P, U, F, which, [src.parent / x for x in images])
     del C
     extent = float((P.max(axis=0) - P.min(axis=0)).max())
     log(f"tiles: {len(F):,} faces read, welded and split into {len(leaves)} leaves of {len(nodes)} tiles "
@@ -270,7 +271,7 @@ def build(src: Path, out: Path, hidden: bytes | None = None, log: Log = print, s
                 else:
                     S, own_error = Wc, 0.0
                 side = ROOT_SIDE if i == 0 else NODE_SIDE
-                Va, UVa, Fa, of = copybake._atlas(Vc, S, side)
+                Va, UVa, Fa, of = copybake._atlas(Vc, S, side, copybake._source_pixels(Vc, S, tree, density))
                 pixels = copybake._bake(Va, UVa, Fa, side, P, U, F, which, [src.parent / x for x in images], tree)
                 Image.fromarray(pixels).save(tdir / f"{name}.jpg", quality=copybake.QUALITY)
                 del pixels
