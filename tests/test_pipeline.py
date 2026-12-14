@@ -990,11 +990,16 @@ print("GPU SIFT's fallback to the CPU's OK")
 
 # ---- lenses that can't be real: the photos placed again with each lens's middle held, kept where that's better
 H = pipeline.lenses_held_better
-refined = {"placed": 8, "ok": True, "odd": 4}
-assert H(refined, {"placed": 8, "ok": True, "odd": 0}) and H(refined, {"placed": 8, "ok": None, "odd": 1})
-assert not H(refined, {"placed": 7, "ok": True, "odd": 0}), "under 90% of the photos"
-assert not H(refined, {"placed": 8, "ok": False, "odd": 0}) and H({**refined, "ok": False}, {"placed": 8, "ok": False, "odd": 0})
-assert not H(refined, {"placed": 8, "ok": True, "odd": 4}) and not H(refined, None) and not H(refined, {"placed": 0, "ok": False, "odd": 0})
+refined = {"placed": 8, "odd": 4, "failed": [], "pairs": 30, "pair_med_deg": 2.0}
+assert H(refined, {"placed": 8, "odd": 0, "failed": [], "pairs": 30, "pair_med_deg": 2.9}) and H(refined, {"placed": 8, "odd": 1})
+assert not H(refined, {"placed": 7, "odd": 0}), "under 90% of the photos"
+assert not H(refined, {"placed": 8, "odd": 0, "failed": ["split"]}) and H({**refined, "failed": ["split"]}, {"placed": 8, "odd": 0, "failed": ["split"]})
+assert not H(refined, {"placed": 8, "odd": 4}) and not H(refined, None) and not H(refined, {"placed": 0, "odd": 0})
+# f2953ac5ee23's photos (Dec 14): held, 33.6 degrees from its pairs, the refined 1.8, failing only for its lenses
+assert not H({"placed": 35, "odd": 21, "failed": [], "pairs": 187, "pair_med_deg": 1.84},
+             {"placed": 35, "odd": 1, "failed": ["pairs"], "pairs": 187, "pair_med_deg": 33.56})
+assert not H({**refined, "failed": ["pairs"]}, {"placed": 8, "odd": 0, "failed": ["pairs"], "pairs": 30, "pair_med_deg": 9.0}), "further from its pairs"
+assert H(refined, {"placed": 8, "odd": 0, "failed": [], "pairs": 12, "pair_med_deg": 9.0}), "too few pairs to say"
 assert pipeline.lenses_tier({}, {"placed": 8, "odd_lenses": 4}) and not pipeline.lenses_tier({"lenses": {"kept": "refined"}}, {"placed": 8, "odd_lenses": 4})
 assert not pipeline.lenses_tier({}, {"placed": 10, "odd_lenses": 2}) and not pipeline.lenses_tier({}, None)
 

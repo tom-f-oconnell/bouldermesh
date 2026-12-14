@@ -3525,13 +3525,27 @@ off in a 960 px picture. Its near-vertical face came out a sheet tilted 24 degre
 
 So where over a fifth of a placing's lenses can't be real, however few photos it places (the check above judges lenses
 only from 10), the photos are placed again from the same features and matches with every middle held. That's kept where
-fewer of its lenses can't be real, it places 90% of the photos the other did or more, and its check passed or the other's
-failed too. Said in mapper.json and pipeline.json (`lenses`). On Dec 13, 70 of 829 meshes had over a fifth such lenses:
+fewer of its lenses can't be real, it places 90% of the photos the other did or more, its check fails on nothing the
+other's didn't (lenses aside), and, where both have 20 pairs or more, its cameras are within a degree of the other's
+distance from their pairs (median). Said in mapper.json and pipeline.json (`lenses`). On Dec 13, 70 of 829 meshes had over a fifth such lenses:
 28 of them with under 10 photos placed, which passed. Those made before this are the admin page's "lenses" tier.
 
 Boulder of the Gods' photos placed again on hal: refined, 9 placed, 4 of them lenses that can't be real; held, 10 placed
 and none. Its face, against the cameras' mean up, went from 28 degrees off vertical to 18 (59 in the live mesh's placing:
 the mapper doesn't place the same twice).
+
+Five more meshes' photos, Dec 14 (each from the photos it was made from, on hal, to levelling):
+
+| Mesh | Live: placed, odd lenses | Refined again | Held | Kept |
+|---|---|---|---|---|
+| [bdfb68380e51](https://boulderme.sh/m/bdfb68380e51) | 8, 8 | 8, 4 odd; 37% agree as one group | 8, 0 odd; 88% agree | held |
+| [cafcddb58b5c](https://boulderme.sh/m/cafcddb58b5c) | 19, 17 | 20, 17 odd; 1.6 degrees from pairs, 85% agree | 20, 0 odd; 1.5 degrees, 100% agree | held |
+| [dcf082e5fb17](https://boulderme.sh/m/dcf082e5fb17) | 12, 8 | 13 of 56, 7 odd; 2 pairs, too few to judge | 19, 0 odd; 6.9 degrees, fails | refined |
+| [f2953ac5ee23](https://boulderme.sh/m/f2953ac5ee23) | 33, 18 | 35, 21 odd; 1.8 degrees | 35, 2 odd; 33.6 degrees, fails | refined |
+| [303446d186d1](https://boulderme.sh/m/303446d186d1) | 9, 9 | 10, none odd: not placed again | | refined |
+
+The first rule (a check that passed, or failed for the other too) kept f2953ac5ee23's held placing, 33.6 degrees from
+its pairs, as the refined one failed for its lenses alone: hence the pairs' comparison.
 
 ## Climbers' bodies (`backend/body.py`)
 

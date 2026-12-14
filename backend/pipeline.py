@@ -2521,7 +2521,8 @@ def _swap_back_placing(work: Path) -> None:
 LENSES_FILE = "lenses.json"         # in work/: {why, refined, held, better, kept}
 LENSES_ASIDE = "lenses-refined"     # in work/: the placing with middles refined, set aside while they're held
 LENSES_ODD = 0.2                    # modelcheck's THRESHOLDS["odd_lens_share"]
-LENSES_KEEP = 0.9                   # held middles' placing must place this share of the refined one's photos
+LENSES_KEEP = 0.9                   # held middles' placing must place this share of the refined one's photos,
+LENSES_PAIRS_DEG = 1.0              # and its cameras be no more than this further from their pairs (median)
 # what a placing again from the same features and matches leaves in work/, and the steps that made it
 MAPPER_FILES = ("sparse", "sparse_global", "global.db*", "global.json", "global_text", "untied.txt", "tied", "vggt", "rest",
                 "mapper_*", MAPPER_FILE, MODELS_FILE)
@@ -2539,6 +2540,20 @@ def refine_middles(work: Path, internet: bool) -> bool:
         return True
 
 
+def lens_summary(model: Path, registered: int, db: Path, log: Log) -> dict:
+    """A placing as _hold_lenses() judges it: placing_summary(), with odd (its lenses that can't be real), failed (what
+    its check failed on, but lenses and collapsed cameras), pairs and pair_med_deg (modelcheck's numbers)."""
+    import modelcheck
+    out = placing_summary(model, registered, db, log)
+    odd, _ = odd_lenses(model)
+    try:
+        c = modelcheck.check(model, db)
+        failed, pairs, med = [f for f in c.get("failed") or [] if f not in ("lenses", "collapsed")], c.get("pairs"), c.get("pair_med_deg")
+    except Exception:  # noqa: BLE001 - judged as placing_summary() could
+        failed, pairs, med = ([] if out["ok"] is not False else ["check"]), None, None
+    return {**out, "odd": odd, "failed": failed, "pairs": pairs, "pair_med_deg": med}
+
+
 def odd_lenses(model: Path) -> tuple[int, int]:
     """How many of a model's lenses can't be real (modelcheck's odd_lenses), and how many photos it places."""
     import modelcheck
@@ -2547,13 +2562,22 @@ def odd_lenses(model: Path) -> tuple[int, int]:
 
 
 def lenses_held_better(refined: dict, held: dict | None) -> bool:
-    """Whether a placing with the lenses' middles held (placing_summary() and odd) is kept over the one with them
-    refined: fewer of its lenses can't be real, it places LENSES_KEEP of the photos the other did, and its check
-    passed or the other's failed too."""
+    """Whether a placing with the lenses' middles held (lens_summary()) is kept over the one with them refined: fewer
+    of its lenses can't be real, it places LENSES_KEEP of the photos the other did, its check fails on nothing the
+    other's didn't (lenses aside), and where both have enough pairs to say (modelcheck's min_pairs), its cameras are
+    no more than LENSES_PAIRS_DEG further from their pairs. Dec 14, 2026: of five meshes' photos placed again on hal,
+    one's held placing was 33.6 degrees from its pairs, against the refined one's 1.8, both failing (one only for its
+    lenses): the refined one was kept."""
+    import modelcheck
     if not held or not held.get("placed"):
         return False
-    return (held["odd"] / held["placed"] < refined["odd"] / max(refined["placed"], 1)
-            and held["placed"] >= LENSES_KEEP * refined["placed"] and (held["ok"] is not False or refined["ok"] is False))
+    if not (held["odd"] / held["placed"] < refined["odd"] / max(refined["placed"], 1) and held["placed"] >= LENSES_KEEP * refined["placed"]
+            and set(held.get("failed") or []) <= set(refined.get("failed") or [])):
+        return False
+    least = modelcheck.THRESHOLDS["min_pairs"]
+    a, b = refined.get("pair_med_deg"), held.get("pair_med_deg")
+    return (a is None or b is None or (refined.get("pairs") or 0) < least or (held.get("pairs") or 0) < least
+            or b <= a + LENSES_PAIRS_DEG)
 
 
 def _hold_lenses(work: Path, db: Path, sparse: Path, model: Path, registered: int, log: Log,
@@ -2571,7 +2595,7 @@ def _hold_lenses(work: Path, db: Path, sparse: Path, model: Path, registered: in
             return model, registered
         if odd <= LENSES_ODD * placed:
             return model, registered
-        refined = {**placing_summary(model, registered, db, log), "odd": odd}
+        refined = lens_summary(model, registered, db, log)
         why = f"{odd} of the {placed} lenses its placing refined can't be real"
         log(f"lenses: {why}: placing the photos again with each lens's middle held at its picture's")
         _set_aside_placing(work, LENSES_ASIDE, MAPPER_FILES, MAPPER_STEPS)
@@ -2586,7 +2610,7 @@ def _hold_lenses(work: Path, db: Path, sparse: Path, model: Path, registered: in
             model, registered = place()
         # else carried on after an interruption, and the job's first place() has placed them, held
         if model is not None:
-            held = {**placing_summary(model, registered, db, log), "odd": odd_lenses(model)[0]}
+            held = lens_summary(model, registered, db, log)
     except (NeedsBiggerGPU, NeedsAnotherMachine):
         raise
     except Exception as e:  # noqa: BLE001 - the refined placing stands
