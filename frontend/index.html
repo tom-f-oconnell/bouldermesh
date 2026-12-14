@@ -643,12 +643,12 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vcorner{position:absolute;right:12px;bottom:12px;z-index:3;display:flex;align-items:flex-end;gap:6px}   /* Rate, then the notes' button */
   /* over the scene's ground, which can be as dark as their text: a halo of the page's background round the text and icons,
      keeping their see-through bodies */
-  #vcorner>#rate>#ratebtn,#vcorner>button,#vbl button:not([aria-pressed=true]),#vextra>button,#vtopr>button,#pieces.closed>button{text-shadow:0 0 1px var(--bg),0 0 1px var(--bg),0 0 2px var(--bg),0 0 3px var(--bg)}
+  #vcorner>#rate>#ratebtn,#vcorner>button,#vbl button:not([aria-pressed=true]),#vextra>button,#vtopr>button:not(#lowpill),#pieces.closed>button{text-shadow:0 0 1px var(--bg),0 0 1px var(--bg),0 0 2px var(--bg),0 0 3px var(--bg)}
   #vcorner>button svg,#vtopr>button svg{filter:drop-shadow(0 0 1px var(--bg)) drop-shadow(0 0 1px var(--bg)) drop-shadow(0 0 2px var(--bg))}
   #rate{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
   #rate[hidden],#ratemenu[hidden]{display:none}
   /* less of the mesh in view shown than it has, as Data use (or Auto, on a slow connection) asked */
-  #lowpill{align-self:flex-end;font:600 11px/1.45 inherit;padding:2px 9px;border:0;border-radius:999px;background:#f2c94c;color:#1b1f27;white-space:nowrap;cursor:pointer}
+  #lowpill{align-self:flex-end;font-family:inherit;font-weight:600;font-size:11px;line-height:1.45;padding:2px 9px;border:0;border-radius:999px;background:#f2c94c;color:#1b1f27;white-space:nowrap;cursor:pointer}
   #lowwhy{grid-column:1/-1;max-width:300px;font-size:12px;padding:6px 8px;border-radius:6px;background:var(--warn-bg);border:1px solid var(--warn-line)} #lowwhy[hidden]{display:none}
   #datamode.flash{outline:2px solid #f2c94c;outline-offset:2px}
   #lowpill[hidden]{display:none}
