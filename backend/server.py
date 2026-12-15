@@ -7279,6 +7279,22 @@ def texture_token(src: Path | None, rec: dict) -> str:
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
 
 
+def mesh_tokens(mid: str) -> dict | None:
+    """A mesh's tokens as they are now, for a viewer to check the list's against (/api/meshes/<id>/tokens): its files'
+    version (mesh_version(), "v") and its textures' (texture_token(), "tv", if it's packed). The list's can be older (a
+    copy kept, or one saved before a restart), and a page asking by them got the new GLB where Cloudflare had no old
+    one, beside its old texture or faces where it had: black triangles and holes over the Crack (Dec 15). None if
+    there's no such mesh."""
+    row = q("SELECT id, source, filename FROM meshes WHERE id=?", mid, one=True)
+    if not row:
+        return None
+    mode = texture_mode(mid, row["source"])
+    src = viewer_glb(mid, mode, row["filename"])
+    gone = None if src else away_glb(mid, mode, row["filename"])
+    rec = glbpack.record(src) if src else glbpack.record(gone, offloaded=True) if gone else None
+    return {"v": mesh_version(mid, mode, row["filename"]), "tv": texture_token(src, rec) if rec else None}
+
+
 def regions_of(mid: str) -> int:
     """How many regions a mesh's textures are grouped in (texrepack.json's "grouped"); 0 if they aren't."""
     try:
@@ -25566,6 +25582,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "editors only"}, 403)
                 got = mesh_version_list(m[1])
                 return self.send_json({"versions": got}) if got is not None else self.send_json({"error": "not found"}, 404)
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/tokens", p)
+            if m:   # anyone's viewer: whether the list's tokens for a mesh it shows are still its own (mesh_tokens())
+                kept = withheld_meshes().get(m[1])
+                got = None if kept and not may_see(kept, self.who()) else mesh_tokens(m[1])
+                return self.send_json(got) if got else self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/fresh", p)
             if m:   # the owner's viewer: whether what it shows of a mesh is out of date (mesh_freshness())
                 if not self.is_owner():
@@ -25865,6 +25886,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "textures aren't shown"}, 403)
                 row = q("SELECT filename FROM meshes WHERE id=?", mid, one=True)
                 cache = f"public, max-age={TEXTURE_CACHE}" if is_image else None
+                if is_image and qs.get("t") and (mesh_tokens(mid) or {}).get("tv") != qs["t"][0]:
+                    cache = "no-cache"      # a token no longer its own: not kept under that address, by Cloudflare above all
                 if qs.get("v"):     # the mesh's version, from the list: kept long if it's still this one's, else not at all
                     if row and qs["v"][0] == mesh_version(mid, mode, row["filename"]):
                         cache = f"public, max-age={TEXTURE_CACHE}" if is_image or scene else f"public, max-age={MESH_CACHE}, immutable"

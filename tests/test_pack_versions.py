@@ -45,6 +45,13 @@ packed(200.5, pictured=100.5)       # a copy its picture doesn't show made again
 assert versions()[0] != first[0] and versions()[1] == first[1], versions()
 packed(300.5)                       # the one it does
 assert versions()[0] == versions()[1] != first[1], versions()
+tok = server.mesh_tokens(MID)
+assert tok["v"] == versions()[0] and tok["tv"] == server.pack_info({"id": MID, "texture": "full", "filename": "mesh.glb"})["tv"], tok
+packed(400.5)                       # its copies baked again: both tokens new, as the list's will be once made again
+assert server.mesh_tokens(MID)["v"] != tok["v"] and server.mesh_tokens(MID)["tv"] != tok["tv"]
+assert server.mesh_tokens("ffffffffffff") is None
+packed(300.5)
+print("tokens a viewer checks the list's by OK")
 (d / glbpack.DIR / "mesh.json").unlink()
 assert versions()[0] == versions()[1], "not packed"
 

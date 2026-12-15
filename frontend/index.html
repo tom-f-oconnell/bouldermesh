@@ -5642,6 +5642,23 @@ async function loadGltfWithTexture(url, base, label, first = 0){
   return { gltf, note };
 }
 let shownMesh = null;    // the id of the mesh in the viewer, if it's one of ours
+// The list's tokens for a mesh in view (its "v" and its textures' "tv"), checked against what the server has now: a page
+// asking by older ones (a list kept, or saved before a restart) got the new files where Cloudflare kept no old ones and
+// old ones where it did, mixed: black triangles and holes over the Crack (Dec 15). Changed, it's loaded again by the new.
+const tokensChecked = new Map();
+let shownAgain = null;      // loads the mesh in view again (loadMeshUrl()'s again)
+function checkTokens(id){
+  const m = meshesById[id];
+  if (!m || thumbMode || Date.now() - (tokensChecked.get(id) || 0) < 60000) return;
+  tokensChecked.set(id, Date.now());
+  api(`/api/meshes/${id}/tokens`).then(r => {
+    const tvOld = texTokens.get(id) || m.pack?.tv;
+    if (!r?.v || (r.v === m.v && (!m.pack || !r.tv || r.tv === tvOld))) return;
+    m.v = r.v;
+    if (m.pack && r.tv) { m.pack.tv = r.tv; texTokens.set(id, r.tv); }
+    if (shownMesh === id && shownAgain) shownAgain();
+  }).catch(() => {});
+}
 let loadedV = {};     // the mesh last loaded into the viewer: its id, its files' version then, and whether it was replaced then
 // An editor's mesh files, shown from this device before any of it is uploaded (previewLocal() below):
 // {files, main, urls: each file's name in lower case to its object URL, url: main's, size, before: {id, climb} of the
@@ -5726,6 +5743,7 @@ async function loadMeshUrl(url, filename, label, id, local = false){
   pieces = null; renderPieces();
   $('#orient').style.display = 'none';
   const again = () => loadMeshUrl(url, filename, label, id, local);
+  shownAgain = id && !local ? again : null;
   const ext = filename.split('.').pop().toLowerCase();
   // with the mesh's version from the list, its files are kept a year: what's at that address never changes (server.py)
   let v = id ? meshesById[id]?.v : null;
@@ -6496,6 +6514,7 @@ function reportDetail(d, how){
 }
 async function fetchDetail(d){
   if (d.fetching) return;
+  checkTokens(d.id);
   lowDetail(false);
   d.fetching = true;
   d.texJob = (d.texJob || 0) + 1;     // (a texture coming back from a release is wanted no more: restoreDetail())
@@ -7001,6 +7020,7 @@ async function leafImage(st, m, side){
   return { ...(await decodeImage(blob, m.tex.image)), bytes: res.bmStored ? 0 : blob.size };
 }
 async function startTiles(d){
+  checkTokens(d.id);
   const kept = await storeOpen(d).catch(() => null), first = { d, kept, stats: {} };
   const res = await tileFetch(first, `${d.base}tiles/tiles.json${d.v ? `?v=${d.v}` : ''}`, d.abort.signal);
   if (!res.ok) throw new Error(`its tiles: the server answered ${res.status}`);
@@ -11179,6 +11199,7 @@ function viewMesh(id, from, via = '', climb = null){
       api(`/api/meshes/${id}/fresh`).then(r => { if (loadedV === lv && r.v && !r.replaced_by) lv.v = r.v; }).catch(() => {});
   }
   const pending = same ? reshowMesh(id, climb !== climbWas) : loadMeshUrl(`/meshes/${id}/${m.filename}`, m.filename, label, id);
+  checkTokens(id);
   navWrite();     // the right side as loading it left it
   const all = [...own, ...on.filter(c => !own.some(o => o.id === c.id))];
   const firstClimb = climb || from || (all.length === 1 ? all[0].id : null);      // else a choice of them (climbChoice())
