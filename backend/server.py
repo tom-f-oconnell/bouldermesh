@@ -3157,6 +3157,8 @@ def take_bake(mid: str, src: Path, began: list[int], wants: dict[str, int], out:
         partial = file.with_suffix(".json.partial")
         partial.write_text(json.dumps(rec))
         partial.replace(file)
+    forget_mesh_list()     # (the lists' version for it: kept, it had pages fetch the new texture by the old copy's address,
+                           # which their browser and Cloudflare keep a year: black triangles and holes over the Crack, Dec 15)
     print(f"{mid}: baked copies in place: " + ", ".join(f"{lod} of {i['faces']:,} faces, {i['bytes'] / 1e6:.1f} MB" for lod, i in made.items()), flush=True)
     lines_room(mid)
     return True
