@@ -3034,10 +3034,12 @@ def queue_bake(mid: str) -> bool:
 
 
 def bake_existing() -> None:
-    """At startup: queue the meshes whose copies stalled, newest first (a record read for each). A bake a machine was
-    on carries on there over the restart (pullwork.LASTING), and is taken up again here as its mesh's comes round."""
+    """At startup: queue the meshes whose copies stalled or were baked before copybake.BAKE was raised, newest first, then
+    older versions of meshes (editors open them, the old copies all they see of them: the Crack's first, Dec 15); a record
+    read for each. A bake a machine was on carries on there over the restart (pullwork.LASTING), and is taken up again
+    here as its mesh's comes round."""
     time.sleep(240)
-    for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC"):
+    for m in q("SELECT id FROM meshes ORDER BY replaced_by IS NOT NULL, created DESC"):
         try:
             queue_bake(m["id"])
         except Exception as e:  # noqa: BLE001 - the others still

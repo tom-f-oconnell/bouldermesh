@@ -59,11 +59,13 @@ def texture_name(src: Path, lod: str) -> str:
 
 def stalled(rec: dict | None) -> dict[str, int]:
     """The copies of a record (glbpack.record()) to bake, by lod: those made the usual way with over STALLED times the
-    faces wanted, to that many faces."""
+    faces wanted, and those baked before BAKE was raised, to that many faces. (Those baked were never baked again before,
+    whatever BAKE was: 7d38463's raise left the Crack's copies starved of texture, black triangles over the rock, Dec 15.)"""
     out = {}
     for lod, target in (("preview", (rec or {}).get("preview_target")), ("middle", (rec or {}).get("middle_target"))):
         got = (rec or {}).get(lod) or {}
-        if target and not got.get("baked") and got.get("faces", 0) > STALLED * target:
+        baked = got.get("baked")
+        if target and (baked.get("version") != BAKE if baked else got.get("faces", 0) > STALLED * target):
             out[lod] = int(target)
     return out
 

@@ -21,13 +21,15 @@ if not copybake.available():
 import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 
-# which copies are baked: those over STALLED times their target, not baked already
+# which copies are baked: those over STALLED times their target, not baked already as BAKE has it now
 rec = {"preview_target": 150_000, "middle_target": 500_000, "preview": {"faces": 2_800_000}, "middle": {"faces": 600_000}}
 assert copybake.stalled(rec) == {"preview": 150_000}, copybake.stalled(rec)
 rec["middle"]["faces"] = 2_800_000
 assert copybake.stalled(rec) == {"preview": 150_000, "middle": 500_000}
 rec["preview"]["baked"] = {"version": copybake.BAKE}
 assert copybake.stalled(rec) == {"middle": 500_000} and copybake.stalled(None) == {} and copybake.stalled({"preview_target": 10}) == {}
+rec["preview"] = {"faces": 150_000, "baked": {"version": copybake.BAKE - 1}}       # baked before BAKE was raised: again
+assert copybake.stalled(rec) == {"preview": 150_000, "middle": 500_000}, copybake.stalled(rec)
 assert copybake.texture_name(pathlib.Path("/m/mesh.glb"), "preview") == "mesh.preview.baked.jpg"
 print("stalled copies OK")
 
