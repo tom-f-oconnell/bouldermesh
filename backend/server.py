@@ -9248,6 +9248,7 @@ def mesh_tiers(fresh: bool = False) -> dict:
                                  "collapsed": [], "vggt": [], "clip": [], "frames": [], "split": [], "found": [], "lenses": []}
     framing = frames_tier()
     found = found_tier()
+    tried_lenses = lenses_tried()
     rules, unkept, why, photos, clip_waits = 0, 0, collections.Counter(), 0, 0
     cropped: list[tuple[str, float | None]] = []
     replace: list[str] = []     # cropped, but not to be made from their cameras as they were (run_kept())
@@ -9264,7 +9265,8 @@ def mesh_tiers(fresh: bool = False) -> dict:
             why[pipeline.fallback_tier(made)] += 1
         if pipeline.vggt_tier(made):    # whatever else: placed again, where VGGT can run
             ids["vggt"].append(m["id"])
-        if rec.get("kind") in ("climb", "other", "boulder", "pool") and pipeline.lenses_tier(made, modelcheck.load(MESHES / m["id"])):
+        if rec.get("kind") in ("climb", "other", "boulder", "pool") and m["id"] not in tried_lenses \
+                and pipeline.lenses_tier(made, modelcheck.load(MESHES / m["id"])):
             ids["lenses"].append(m["id"])      # placed again, its lenses' middles held where they can't be real
         if rec.get("kind") != "rest" and joinmodels.could_join(pipeline.load_models(MESHES / m["id"]),      # other models to join
                                                                _read_json(MESHES / m["id"] / joinmodels.RECORD), pipeline.TIE_LEAST):
@@ -9433,6 +9435,7 @@ def queue_remakes(mids: list[str], tier: str, add: bool = False) -> dict:
             "split": "the mapper made models apart of its photos, which may be joined now",
             "clip": "it was made from photos its filter now rejects"}[tier]
     free = "ci.status IN ('done','skipped','failed','hidden') AND ci.redo IS NULL AND ci.blocked IS NULL"
+    queued: list[str] = []
     for mid in dict.fromkeys(mids):
         rec = meshinputs.load(MESHES / mid) or {}
         kind, pid = rec.get("kind"), rec.get("project")
@@ -9472,6 +9475,9 @@ def queue_remakes(mids: list[str], tier: str, add: bool = False) -> dict:
         set_item(r["campaign_id"], r["source_id"], status="pending", retry=0, redo=redo, was=r["status"], redo_started=0,
                  old_rerun=rank, **({"pool": pool} if pool else {}), note=f"queued to {REDO_NAMES[redo]}, at low priority: {note}")
         out["queued"] += 1
+        queued.append(mid)
+    if tier == "lenses" and queued:
+        LENSES_TRIED.write_text(json.dumps(sorted(set(_read_json(LENSES_TRIED) or []) | set(queued))))
     if out["queued"]:
         tiers_changed()
     return out
@@ -12806,6 +12812,17 @@ def split_done(key: str) -> None:
 
 
 _split_done: dict[str, float] = _load_split_done()
+
+LENSES_TRIED = DATA / "lenses-tried.json"    # meshes queued by the "lenses" tier: [mesh id], not offered again
+LENSES_TRIED_BEFORE = Path(__file__).resolve().parent / "lenses_tried_before.json"   # those queued Dec 14, 2026, before it
+
+
+def lenses_tried() -> set[str]:
+    """The meshes the "lenses" tier has queued to be made again (LENSES_TRIED, LENSES_TRIED_BEFORE): one still current
+    after that kept itself over its remake (which placed fewer photos, or failed), and would only be remade the same."""
+    return set(_read_json(LENSES_TRIED) or []) | set(_read_json(LENSES_TRIED_BEFORE) or [])
+
+
 ALONE_RUN = DATA / "alone-run.json"    # the "alone" tier button's latest run: {since, boulders}, for alone_progress()
 
 

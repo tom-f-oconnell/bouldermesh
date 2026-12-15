@@ -3547,6 +3547,12 @@ Five more meshes' photos, Dec 14 (each from the photos it was made from, on hal,
 The first rule (a check that passed, or failed for the other too) kept f2953ac5ee23's held placing, 33.6 degrees from
 its pairs, as the refined one failed for its lenses alone: hence the pairs' comparison.
 
+The tier's first run (Dec 14) queued 46 remakes: 29 meshes were replaced (10 by a held placing, 19 refined; a pool
+replaces several), and 20 kept the mesh before over their remake (it placed fewer photos, or failed, or was hidden as
+flat). Those would be queued again the same each time, so a mesh the tier has queued isn't offered again
+(`lenses-tried.json`; Dec 14's in `backend/lenses_tried_before.json`). The survey's ~70 counted older versions (18)
+and rests (6) too.
+
 ## Climbers' bodies (`backend/body.py`)
 
 A see-through mannequin acting out a go on the rock, from beta's own 2D keypoints (RTMPose, two frames a second) with

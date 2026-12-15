@@ -143,6 +143,10 @@ try:
         (server.MESHES / name / "check.json").write_text(json.dumps({"placed": 10, "odd_lenses": odd}))
     t = server.mesh_tiers(fresh=True)
     assert t["ids"]["lenses"] == ["lenses"] and t["lenses"] == 1, t["ids"]["lenses"]
+    server.LENSES_TRIED.write_text(json.dumps(["lenses"]))     # queued once, and kept itself over its remake: not again
+    assert server.mesh_tiers(fresh=True)["ids"]["lenses"] == []
+    server.LENSES_TRIED.unlink()
+    t = server.mesh_tiers(fresh=True)
     assert set(t["ids"]["split"]) == {"split", "splitskipped"} and t["split"] == 2, t["ids"]["split"]
     assert (t["meshes"], t["rules"], t["pipeline"], t["fallback"]["n"]) == (23, 1, 2, 1), t
     assert t["ids"]["vggt"] == ["novggt"] and t["vggt"] == 1, "VGGT needed where it couldn't run: a tier of its own"
