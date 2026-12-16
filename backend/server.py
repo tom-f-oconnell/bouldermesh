@@ -24169,6 +24169,47 @@ def link_page(kind: str, key: str, embed: bool = False, newest: bool = False) ->
                 f"/b/{key}", first[0]["id"] if first else None, where)
 
 
+def sitemap() -> bytes | None:
+    """The sitemap robots.txt points search engines to: the link of each climb and boulder that opens a mesh anyone may
+    see (not hidden or kept back, withheld_meshes()), with the day the newest such mesh was made. A climb's is there for
+    a mesh of its own, or its boulder's (as climb_mesh() picks them, less a pool's or another area's it's linked to).
+    Not /m/ links, which open the same meshes, nor gyms. None where SITE_URL doesn't say the site's address."""
+    if not SITE_URL:
+        return None
+    held = withheld_meshes()
+    rows = [r for r in q("SELECT id, boulder, created FROM meshes WHERE replaced_by IS NULL AND hidden IS NULL")
+            if r["id"] not in held]
+    when = {r["id"]: r["created"] or 0 for r in rows}
+    on: dict[str, float] = {}     # {boulder: its newest mesh's time}
+    for r in rows:
+        if r["boulder"]:
+            on[r["boulder"]] = max(on.get(r["boulder"], 0), when[r["id"]])
+    made: dict[str, float] = {}
+    for r in q("SELECT l.climb_id, l.mesh_id, m.boulder FROM mesh_links l JOIN meshes m ON m.id=l.mesh_id "
+               "WHERE COALESCE(l.note,'') NOT LIKE ?", SHARED + "%"):
+        if r["mesh_id"] in when and not is_rest(r["boulder"]):
+            made[r["climb_id"]] = max(made.get(r["climb_id"], 0), when[r["mesh_id"]])
+    for c in q("SELECT id, area_path FROM climbs"):
+        t = on.get(boulder_of(c["area_path"]) or "")
+        if t is not None:
+            made[c["id"]] = max(made.get(c["id"], 0), t)
+    climbs, boulders = link_names()
+    pages = sorted([(f"/b/{boulders[leaf]}", max(when[m] for m in ids)) for leaf, ids in boulder_mesh_sets(rows).items()
+                    if leaf in boulders] +
+                   [(f"/c/{climbs[cid]}", t) for cid, t in made.items() if cid in climbs])
+    day = lambda t: time.strftime("%Y-%m-%d", time.gmtime(t))     # noqa: E731
+    return "\n".join(['<?xml version="1.0" encoding="UTF-8"?>',
+                      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+                      *(f"<url><loc>{html.escape(SITE_URL + quote(path))}</loc>" + (f"<lastmod>{day(t)}</lastmod>" if t else "")
+                        + "</url>" for path, t in pages),
+                      "</urlset>", ""]).encode()
+
+
+def robots_txt() -> bytes:
+    """robots.txt: where the sitemap is (sitemap()). Cloudflare puts its own rules for crawlers ahead of it."""
+    return (f"Sitemap: {SITE_URL}/sitemap.xml\n" if SITE_URL else "").encode()
+
+
 EMBED_FULL_ICON = ('<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">'
                    '<path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>')
 
@@ -25092,6 +25133,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if p in ("/", "/index.html"):
                 return self.send_page()
+            if p == "/robots.txt":
+                return self.send_bytes(robots_txt(), "text/plain; charset=utf-8", cache="public, max-age=3600")
+            if p == "/sitemap.xml":     # the climbs' and boulders' links, for search engines
+                got = sitemap()
+                return self.send_bytes(got, "application/xml", cache="public, max-age=3600") if got \
+                    else self.send_json({"error": "not found"}, 404)
             if p == "/label":   # the labelling page: its data only for editors (/api/labels)
                 return self.send_file(FRONTEND / "label.html")
             # The gyms' map, a gym, the climbs set in it and one of them: the page, with Indoor's Gyms open and that in its

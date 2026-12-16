@@ -2073,6 +2073,11 @@ name added, and a rename keeps the old name as an alias (design.md, "Links to cl
 address follows the view, as the link that opens what's in it, and old `#mesh=<id>` links still open. *Meshes (n)*
 over *Rate* lists the meshes of the boulder in view.
 
+**Search engines.** `/sitemap.xml` lists the links of the climbs and boulders that open a mesh anyone may see, each with
+the day its newest mesh was made, and `/robots.txt` points to it. Both need `SITE_URL`. Cloudflare puts its own rules
+for crawlers ahead of that robots.txt. Register the sitemap with Google Search Console and Bing Webmaster Tools to see
+which pages they've indexed.
+
 **Two meshes compared.** For editors, `/m/<id>+<id>` opens two meshes laid over each other, as two meshes chosen from
 this device are compared: coloured by how far apart they are, *Flip* (or holding Space) to show one then the other, and
 *Line them up* to fit one onto the other. Either may be one of an A/B test's runs, `ab-<test>-<COLMAP version>` (the
