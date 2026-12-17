@@ -139,21 +139,22 @@ FLAT_BELOW = 0.025      # a mesh thinner than this share of its width is a photo
 # 0.044 thick by thickness()) were all under 0.0085, and Lud Foe and Trailside Tango, photos of a boulder with the sky
 # and trees round it, 0.008-0.0092; the flattest real rock face looked at was 0.02
 SHEET_BELOW = 0.01
-SHAPE_FILE, SHAPE_VERSION = "shape.json", 1     # shape()'s, kept beside the mesh
+# shape()'s, kept beside the mesh; 2: of meshes too big to read whole here too (_points()), which had none
+SHAPE_FILE, SHAPE_VERSION = "shape.json", 2
 
 
 def _points(glb: Path):
-    """A mesh's vertex positions (at most ~50k of them, evenly), as an array; None if it can't be read."""
+    """A mesh's vertex positions (at most ~50k of them, evenly), as an array; None if it can't be read. Through a memory
+    map (lostsurface.Surface): read whole, Pack Rat Boulder's 4.5M faces were too big for the server, so it was never
+    checked for a photo on a card, as 98 other meshes' shapes went unmeasured (Dec 17, 2026)."""
     import numpy as np
 
-    import meshclean
+    import lostsurface
     try:
-        j, bufs = meshclean._read_glb(str(glb))
-        pts, _, _ = meshclean._geometry(j, bufs)
+        pts = np.vstack([P for P, _ in lostsurface.Surface(Path(glb)).parts])
     except Exception:  # noqa: BLE001 - no measure, so no verdict
         return None
-    pts = np.asarray(pts, float)
-    return pts[::max(1, len(pts) // 50000)] if len(pts) >= 3 else None
+    return np.asarray(pts[::max(1, len(pts) // 50000)], float) if len(pts) >= 3 else None
 
 
 def thickness(glb: Path) -> float | None:

@@ -110,6 +110,14 @@ def shapes() -> None:
     assert mm.shape(d, compute=False) == got and (d / mm.SHAPE_FILE).exists(), "kept"
     assert mm.shape(made["rock"][2], compute=False) is None, "nothing kept: not worked out unless asked"
     assert mm.thickness(tmp / "none.glb") is None and mm.sheet_spread(tmp / "none.glb") is None
+    # a mesh too big to read whole here is measured all the same, and nobody told of it (Pack Rat Boulder's, Dec 17)
+    import meshclean
+    told, was = [], (meshclean.READ_MOST, meshclean.on_too_big)
+    meshclean.READ_MOST, meshclean.on_too_big = 1, lambda path, why: told.append(path)
+    try:
+        assert (mm.thickness(d / "mesh.glb"), mm.sheet_spread(d / "mesh.glb")) == (flat, sheet) and not told, told
+    finally:
+        meshclean.READ_MOST, meshclean.on_too_big = was
     print("shapes OK")
 
 try:
