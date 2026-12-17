@@ -124,6 +124,30 @@ def _normals(V, F) -> list[float]:
     return [round(float(x), 4) for x in got / max(got.sum(), 1e-20)]
 
 
+def _unwelded(P, F, f, hidden: bytes | None):
+    """Faces f of the mesh (P, F), as build() takes a tile's welded faces, for a tile above the leaves with none left once
+    welded: each was smaller than welding's cells (8840fca8b681's speck of 236k faces in 2.5 cm, from photos placed shrunk
+    to it, Dec 2026). Returns (positions, faces of them, lock: its outline, on_cut: where faces hidden and shown meet, or
+    None, of_face: for each position a face of the mesh's it's a corner of)."""
+    import numpy as np
+    u, inv = np.unique(F[f], return_inverse=True)
+    inv = inv.reshape(-1, 3)
+    outside = np.ones(len(F), bool)
+    outside[f] = False
+    shared = np.zeros(len(P), bool)
+    shared[F[outside].ravel()] = True
+    on_cut = None
+    if hidden is not None:
+        h = np.frombuffer(hidden, np.uint8).astype(bool)
+        seen = np.zeros(len(P), np.uint8)
+        np.bitwise_or.at(seen, F[h].ravel(), 2)
+        np.bitwise_or.at(seen, F[~h].ravel(), 1)
+        on_cut = (seen == 3)[u]
+    of_face = np.empty(len(u), np.int64)
+    of_face[inv.ravel()] = np.repeat(f, 3)
+    return P[u], inv, shared[u], on_cut, of_face
+
+
 def _multi_glb(path: Path, parts: list) -> None:
     """A GLB of one primitive for each of parts [(positions, texture coordinates, faces, image)]: its texture that image,
     beside the mesh."""
@@ -259,11 +283,15 @@ def build(src: Path, out: Path, hidden: bytes | None = None, log: Log = print, s
                 made[i] = own
             else:
                 inside = np.concatenate([made.pop(c) for c in n["children"]])
-                u, inv = np.unique(inside, return_inverse=True)
-                Vc, Wc = V[u], inv.reshape(-1, 3)
-                lock = ~((vmin[u] >= n["rank"]) & (vmax[u] < n["ranks"]))      # its outline: shared with faces outside it
-                if cut is not None:
-                    lock |= cut[u]
+                if len(inside):
+                    u, inv = np.unique(inside, return_inverse=True)
+                    Vc, Wc = V[u], inv.reshape(-1, 3)
+                    lock = ~((vmin[u] >= n["rank"]) & (vmax[u] < n["ranks"]))      # its outline: shared with faces outside it
+                    on_cut, of_face = (None if cut is None else cut[u]), corner[u]
+                else:
+                    Vc, Wc, lock, on_cut, of_face = _unwelded(P, F, order[n["lo"]:n["hi"]], hidden)
+                if on_cut is not None:
+                    lock |= on_cut
                 if len(Wc) > NODE_FACES:
                     S, said = copybake._simplify(Vc, Wc, NODE_FACES, 1.0, lock, None, work)
                     scale = float((Vc.max(axis=0) - Vc.min(axis=0)).max())
@@ -277,17 +305,17 @@ def build(src: Path, out: Path, hidden: bytes | None = None, log: Log = print, s
                 del pixels
                 copybake._plain_glb(work / "plain.glb", Va, UVa, Fa, f"{name}.jpg")
                 glb, packed_order = _packed(work / "plain.glb", work)
-                corners = u[of[Fa[packed_order]]]
+                corners = of[Fa[packed_order]]
                 pick = corners[:, 0].copy()
-                if cut is not None:     # a corner not on the cut, if it has one, for which side it's on
+                if on_cut is not None:     # a corner not on the cut, if it has one, for which side it's on
                     for k in (1, 2):
-                        other = cut[pick] & ~cut[corners[:, k]]
+                        other = on_cut[pick] & ~on_cut[corners[:, k]]
                         pick[other] = corners[other, k]
-                origin = corner[pick]
+                origin = of_face[pick]
                 box = [Vc.min(axis=0), Vc.max(axis=0)]
                 kids = max(next(e for e in record if e["id"] == c)["error"] for c in n["children"])
                 entry = {"texture": f"{name}.jpg", "side": side, "error": round(own_error + kids, 6), "faces": int(len(Fa)), "normals": _normals(Vc, S)}
-                made[i] = u[S]
+                made[i] = u[S] if len(inside) else inside
             shutil.move(str(glb), str(tdir / f"{name}.glb"))
             (tdir / f"{name}.faces.bin").write_bytes(origin.astype("<u4").tobytes())
         record.append({"id": i, "children": n["children"], "box": [[round(float(x), 5) for x in b] for b in box],

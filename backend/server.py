@@ -2738,8 +2738,9 @@ _packs: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
 _pack_lock = threading.Lock()
 _packing: dict[str, int] = {}          # meshes queued, and how soon: 0 asked for by a viewer or new, 1 catching up
 # meshes whose packing failed, and the version of the GLB that failed; ".2": those kept before a mesh too big to pack here
-# for the moment was waited for rather than taken as failed (PACK_ROOM_WAIT) are let go of, as six were on Dec 10, 2026
-_pack_failed = failmemo.Failed(DATA / "failed-copies.json", f"{glbpack.VERSION}.2")
+# for the moment was waited for rather than taken as failed (PACK_ROOM_WAIT) are let go of, as six were on Dec 10, 2026;
+# ".3": and those whose copies failed their check on the grid near the middle, or a speck's seams (glbpack.mjs, Dec 17)
+_pack_failed = failmemo.Failed(DATA / "failed-copies.json", f"{glbpack.VERSION}.3")
 PACK_ROOM_WAIT = 900    # seconds before a mesh's copies too big to make here now, and not taken by a machine, are tried again
 _pack_now: dict[str, float] = {}       # the meshes being packed now, and since when
 
@@ -3170,7 +3171,9 @@ TILES_WAIT = 1800       # seconds before trying again, when no machine could tak
 _tiles_q: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
 _tiles_busy: set[str] = set()
 _tiles_now: dict[str, float] = {}
-_tiles_failed = failmemo.Failed(DATA / "failed-tiles.json", tiles_mod.TILES)    # meshes whose tiles failed, and the version of the GLB they failed for
+# meshes whose tiles failed, and the version of the GLB they failed for; ".2": those failed before a tile's check on the
+# grid near the middle, and a speck welded away, were mended (glbpack.mjs, tiles.py, Dec 17, 2026) are tried again
+_tiles_failed = failmemo.Failed(DATA / "failed-tiles.json", f"{tiles_mod.TILES}.2")
 
 
 def tiles_coming(mid: str) -> bool:

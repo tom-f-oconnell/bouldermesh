@@ -372,6 +372,22 @@ console.log(JSON.stringify(json.meshes[0].primitives.map(p => {{
     rec = glbpack.pack(d / "wild" / "mesh.glb", lambda line: None, preview_faces=700, middle_faces=0)
     assert rec["full"]["faces"] == len(rock[1]) + len(rock_b[1]) + len(Iw) and rec["grid"] == 0, rec
 
+    # a primitive near the middle, on the grid the others far out need: its corners are where that rounds them, further
+    # than its own rounding would, which its check took for misplaced ("face 0 isn't where its source face 0 was": tiles
+    # of 20843f1bf72a and 24334670a67c, Dec 2026); and a speck of faces far finer than the rest, each corner within the
+    # seams' gap of all the others (8840fca8b681's, of photos placed shrunk: 600M pairs to close, too many to sort)
+    (d / "middle").mkdir()
+    speck = ((0.3 + 0.01 * np.random.default_rng(1).random((900, 3))).astype("<f4"), np.arange(900, dtype="<u4").reshape(-1, 3))
+    parts = [A, B, grid(30, 30, x0=2000.0), grid(30, 30), speck]     # (the middle half way, so that none is far)
+    write_glb(d / "middle" / "mesh.glb", parts)
+    rec = glbpack.pack(d / "middle" / "mesh.glb", lambda line: None, preview_faces=700, middle_faces=0)
+    assert rec["grid"] == 0.125 and rec["full"]["faces"] == sum(len(I) for _, I in parts) and rec["preview"], rec
+    V, F = glbpack.decoded(glbpack.path(d / "middle" / "mesh.glb", "full"))
+    corners = V[F]
+    source = np.vstack([P[I] for P, I in parts])[np.frombuffer(glbpack.path(d / "middle" / "mesh.glb", "full", faces=True).read_bytes(), "<u4")]
+    assert np.array_equal(np.sort(corners.reshape(-1, 9), axis=1), np.sort((np.floor(source / 0.125 + 0.5) * 0.125).reshape(-1, 9), axis=1)), \
+        "every corner just where the grid rounds its source's"
+
     # a mesh of one primitive has no other to part from: its copies are as they ever were, so made again only if they
     # were made the way those of several are
     (d / "one").mkdir()

@@ -226,8 +226,9 @@ const isFar = (far, P, v) => !!far && (P[3 * v] - far.c[0]) ** 2 + (P[3 * v + 1]
 // it's the only one (on its own rounding alone, copies of a vertex stay together). POSITION_BITS round a primitive's to a
 // step by how far out it reaches: neighbours' differ, and so do their copies of the vertices where they meet, by up to
 // half a face on the biggest meshes (Spots of Time: 0.002, of edges of 0.0036). Fine cracks in every copy (Nov 28).
+// Returns {grid, coarse}: coarse if 24 bits can't hold one as fine as GRID_SHARE of the median edge asks.
 function gridOf(parts, farAt = null) {
-  if (parts.length < 2) return 0;
+  if (parts.length < 2) return { grid: 0 };
   let most = 0, step = 0;
   for (const { P } of parts) {
     const far = [0, 0, 0];
@@ -235,8 +236,9 @@ function gridOf(parts, farAt = null) {
     for (const x of far) if (x > 0) { most = Math.max(most, x); step = Math.max(step, 2 ** (Math.floor(Math.log2(x)) + 2 - POSITION_BITS)); }
   }
   const edge = seamGap(parts) / SEAM_SHARE, want = 2 ** Math.floor(Math.log2(edge * GRID_SHARE));
-  if (!(edge > 0) || step <= edge * GRID_SHARE) return 0;
-  return Math.max(want, 2 ** (Math.floor(Math.log2(most)) - 21));      // as fine as 24 bits hold
+  if (!(edge > 0) || step <= edge * GRID_SHARE) return { grid: 0 };
+  const grid = Math.max(want, 2 ** (Math.floor(Math.log2(most)) - 21));      // as fine as 24 bits hold
+  return { grid, coarse: grid > want };
 }
 
 // The edges of one face only, as numbers (a * n + b, a < b, of n vertices)
@@ -257,14 +259,21 @@ function borderEdges(n, faces) {
   return keys.slice(0, at);
 }
 
-// The pairs of points (X, 3 numbers each) within gap of each other: {d, i, j}, each in step, nearest first
+// A point with more than this many others within gap of it is in no pair (near()): not a seam's copies a hair apart, but
+// faces far finer than the rest of the mesh's, all within gap of each other. 8840fca8b681's 236k faces in 2.5 cm (photos
+// placed shrunk to a speck, Dec 2026) made 600M pairs, more than an array sorts.
+const CROWD = 32;
+const WRAP = 2 ** 17;           // near()'s cells' coordinates are taken round this, so that three make a code under 2^53
+
+// The pairs of points (X, 3 numbers each) within gap of each other: {d, i, j}, each in step, nearest first; none of a
+// point with more than CROWD
 function near(X, gap) {
-  const m = X.length / 3, cell = new Float64Array(3 * m), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < m; i++) for (let k = 0; k < 3; k++) {
-    const c = Math.floor(X[3 * i + k] / gap);
-    cell[3 * i + k] = c; lo[k] = Math.min(lo[k], c); hi[k] = Math.max(hi[k], c);
-  }
-  const ny = hi[1] - lo[1] + 3, nz = hi[2] - lo[2] + 3, code = (x, y, z) => ((x - lo[0] + 1) * ny + (y - lo[1] + 1)) * nz + (z - lo[2] + 1);
+  const m = X.length / 3, cell = new Float64Array(3 * m);
+  for (let i = 0; i < 3 * m; i++) cell[i] = Math.floor(X[i] / gap);
+  // a cell's code: its coordinates each taken round WRAP, an exact integer however far out the points reach. One by the
+  // cells' whole extent wasn't, past 2^53 (Green Wall Boulder's bad depths, 1e12 cells out, put up to 27 neighbouring
+  // cells in one, and counted points in it as often). Cells a multiple of WRAP apart share a code, and are told apart below.
+  const wrap = x => (x % WRAP + WRAP) % WRAP, code = (x, y, z) => (wrap(x) * WRAP + wrap(y)) * WRAP + wrap(z);
   const codes = new Float64Array(m);
   for (let i = 0; i < m; i++) codes[i] = code(cell[3 * i], cell[3 * i + 1], cell[3 * i + 2]);
   const order = new Uint32Array(m);
@@ -274,17 +283,27 @@ function near(X, gap) {
   for (let i = 0; i < m; i++) sorted[i] = codes[order[i]];
   const first = c => { let a = 0, b = m; while (a < b) { const h = (a + b) >> 1; if (sorted[h] < c) a = h + 1; else b = h; } return a; };
   let room = 1024, n = 0, D = new Float64Array(room), I = new Uint32Array(room), J = new Uint32Array(room);
-  for (let i = 0; i < m; i++) for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-    const c = code(cell[3 * i] + dx, cell[3 * i + 1] + dy, cell[3 * i + 2] + dz);
-    for (let s = first(c); s < m && sorted[s] === c; s++) {
-      const j = order[s];
-      if (j <= i) continue;
-      const d = Math.hypot(X[3 * i] - X[3 * j], X[3 * i + 1] - X[3 * j + 1], X[3 * i + 2] - X[3 * j + 2]);
-      if (d > gap) continue;
-      if (n === room) { room *= 2; const g = (T, A) => { const B = new T(room); B.set(A); return B; }; D = g(Float64Array, D); I = g(Uint32Array, I); J = g(Uint32Array, J); }
-      D[n] = d; I[n] = i; J[n] = j; n++;
+  const crowded = new Uint8Array(m);
+  for (let i = 0; i < m; i++) {
+    const had = n;
+    let others = 0;
+    look: for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const x = cell[3 * i] + dx, y = cell[3 * i + 1] + dy, z = cell[3 * i + 2] + dz, c = code(x, y, z);
+      for (let s = first(c); s < m && sorted[s] === c; s++) {
+        const j = order[s];
+        if (j === i || cell[3 * j] !== x || cell[3 * j + 1] !== y || cell[3 * j + 2] !== z) continue;
+        const d = Math.hypot(X[3 * i] - X[3 * j], X[3 * i + 1] - X[3 * j + 1], X[3 * i + 2] - X[3 * j + 2]);
+        if (d > gap) continue;
+        if (++others > CROWD) { crowded[i] = 1; n = had; break look; }
+        if (j < i) continue;
+        if (n === room) { room *= 2; const g = (T, A) => { const B = new T(room); B.set(A); return B; }; D = g(Float64Array, D); I = g(Uint32Array, I); J = g(Uint32Array, J); }
+        D[n] = d; I[n] = i; J[n] = j; n++;
+      }
     }
   }
+  let kept = 0;
+  for (let k = 0; k < n; k++) if (!crowded[I[k]] && !crowded[J[k]]) { D[kept] = D[k]; I[kept] = I[k]; J[kept] = J[k]; kept++; }
+  n = kept;
   const by = new Uint32Array(n);
   for (let k = 0; k < n; k++) by[k] = k;
   by.sort((a, b) => D[a] - D[b] || a - b);
@@ -387,7 +406,7 @@ function pack(src, make, lod) {
       attributes[name] = r.index; shown[name] = r;
     }
     const indices = w.accessor(w.view(new Uint8Array(faces.buffer), faces.length, 4, 'TRIANGLES', null, 34963), 5125, faces.length, 'SCALAR');
-    checks.push({ prim, faces, was, origins, shown, offset: prim.offset });
+    checks.push({ prim, faces, was, origins, shown, offset: prim.offset, grid: src.grid, coarse: src.coarse, far: src.far });
     total += faces.length / 3;
     return { ...p, attributes, indices };
   }) }));
@@ -412,7 +431,10 @@ function pack(src, make, lod) {
 }
 
 // Decodes a packed file as a viewer would, and checks it against what went in: every face's corners, and that each face
-// comes from (for a preview: shares a corner with) the source face its origin says
+// comes from (for a preview: shares a corner with) the source face its origin says. A corner on the mesh's grid (gridOf())
+// must be exactly where rounding its source corner to the grid puts it: up to half the grid away, which on a primitive
+// near the middle can be more than its own rounding would move it (a tile of 3 faces, of 24334670a67c, Dec 2026). Others,
+// and all on a coarse grid too, within a step of the primitive's own rounding.
 function check(glb, checks, exact) {
   const { json, bin } = readGlb(glb);
   const decoded = i => {
@@ -433,8 +455,10 @@ function check(glb, checks, exact) {
       const got = decoded(prim.attributes[name]), want = r.kind === 'float' ? new Uint8Array(new Float32Array(r.shown).buffer) : new Uint8Array(r.shown.buffer);
       if (got.length !== want.length || got.some((x, i) => x !== want[i])) throw new Error(`${name} changed in packing`);
     }
-    const P = c.prim.attributes.POSITION.values, src = c.prim.faces, pos = c.shown.POSITION.shown, tol = c.prim.scale * 2 ** -12;
-    const near = (v, s) => Math.abs(pos[3 * v] - P[3 * s]) <= tol && Math.abs(pos[3 * v + 1] - P[3 * s + 1]) <= tol && Math.abs(pos[3 * v + 2] - P[3 * s + 2]) <= tol;
+    const P = c.prim.attributes.POSITION.values, src = c.prim.faces, pos = c.shown.POSITION.shown, tol = c.prim.scale * 2 ** -12, g = c.grid;
+    const within = (v, s) => Math.abs(pos[3 * v] - P[3 * s]) <= tol && Math.abs(pos[3 * v + 1] - P[3 * s + 1]) <= tol && Math.abs(pos[3 * v + 2] - P[3 * s + 2]) <= tol;
+    const near = (v, s) => !g || isFar(c.far, P, s) ? within(v, s)
+      : [0, 1, 2].every(k => pos[3 * v + k] === Math.round(P[3 * s + k] / g) * g) && (!c.coarse || within(v, s));
     for (let j = 0; j < faces.length / 3; j++) {
       const o = c.origins[j];
       const fits = exact ? [0, 1, 2].every(k => near(faces[3 * j + k], src[3 * o + k])) : [0, 1, 2].some(k => [0, 1, 2].some(n => near(faces[3 * j + n], src[3 * o + k])));
@@ -523,7 +547,7 @@ async function main() {
   let gapIs, openIs;
   const gap = () => gapIs ??= seamGap(parts());
   src.far = farOf(parts());
-  src.grid = gridOf(parts(), src.far);
+  ({ grid: src.grid, coarse: src.coarse } = gridOf(parts(), src.far));
   // whether a copy made before is as it would be now, or as good: on no coarser a grid than it would be, and if simplified,
   // with no holes its source hasn't. A few seconds, where making it, and drawing the mesh's picture again, take a minute
   // or more. (On a coarse grid the holes couldn't be told from its rounding; but then it's made again anyway.)

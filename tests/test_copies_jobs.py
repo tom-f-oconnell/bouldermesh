@@ -200,9 +200,9 @@ for able in (1, 0):
 server.MACHINES.able = lambda kind: 1
 
 # a machine of an older image, which says nothing of filling: its copies aren't taken, and nothing of them is put in place
-real, made_old = server.MACHINES.task, []
+real_task, made_old = server.MACHINES.task, []
 def older(*a, **k):  # noqa: E302
-    ev, back = real(*a, **k)
+    ev, back = real_task(*a, **k)
     f = back / "out" / "made.json"
     f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text()).items() if k != "did"}))
     made_old.append(back)
@@ -219,7 +219,7 @@ try:
 except RuntimeError as e:
     assert "too old" in str(e), e
 assert made_old and not made_old[0].exists() and jpg.read_bytes() == b"\xff\xd8\xffold"
-server.MACHINES.task = real
+server.MACHINES.task = real_task
 assert server.pack_mesh("bbbbbbbbbbbb") and glbpack.made_for(glbpack.record(src), 30)
 print("copies OK")
 
@@ -261,8 +261,9 @@ for site, do, local in (("https://x.example", "work", 0), ("https://x.example", 
     server.thumbs_mod.save(d, {})
     assert server.draw_thumb("bbbbbbbbbbbb") and len(drawn) == local, (site, do, drawn)
     assert (d / "thumb" / "large.jpg").is_file() and (d / "thumb" / "small.jpg").is_file() and server.thumbs_mod.load(d)["key"]
-    if not local:
-        assert sent[-1][0] == "thumb" and sent[-1][1] == [] and sent[-1][2]["url"].startswith("https://x.example/m/bbbbbbbbbbbb?thumb="), sent[-1]
+    if not local:   # (the last of its kind: drawing it made visitors' list, which queued unpacked meshes' copies)
+        last = [x for x in sent if x[0] == "thumb"][-1]
+        assert last[1] == [] and last[2]["url"].startswith("https://x.example/m/bbbbbbbbbbbb?thumb="), last
 print("pictures OK")
 
 # a copy that stalled is baked on a machine (copybake.py), and put in place of it, its texture's sizes in the list
@@ -276,8 +277,8 @@ if copybake.available():
     sent.clear()
     server._bake_failed.clear()
     assert server.run_bake("cccccccccccc") is False, "done, not to try again"
-    kind, names, args, label, version, _, prio = sent[-1]
-    assert kind == "bake" and "mesh/mesh.glb" in names and args["wants"] == {"preview": 30} and version == server.BAKE_SCRIPT, sent[-1]
+    kind, names, args, label, version, _, prio = [x for x in sent if x[0] == "bake"][-1]
+    assert "mesh/mesh.glb" in names and args["wants"] == {"preview": 30} and version == server.BAKE_SCRIPT, sent[-1]
     assert prio == pullwork.PRIO_LAST
     assert "bake" in pullwork.LASTING and sames["bake"]["fingerprint"] and sames["bake"]["rules"], "taken up after a restart"
     rec = glbpack.record(d / "mesh.glb")

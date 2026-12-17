@@ -128,4 +128,31 @@ with tempfile.TemporaryDirectory() as td:
     inner = ~(on_edge(ends[:, 0]) & on_edge(ends[:, 1]))
     assert not inner.any(), f"{inner.sum()} open edges inside the sheet, of {len(ends)}: {ends[inner][:3]}"
     print(f"levels side by side: {len(shown)} tiles, no cracks OK")
+
+# a speck of faces far smaller than welding's cells, as many as the sheet's half: the tiles above its leaves had no faces
+# left once welded, and couldn't be laid out (8840fca8b681's 236k faces in 2.5 cm, from photos placed shrunk: "zero-size
+# array to reduction operation minimum", Dec 2026). They're made of its own faces.
+with tempfile.TemporaryDirectory() as td:
+    d = pathlib.Path(td)
+    src = d / "mesh.glb"
+    xs, ys = np.meshgrid(np.arange(41), np.arange(41), indexing="ij")
+    Ps = np.c_[1000 + 1e-4 * xs.ravel(), 1e-4 * ys.ravel(), 1e-5 * np.sin(xs.ravel())].astype("<f4")
+    Us = np.c_[xs.ravel() / 40, ys.ravel() / 40].astype("<f4")
+    Is = np.array([[i * 41 + j, (i + 1) * 41 + j, i * 41 + j + 1] for i in range(40) for j in range(40)]
+                  + [[(i + 1) * 41 + j, (i + 1) * 41 + j + 1, i * 41 + j + 1] for i in range(40) for j in range(40)], "<u4")
+    parts = [(P, U, I, f"tex_{k}.png") for k, (P, U, I) in enumerate(sheet())] + [(Ps, Us, Is, "tex_0.png")]
+    tiles._multi_glb(src, parts)
+    Image.new("RGB", (64, 64), (220, 30, 30)).save(d / "tex_0.png")
+    Image.new("RGB", (64, 64), (30, 30, 220)).save(d / "tex_1.png")
+    rec = tiles.build(src, d, log=lambda line: None)
+    nodes = {n["id"]: n for n in rec["nodes"]}
+    leaves = [n for n in nodes.values() if not n["children"]]
+    seen = np.concatenate([np.frombuffer((d / "tiles" / f"t{n['id']}.faces.bin").read_bytes(), "<u4") for n in leaves])
+    assert sorted(seen.tolist()) == list(range(FACES + len(Is))), "every face in one leaf, the speck's too"
+    specks = [n for n in nodes.values() if n["children"] and n["box"][0][0] >= 999]
+    assert specks and all(n["faces"] > 0 and n["box"][1][0] - n["box"][0][0] < 0.01 for n in specks), specks
+    for n in specks:
+        origin = np.frombuffer((d / "tiles" / f"t{n['id']}.faces.bin").read_bytes(), "<u4")
+        assert len(origin) == n["faces"] and origin.min() >= FACES, "of the speck's own faces"
+    print(f"a speck finer than welding: {len(specks)} tiles above its leaves made of its own faces OK")
 print("ALL TILES TESTS PASSED")
