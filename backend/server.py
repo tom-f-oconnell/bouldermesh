@@ -8925,13 +8925,23 @@ def collapsed_existing_meshes() -> int:
         rec = meshinputs.load(d)
         if rec is None or (rec.get("collapsed") or {}).get("v") == COLLAPSED_CHECK or not (d / reconstruction.FILE).is_file():
             continue
+        # how many its model check counted, where the mesh was made, of the same model: what reading it here finds (426
+        # of 426 meshes, Dec 17, 2026), which The Crack's 922 photos needed ~3.4 GB for, refused at every start
+        check = modelcheck.load(d) or {}
+        counted = check.get("collapsed") if (check.get("v") or 0) >= 3 else None
         try:
-            gone = modelcheck.collapsed_kept(d) or []
+            gone = [] if counted == 0 else modelcheck.collapsed_kept(d) or []
+        except MemoryError as e:
+            if not isinstance(counted, int):
+                print(f"{m['id']}: looking for cameras placed collapsed failed ({type(e).__name__}: {e})", flush=True)
+                continue
+            gone = None     # (their names unread)
         except Exception as e:  # noqa: BLE001 - only this mesh's record
             print(f"{m['id']}: looking for cameras placed collapsed failed ({type(e).__name__}: {e})", flush=True)
             continue
         try:
-            meshinputs.save(d, {**(meshinputs.load(d) or rec), "collapsed": {"v": COLLAPSED_CHECK, "n": len(gone), "names": gone[:20]}})
+            meshinputs.save(d, {**(meshinputs.load(d) or rec), "collapsed": {"v": COLLAPSED_CHECK, "n": counted if gone is None else len(gone),
+                                                                             "names": (gone or [])[:20]}})
             n += 1
         except OSError as e:
             print(f"{m['id']}: keeping whether it placed photos collapsed failed ({e})", flush=True)

@@ -229,6 +229,25 @@ try:
     row = server.q("SELECT redo, old_rerun, note FROM campaign_items WHERE source_id='7'", one=True)
     assert (row["redo"], row["old_rerun"]) == ("rebuild", 1) and "collapsed" in row["note"], row
     print("meshes that placed photos collapsed, placed again OK")
+    # a model too big to read here: its model check's count, made where the mesh was, is taken (The Crack's, Dec 17)
+    for mid, check in (("bigok", {"v": 3, "collapsed": 0}), ("bigbad", {"v": 3, "collapsed": 4}), ("bigold", {"v": 2}), ("bignone", None)):
+        mesh(mid)
+        if check:
+            modelcheck.save(server.MESHES / mid, check)
+    looked.clear()
+
+    def too_big(d):
+        looked.append(d.name)
+        raise MemoryError("its model (305 MB) would need ~3.4 GB to read, and 2.4 GB is free")
+    modelcheck.collapsed_kept = too_big
+    try:
+        assert server.collapsed_existing_meshes() == 2 and sorted(looked) == ["bigbad", "bignone", "bigold"], looked
+    finally:
+        modelcheck.collapsed_kept = saved
+    got = {mid: (meshinputs.load(server.MESHES / mid) or {}).get("collapsed") for mid in ("bigok", "bigbad", "bigold", "bignone")}
+    assert got == {"bigok": {"v": server.COLLAPSED_CHECK, "n": 0, "names": []}, "bigbad": {"v": server.COLLAPSED_CHECK, "n": 4, "names": []},
+                   "bigold": None, "bignone": None}, got
+    print("a model too big to read here: its check's count OK")
     # a mesh file that came back cut short (a machine's disk filled while TextureMesh wrote it): not kept as a mesh
     pid = mesh("cut")
     meshes_before = server.q("SELECT COUNT(*) n FROM meshes", one=True)["n"]

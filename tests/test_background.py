@@ -253,6 +253,7 @@ NOT_FOLLOWED = {
     "effort_run": "makes the effort a viewer asked for, a mesh at a time (as mesh_opened)",
     "memreport.watch": "watches the server's memory: jumps and running short are written down",
     "show_before_existing": "once, over the handful of meshes in shown_before.json: each changed is a line in the log",
+    "refresh_rows": "reads again the listed meshes' rows found old, each in well under a second, as lists find them",
     "run": "a function's own thread: old_by_data(), remesh_untied() and inputs_check() follow themselves; match_area() is one upload",
 }
 text = (ROOT / "backend" / "server.py").read_text()
