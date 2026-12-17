@@ -16185,10 +16185,11 @@ _beta_counts: dict = {}      # beta_counts(), kept: {at, counts}
 
 
 def beta_counts() -> dict:
-    """How far finding beta has got over every mesh, for the admin page: {checked, unchecked, novideo, todo}. Of the
-    climbs: those with a current mesh (not an older version, nor old) whose videos have all been looked through,
-    whatever was found; those whose current meshes have no video frames placed to look in; and the others (no mesh, only
-    old ones, or not looked through yet). All a mesh is of count: its own climbs, those linked as on the same boulder, and
+    """How far finding beta has got over every mesh, for the admin page: {checked, waiting, novideo, nomesh, todo}. Of
+    the climbs: those with a current mesh (not an older version, nor old) whose videos have all been looked through,
+    whatever was found; those with one whose videos are still to look through; those whose current meshes have no video
+    frames placed to look in; and the others, with no current mesh (none, or only old ones), which finding beta isn't
+    what waits on. All a mesh is of count: its own climbs, those linked as on the same boulder, and
     a pooled mesh's. todo: the meshes with videos whose beta hasn't been found and isn't queued. Kept for a minute."""
     if _beta_counts and time.time() - _beta_counts["at"] < 60:
         return _beta_counts["counts"]
@@ -16206,7 +16207,8 @@ def beta_counts() -> dict:
                 best[c["id"]] = state
     n = {k: sum(v == k for v in best.values()) for k in rank}
     total = max(q("SELECT count(*) AS n FROM climbs", one=True)["n"], len(best))
-    counts = {"checked": n["checked"], "unchecked": total - n["checked"] - n["novideo"], "novideo": n["novideo"], "todo": todo}
+    counts = {"checked": n["checked"], "waiting": n["todo"], "novideo": n["novideo"],
+              "nomesh": total - n["checked"] - n["todo"] - n["novideo"], "todo": todo}
     _beta_counts.update(at=time.time(), counts=counts)
     return counts
 

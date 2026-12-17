@@ -284,7 +284,7 @@ rows = [{"source": "project:p", "cameras_kept": True, "sources": {"sources": [{"
     (None, ["v"], {"sources": {"sources": []}}), (None, [], {"old_data": 1}))]
 server.kept_mesh_list = lambda *a, **k: json.dumps(rows).encode()
 server._beta_counts.clear()
-assert server.beta_counts() == {"checked": 1, "unchecked": 2, "novideo": 1, "todo": 1}, server.beta_counts()
+assert server.beta_counts() == {"checked": 1, "waiting": 2, "novideo": 1, "nomesh": 0, "todo": 1}, server.beta_counts()
 got = server.admin_beta({})
 assert got["counts"]["todo"] == 1 and {"runs", "queued", "youtube", "available"} <= set(got), got
 print("ALL BETA AGAIN TESTS PASSED")

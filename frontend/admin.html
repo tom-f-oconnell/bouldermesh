@@ -2294,7 +2294,7 @@ function renderBetaNow(s){
       <progress max="1" value="${r.at ? r.at.frac : 0}" aria-label="Finding beta in ${esc(r.name)}"></progress></div>`).join('')
     + `<div>${s.runs.length ? '' : 'None being found now; '}${s.queued.toLocaleString()} queued</div>`
     + (s.youtube ? `<div class="bad">YouTube is refusing this server's downloads (its bot check) until about ${new Date(s.youtube.until * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}: finding beta waits until then, and harvests meanwhile skip videos.</div>` : '')
-    + `<div class="note">${climbs(c.checked)} checked for beta in their videos, ${climbs(c.unchecked)} not yet${c.novideo ? `, and ${c.novideo.toLocaleString()} with no video to check` : ''}</div>`
+    + `<div class="note">${climbs(c.checked)} checked for beta in their videos; ${[c.waiting && `${c.waiting.toLocaleString()} with a mesh still to check`, c.novideo && `${c.novideo.toLocaleString()} with no video to check`, c.nomesh && `${c.nomesh.toLocaleString()} with no mesh yet`].filter(Boolean).reduce((a, x, i, all) => a + (i ? (i === all.length - 1 ? ' and ' : ', ') : '') + x, '') || 'none left'}</div>`
     + (s.available ? '' : '<div class="note warn">Finding beta needs rtmlib and onnxruntime, which the Docker image has.</div>');
   $('#beta-all').hidden = !c.todo || !s.available;
   $('#beta-all').textContent = `Find beta in ${c.todo === 1 ? 'the mesh' : `all ${c.todo} meshes`} not done`;
