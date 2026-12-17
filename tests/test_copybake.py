@@ -43,6 +43,20 @@ Va, UVa, Fa, of = copybake._atlas(Vt, Ft, 512)
 assert len(Fa) == len(Ft) and UVa.min() >= 0 and UVa.max() <= 1 and np.array_equal(Va, Vt[of]), (len(Fa), UVa.min(), UVa.max())
 print("tiny parts laid out OK")
 
+# a rock of float32 positions (as GLBs have them) with a few faces of bad depths millions out, laid out by the source's
+# pixels (as bake() does): taken from a corner that far, its rock fell on a few points and xatlas corrupted its heap
+# (Green Wall Boulder, Dec 16); each of its faces gets a layout of its own
+far = np.array([[-1.1e6, -3.5e5, -5.4e6], [-1.1e6 + 9, -3.5e5, -5.4e6], [-1.1e6, -3.5e5 + 9, -5.4e6]])
+Vf = np.r_[Vt * 2e4, far].astype(np.float32)        # the rock 1.2 m across
+Ff = np.r_[Ft, [[len(Vt), len(Vt) + 1, len(Vt) + 2]]]
+Va, UVa, Fa, of = copybake._atlas(Vf, Ff, 512, np.full(len(Ff), 50.0))
+rock = Fa[(of[Fa] < len(Vt)).all(axis=1)]
+e1, e2 = UVa[rock[:, 1]] - UVa[rock[:, 0]], UVa[rock[:, 2]] - UVa[rock[:, 0]]
+texels = np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) / 2 * 512 ** 2
+assert len(Fa) == len(Ff) and UVa.min() >= 0 and UVa.max() <= 1 and np.array_equal(Va, Vf[of]), (len(Fa), UVa.min(), UVa.max())
+assert len(rock) == len(Ft) and texels.min() > 0.5, f"the rock's faces laid out on {texels.min():.3f} texels at the least"
+print("far vertices laid out OK")
+
 
 def patches(nx: int, ny: int, x0: float, rng):
     """A wavy sheet, every triangle with corners of its own, each moved by up to 1/50 of an edge."""

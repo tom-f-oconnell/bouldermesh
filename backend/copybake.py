@@ -208,7 +208,10 @@ def _atlas(V, F, side: int, pixels=None):
     # (Epitaph's, of 40k faces in 7 mm) had none left, and no image. Its layout is the same at any scale.
     u0 = np.unique(F)
     lo, size = V[u0].min(axis=0), float(np.ptp(V[u0], axis=0).max()) or 1.0
-    V0, V = V, (V - lo) / size
+    # in float64, and each part about its own middle below: a mesh's far vertices (bad depths, as Green Wall Boulder's
+    # 61k at up to 5e6) put lo so far off that its rock, in float32, fell on a few points, and xatlas corrupted its heap
+    # laying them out ("malloc(): invalid next size", Dec 16, 2026)
+    V0, V = V, (V.astype(np.float64) - lo) / size
     centre = V[F].mean(axis=1)
     parts = [np.arange(len(F))]
     while max(len(p) for p in parts) > CHUNK_FACES:
@@ -224,7 +227,7 @@ def _atlas(V, F, side: int, pixels=None):
         u, inv = np.unique(F[p], return_inverse=True)
         used.append(u)
         grow = 1.0 if want is None else float(np.sqrt(want[p].sum() / max(areas[p].sum(), 1e-20)))   # its texels a side
-        a.add_mesh(V[u] * grow, inv.reshape(-1, 3).astype(np.uint32))
+        a.add_mesh((V[u] - V[u].mean(axis=0)) * grow, inv.reshape(-1, 3).astype(np.uint32))
     if want is None:
         area = float(areas.sum())
         po = xatlas.PackOptions()
