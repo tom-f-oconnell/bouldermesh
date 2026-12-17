@@ -28503,7 +28503,8 @@ def volunteer_troubled(v: dict, was: str | None, now: str, why: str) -> None:
                                                 kwargs={"priority": 3, "tags": ["warning"]}, daemon=True).start()
     if now == "degraded":
         return send(f"Volunteer {v['name']}: YouTube degraded it",
-                    f"{why}. It carries on. A newer yt-dlp usually fixes this; volunteers update theirs daily.")
+                    f"{why}. It carries on, with yt-dlp {v.get('yt_dlp') or '(not said)'}. A newer yt-dlp usually fixes this: "
+                    "volunteers' scripts look for one soon after such a sign (from version 20), and daily anyway.")
     *before, run = trouble_runs(v["id"], time.time() - VOLUNTEER_RUN_DAYS * 86400)
     usual = max(before, default=0)
     if run == max(VOLUNTEER_RUN_LEAST, usual + 1):
@@ -28542,8 +28543,9 @@ def volunteers_widespread(n: int, of: int, example: str) -> None:
     """Many volunteers say YouTube degrades them at once (volunteers.WIDESPREAD): likely YouTube changed something."""
     threading.Thread(target=NOTIFIER.send, args=(
         "YouTube is degrading several volunteers", f"{n} of the {of} volunteers heard from in the last few hours say so, as: "
-        f"{example}. That's likely YouTube changing something, which a newer yt-dlp usually fixes (volunteers update theirs "
-        "daily), rather than one address's trouble."), kwargs={"priority": 4, "tags": ["warning"]}, daemon=True).start()
+        f"{example}. That's likely YouTube changing something, which a newer yt-dlp usually fixes (volunteers' scripts look "
+        "for one soon after such a sign, and daily anyway), rather than one address's trouble."),
+        kwargs={"priority": 4, "tags": ["warning"]}, daemon=True).start()
 
 
 BETA_AGED = 48 * 3600   # beta's videos wanted this long go ahead of low-priority areas' harvests

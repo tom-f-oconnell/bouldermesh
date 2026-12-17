@@ -194,6 +194,13 @@ def probe_duration(path: Path) -> float | None:
         return None
 
 
+def for_good(report: dict) -> bool:
+    """Whether a failed task's report says its video won't ever come: as its script said ("permanent"), or as its error
+    reads (FOR_GOOD), unless YouTube said to try again later."""
+    error = str(report.get("error") or "")
+    return bool(report.get("permanent")) or bool(FOR_GOOD.search(error) and not re.search(r"try again later", error, re.I))
+
+
 def probe_height(path: Path) -> int | None:
     """How tall a video file's picture is, in pixels, by ffprobe, or None if it can't tell."""
     try:
@@ -761,8 +768,7 @@ class Broker:
                 return {"ok": True}
             if status != "ok":
                 error = str(report.get("error") or "failed")[:500]
-                self._failed(t, error, bool(report.get("permanent"))
-                             or bool(FOR_GOOD.search(error) and not re.search(r"try again later", error, re.I)))
+                self._failed(t, error, for_good(report))
                 f.unlink(missing_ok=True)
                 if t["kind"] == "storyboard":
                     self.q("UPDATE checks SET state='failed', error=?, finished=? WHERE task=? AND "
@@ -890,6 +896,10 @@ class Broker:
         h = report.get("health") if isinstance(report.get("health"), dict) else {}
         given = [x for x in h.get("signs") or [] if isinstance(x, dict)][:10]
         signs = [x for x in given if x.get("kind") in TROUBLE]
+        if status == "failed" and for_good(report):
+            # what yt-dlp warned of a video that needs signing in (as an age-restricted one) is of that video, not of how
+            # YouTube treats this volunteer: scripts before 20 called it degraded
+            signs = [x for x in signs if x["kind"] != "degraded"]
         notes = [str(x.get("what") or "") for x in given if x.get("kind") == "note"]   # warnings, though it worked
         worst = min(signs, key=lambda x: TROUBLE.index(x["kind"])) if signs else None
         if status == "refused":     # the line that made it a refusal, else the last

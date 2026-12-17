@@ -14,9 +14,10 @@ token with the server, where it waits for approval: until then it fetches only a
 whoever runs the server gave you works too (--token), at once.
 
 Python 3.8 or newer, nothing else: it installs yt-dlp, and Deno (the JavaScript runtime yt-dlp needs for YouTube), into
-a folder of its own (~/.bouldermesh-volunteer), and updates them daily, and when it updates itself. yt-dlp needs Python
-3.11 or newer: with an older one (as Ubuntu 22.04's and before), it installs uv there too, which fetches a newer Python
-for them. Stop it with Ctrl-C at any time; delete that folder to remove everything.
+a folder of its own (~/.bouldermesh-volunteer), and updates them daily, when it updates itself, and soon after YouTube
+seems to have changed something that a newer yt-dlp may handle. yt-dlp needs Python 3.11 or newer: with an older one
+(as Ubuntu 22.04's and before), it installs uv there too, which fetches a newer Python for them. Stop it with Ctrl-C
+at any time; delete that folder to remove everything.
 
 When the server has a newer version of this script, it says so, and the script replaces itself with that (checked
 against what the server said of it) and starts again, between one fetch and the next; --no-auto-update stops that.
@@ -70,7 +71,10 @@ from pathlib import Path
 #     server asks for them alone ("sizes"), so that a video is only asked for bigger where a bigger one exists
 # 19: fetches only a few windows of a video at its full size ("clips": yt-dlp's --download-sections, which needs
 #     ffmpeg: installed here as imageio-ffmpeg where the computer has none), sent as one zip file
-VERSION = 19
+# 20: a video that won't ever come without signing in (as an age-restricted one) isn't taken for YouTube degrading this
+#     computer; after a sign that it does, it looks for a newer yt-dlp soon (UPDATE_SOON), not the next day; and it looks
+#     daily while always busy too (before, only while it had nothing to fetch)
+VERSION = 20
 SCRIPT_PATH = "/volunteer/bouldermesh_volunteer.py"     # where the server serves it
 AGENT = "bouldermesh-volunteer"
 POT_PLUGIN = "bgutil-ytdlp-pot-provider"    # PO tokens' yt-dlp plugin, which scripts 13 and 14 installed: removed
@@ -93,6 +97,8 @@ SPREAD = (0.9, 1.25)
 PER_HOUR, PER_DAY = 15, 200  # videos (and videos' details): the most, whatever the server allows
 PAGES_PER_HOUR, PAGES_PER_DAY = 30, 200     # searches and channels' pages
 BLOCK_HOURS = (1, 2, 4, 8)  # rest after YouTube refuses, longer each time it still does
+UPDATE_EVERY = 86400        # seconds between looks for a newer yt-dlp and Deno
+UPDATE_SOON = 3 * 3600      # after YouTube degraded this computer: since the last look, at least this long before another
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 TURNED_AWAY = 3             # the exit status when the server won't take this script: starting again won't help
 CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
@@ -184,8 +190,11 @@ def last_error(err: str) -> str:
 
 def signs(err: str, failed: bool) -> list[dict]:
     """What yt-dlp printed that says YouTube is degrading (DEGRADED) or throttling (THROTTLED) this computer: {"kind",
-    "what": the line}, each line once, a few at most. Only when it failed: yt-dlp warns of such things often while still
-    getting what it was asked for, and then they're only a "note" (a slow download is caught by its speed)."""
+    "what": the line}, each line once, a few at most. Only when it failed, and not for good (FOR_GOOD): yt-dlp warns of
+    such things often while still getting what it was asked for, and of a video that needs signing in ("some formats may
+    be missing without authentication", as for an age-restricted one), and then they're only a "note" (a slow download
+    is caught by its speed)."""
+    failed = failed and not FOR_GOOD.search(err or "")
     out, seen = [], set()
     for line in (err or "").splitlines():
         kind = "throttled" if THROTTLED.search(line) else "degraded" if DEGRADED.search(line) else None
@@ -493,8 +502,9 @@ class Volunteer:
     # -- yt-dlp ---------------------------------------------------------------------------------------------------
     def tools(self) -> None:
         """yt-dlp and Deno in a venv here, made the first time (again, if its Python is too old for them) and updated
-        daily, and at once when this script has been replaced by a newer one (as it updates itself), unless --yt-dlp names
-        one. Exits saying why if they can't be installed; a failed update carries on with those there are."""
+        when due (update_due()), and at once when this script has been replaced by a newer one (as it updates itself),
+        unless --yt-dlp names one. Exits saying why if they can't be installed; a failed update carries on with those
+        there are."""
         if self.args.yt_dlp:
             return
         venv = self.home / "venv"
@@ -505,7 +515,8 @@ class Volunteer:
         newer = self.state.get("updated_by") != VERSION     # updated before by another version of this script (or one before 4)
         channel = self.state.get("channel") or "stable"     # which yt-dlp the server last said: "nightly" or "stable"
         switched = self.state.get("installed_channel", "stable") != channel
-        if not fresh and not newer and not switched and time.time() - self.state.get("updated", 0) < 86400:
+        soon = bool(self.state.get("update_soon"))
+        if not fresh and not newer and not switched and not self.update_due():
             return
         try:
             if fresh:
@@ -516,7 +527,8 @@ class Volunteer:
                 self.make_venv(venv)
             else:
                 log("updating yt-dlp and Deno" + (f", as this script is now version {VERSION}" if newer else "")
-                    + (f", to yt-dlp's {channel} builds, as the server says" if switched else ""))
+                    + (f", to yt-dlp's {channel} builds, as the server says" if switched else "")
+                    + (", as YouTube degraded this computer" if soon and not newer and not switched else ""))
             pip = [str(python), "-m", "pip", "install", "-q", "--upgrade"]
             subprocess.run([*pip, "pip"], check=True)
             # nightly: yt-dlp's pre-releases on PyPI; back to stable from them, a reinstall, as a nightly is newer
@@ -535,7 +547,26 @@ class Volunteer:
                                  "--yt-dlp with one you have, version 2025.11 or newer, with Deno on the PATH.") from None
             log(f"couldn't update yt-dlp and Deno ({why(e)}): carrying on with those there are, and trying again tomorrow")
         self.state["updated"], self.state["updated_by"] = time.time(), VERSION
+        self.state.pop("update_soon", None)
         self.save()
+
+    def update_due(self) -> bool:
+        """Whether to look for a newer yt-dlp and Deno: UPDATE_EVERY since the last look, or UPDATE_SOON after YouTube
+        degraded this computer (react()), as a newer yt-dlp is what usually mends that."""
+        return time.time() - self.state.get("updated", 0) >= (UPDATE_SOON if self.state.get("update_soon") else UPDATE_EVERY)
+
+    def refresh(self) -> None:
+        """tools() and find_ffmpeg() where they're due (between one task and the next), and yt-dlp's version after."""
+        if self.args.yt_dlp or not self.update_due():
+            return
+        was, soon = getattr(self, "ytdlp_version", None), bool(self.state.get("update_soon"))
+        self.tools()
+        self.find_ffmpeg()
+        self.ytdlp_version = self.run_ytdlp(["--version"], self.home).stdout.strip()
+        if was and self.ytdlp_version != was:
+            log(f"yt-dlp {was} -> {self.ytdlp_version}")
+        elif soon:
+            log(f"no newer yt-dlp than {was} yet: carrying on with it")
 
     def find_ffmpeg(self) -> str | None:
         """ffmpeg for clips (yt-dlp's --download-sections): this computer's, else imageio-ffmpeg's in the venv (tools()
@@ -686,9 +717,15 @@ class Volunteer:
         return BLOCK_HOURS[level]
 
     def react(self, found: list[dict]) -> None:
-        """Say what YouTube's signs were, and rest when it throttles."""
+        """Say what YouTube's signs were, rest when it throttles, and look for a newer yt-dlp soon when it degrades."""
         for x in found:
             log(f"YouTube {x['kind'] if x['kind'] != 'note' else 'warning'}: {x['what']}")
+        if any(x["kind"] == "degraded" for x in found) and not self.args.yt_dlp and not self.state.get("update_soon"):
+            self.state["update_soon"] = True
+            self.save()
+            left = self.state.get("updated", 0) + UPDATE_SOON - time.time()
+            log("looking for a newer yt-dlp " + (f"in {left / 60:.0f} min (one was looked for lately)" if left > 0
+                                                 else "before the next fetch"))
         throttled = [x for x in found if x["kind"] == "throttled"]
         if throttled:
             self.throttled(throttled[0]["what"])
@@ -962,6 +999,8 @@ class Volunteer:
             + (f"it doesn't update itself ({blocked})" if blocked else "it updates itself when the server says to"))
         updates = not blocked and not self.args.once
         while True:
+            self.refresh()      # between one task and the next, busy or not
+            version = self.ytdlp_version
             ready = {cls: self.ready_in(cls) for cls in set(CLASS.values())}
             kinds = [k for k in KINDS if ready[CLASS[k]][0] <= 0 and (k != "clips" or getattr(self, "ffmpeg", None))]   # what may be fetched now
             if not kinds:
@@ -1030,10 +1069,6 @@ class Volunteer:
                 log(f"nothing to fetch now ({r.get('why')}): asking again in {wait / 60:.0f} min")
             self.idle_why = r.get("why")
             self.nap(wait)
-            if time.time() - self.state.get("updated", 0) > 86400:
-                self.tools()
-                self.find_ffmpeg()
-                version = self.ytdlp_version = self.run_ytdlp(["--version"], self.home).stdout.strip()
 
 
 def cookie_args(args) -> list[str]:

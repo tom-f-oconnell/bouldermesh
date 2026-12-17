@@ -1248,8 +1248,8 @@ function render(s){
   if ($('#vol-ck')) $('#vol-ck').addEventListener('toggle', ev => { volChecksOpen = ev.target.open; });
   const tr = vs.trouble;
   $('#vol-trouble').innerHTML = tr ? `<div class="note warn">${tr.degraded} of the ${tr.of} volunteers heard from in the last few hours say YouTube is
-    degrading them, as: ${esc(tr.example || '')}. That's likely YouTube changing something, which a newer yt-dlp usually fixes (volunteers
-    update theirs daily), rather than one address's trouble.</div>` : '';
+    degrading them, as: ${esc(tr.example || '')}. That's likely YouTube changing something, which a newer yt-dlp usually fixes (volunteers'
+    scripts look for one soon after such a sign, and daily anyway), rather than one address's trouble.</div>` : '';
   const shownVol = vs.volunteers.filter(x => showGone.vol || !gone(x.status));
   if (!limitsEditing || volDrawnFor !== limitsEditing) {     // not redrawn while a volunteer's limits are being typed in
     volDrawnFor = limitsEditing;

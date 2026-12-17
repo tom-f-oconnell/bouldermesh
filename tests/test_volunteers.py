@@ -918,6 +918,21 @@ def tools_python():
         v.tools()
         assert "--pre" not in ran[1] and "--force-reinstall" in ran[1] and v.state["installed_channel"] == "stable", ran
         ran.clear()
+        # YouTube degrading it: a newer yt-dlp is looked for UPDATE_SOON after the last look, not a day after (script 20)
+        v.react([{"kind": "note", "what": "nsig extraction failed"}])
+        assert not v.update_due() and "update_soon" not in v.state, "a warning, though it worked: no sooner"
+        v.react([{"kind": "degraded", "what": "nsig extraction failed"}])
+        assert v.state["update_soon"] and not v.update_due(), "looked for one just now"
+        v.state["updated"] = time.time() - bv.UPDATE_SOON - 1
+        assert v.update_due()
+        v.tools()
+        assert len(ran) == 3 and "yt-dlp[default]" in ran[1] and "update_soon" not in v.state and not v.update_due(), ran
+        ran.clear()
+        v.state["updated"] = time.time() - bv.UPDATE_SOON - 1
+        v.tools()
+        assert ran == [] and not v.update_due(), "without that, daily"
+        v.state["updated"] = time.time() - bv.UPDATE_EVERY - 1
+        assert v.update_due()
         _, cmds = tools("t1b", (3, 12), {"ffmpeg": None})
         assert len(cmds) == 5 and cmds[4].endswith("imageio-ffmpeg"), "ffmpeg for clips (script 19), where the computer has none"
         _, cmds = tools("t2", (3, 8), {"python3.13": "/opt/py/python3.13"})
@@ -1119,6 +1134,13 @@ def youtube_health():
     assert {x["kind"] for x in bv.signs(err, failed=False)} == {"note"}, "warnings, though it worked: only notes"
     assert bv.signs("ERROR: unable to download video data: HTTP Error 403: Forbidden", True)[0]["kind"] == "throttled"
     assert bv.signs("ERROR: [youtube] x: Private video", True) == [] and bv.last_error(err) == "ERROR: [youtube] x: Requested format is not available"
+    # a video that needs signing in (as yt-dlp 2026.12.14 says of an age-restricted one): its own trouble, not this
+    # computer's, whatever yt-dlp warned of it (nine such were told as YouTube degrading volunteers, Dec 16-17 2026)
+    gated = ("WARNING: [youtube] x: One or more player clients are being asked to sign in; some (or all) formats may be missing "
+             "without authentication. Use --cookies-from-browser or --cookies for the authentication.\n"
+             "ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate for some users. Use "
+             "--cookies-from-browser or --cookies for the authentication.\n")
+    assert [x["kind"] for x in bv.signs(gated, True)] == ["note"] and bv.FOR_GOOD.search(gated)
     v = bv.Volunteer(type("Args", (), {"home": str(TMP / "health"), "yt_dlp": "x", "server": "https://x.example", "token": "t",
                                        "per_hour": 1, "per_day": 1})())
     assert v.speed(2 * 2**20, 1) == (None, False), "too small to tell"
@@ -1140,8 +1162,8 @@ def youtube_health():
 
     def report(who, status, *found, **more):
         b.want("details", secrets.token_hex(6)[:11], "details", "x")
-        t = b.work(who, "198.51.100.3")["task"]
-        b.finish(who, t["id"], {"status": status, "info": {"duration": 4.0}, "error": more.get("error"),
+        t = b.work(who, more.get("ip", "198.51.100.3"))["task"]
+        b.finish(who, t["id"], {"status": status, "info": {"duration": 4.0}, "error": more.get("error"), "permanent": more.get("permanent"),
                                 "health": {"signs": [{"kind": k, "what": w} for k, w in found], "kbps": more.get("kbps"), "yt_dlp": "2099.01.01",
                                            "pot": more.get("pot")}})
         return b.get(who["id"])
@@ -1208,6 +1230,18 @@ def youtube_health():
     assert (with_pot["tasks"], with_pot["pot_used"], with_pot["pot_failed"]) == (2, 1, 1), with_pot
     assert any(r["volunteer"] == "Ann" and not r["pot"] for r in log["by_version"]), "those before, apart"
     assert log["latest"][0]["pot"].startswith("failed") and log["latest"][0]["health"] == "ok", log["latest"][0]
+    # a video that won't come without signing in, from a script before 20 that called its warning degraded: not this
+    # volunteer's trouble, and nothing told
+    d = b.volunteer(b.add("Dee")["token"])
+    n = len(told)
+    d = report(d, "ok", ip="198.51.100.4")
+    d = report(d, "failed", ("degraded", "One or more player clients are being asked to sign in; some (or all) formats may be "
+                             "missing without authentication"), error="...for tips on effectively exporting YouTube cookies",
+               permanent=True, ip="198.51.100.4")
+    assert d["health"] == "ok" and len(told) == n, (d["health"], told[n:])
+    d = report(d, "failed", ("degraded", "nsig extraction failed"), error="ERROR: [youtube] x: Requested format is not available",
+               ip="198.51.100.4")
+    assert d["health"] == "degraded" and told[n:] == [("Dee", "ok", "degraded")], "a failure that might pass still is"
     # a trial the script can't run (a key or value it doesn't allow): none, and said so
     for bad in ({"name": "x", "player_client": "mweb --exec rm"}, {"name": "x", "format": "b"}, {"name": "x y", "player_client": "mweb"}, "mweb"):
         v.take_trial(bad)
