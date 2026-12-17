@@ -1971,7 +1971,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (tmp / "work" / "dense" / "images" / "a.jpg").write_bytes(b"j" * 1000)
     (tmp / "work" / "InterfaceCOLMAP-1.log").write_text("said\n")
     (tmp / "work" / "big.bin").write_bytes(b"b" * 3000)
-    said, was = [], (pipeline.KIT_DIR, pipeline.KIT_FILE_MB, pipeline.KIT_MOST)
+    said, was = [], (pipeline.KIT_DIR, pipeline.KIT_FILE_MB, pipeline.KIT_MOST, pipeline.KIT_MB)
     try:
         pipeline.KIT_DIR, pipeline.KIT_FILE_MB, pipeline.KIT_MOST = None, 2000 / 2**20, 2
         assert pipeline.failure_kit(["InterfaceCOLMAP", "-i", "dense"], tmp / "work", 1, said.append) is None, "only where a job keeps them"
@@ -1987,7 +1987,14 @@ with tempfile.TemporaryDirectory() as tmp:
         assert said and "2 of 4 files" in said[-1], said
         pipeline.failure_kit(cmd, tmp / "work", 1, said.append)
         assert pipeline.failure_kit(cmd, tmp / "work", 1, said.append) is None and len(list((tmp / "failed").glob("*.tar"))) <= 2, "KIT_MOST at most"
+        # with room for one more file than its logs, what's in the folder it was given beats a smaller one beside it
+        # (fe94f2a870ae's kit kept models set aside in work/, not dense/sparse's, Dec 17)
+        (tmp / "work" / "aside.bin").write_bytes(b"s" * 500)
+        pipeline.KIT_DIR, pipeline.KIT_MB = tmp / "failed-2", 1200 / 2**20
+        with tarfile.open(pipeline.failure_kit(cmd, tmp / "work", 1, said.append)) as t:
+            names = t.getnames()
+        assert len(names) == 3 and names[2].endswith("sparse/points3D.bin"), names
     finally:
-        pipeline.KIT_DIR, pipeline.KIT_FILE_MB, pipeline.KIT_MOST = was
+        pipeline.KIT_DIR, pipeline.KIT_FILE_MB, pipeline.KIT_MOST, pipeline.KIT_MB = was
 print("failed tools' kits OK")
 print("ALL PIPELINE TESTS PASSED")

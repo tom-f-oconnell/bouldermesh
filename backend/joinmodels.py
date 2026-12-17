@@ -829,13 +829,36 @@ def _lines(path: Path) -> list[str]:
     return [l for l in path.read_text().split("\n") if not l.startswith("#")]
 
 
-def merge(a_path: Path, b_path: Path, sim: Sim, out: Path, db: Path | None, tmp: Path) -> dict:
-    """Model B moved into A's frame by the similarity and both written to `out` as one model: B's points numbered past
-    A's, its copy of any photo A places too left out, and each camera both use given a number of its own for B's photos
-    (each model refined that lens for itself), in the database too, so that the two agree.
+def moved_points(lines: list[str], drop: set[int], shift: int) -> tuple[list[str], int]:
+    """B's points (rows of its points3D.txt) as the joined model has them: numbered `shift` past A's, without their
+    observations in B's photos that are left out (`drop`), and without the points seen in none but those. OpenMVS's
+    InterfaceCOLMAP refuses a whole model at a point no photo sees, exiting 1 without a word: every tie join of a model
+    sharing photos with the largest failed so (22ee93ced2a3, 4c88ec6f3e00 and fe94f2a870ae, Dec 11-17, 2026).
 
     Returns:
-        {photos, points, cameras_cloned: {B's camera: its new number}, dropped (photos of B's that A places)}.
+        (the rows kept, how many points were left out).
+    """
+    rows, unseen = [], 0
+    for l in lines:
+        if l:
+            f = l.split()
+            track = [(f[j], f[j + 1]) for j in range(8, len(f) - 1, 2) if int(f[j]) not in drop]
+            if not track:
+                unseen += 1
+                continue
+            rows.append(" ".join([str(int(f[0]) + shift)] + f[1:8] + [x for pair in track for x in pair]))
+    return rows, unseen
+
+
+def merge(a_path: Path, b_path: Path, sim: Sim, out: Path, db: Path | None, tmp: Path) -> dict:
+    """Model B moved into A's frame by the similarity and both written to `out` as one model: B's points numbered past
+    A's, its copy of any photo A places too left out (and its points seen in no other: moved_points()), and each camera
+    both use given a number of its own for B's photos (each model refined that lens for itself), in the database too,
+    so that the two agree.
+
+    Returns:
+        {photos, points, cameras_cloned: {B's camera: its new number}, dropped (photos of B's that A places), unseen
+        (B's points seen only in those, left out)}.
     """
     import numpy as np
     import pycolmap
@@ -889,13 +912,8 @@ def merge(a_path: Path, b_path: Path, sim: Sim, out: Path, db: Path | None, tmp:
                 p[j] = str(int(p[j]) + shift)
         imgs.append(" ".join(p))
     (tmp / "ab" / "images.txt").write_text("\n".join(imgs) + "\n")
-    pts = [l for l in _lines(tmp / "a" / "points3D.txt") if l]
-    for l in _lines(tmp / "b" / "points3D.txt"):
-        if l:
-            f = l.split()
-            f[0] = str(int(f[0]) + shift)
-            track = [(f[j], f[j + 1]) for j in range(8, len(f) - 1, 2) if int(f[j]) not in drop]
-            pts.append(" ".join(f[:8] + [x for pair in track for x in pair]))
+    moved, unseen = moved_points(_lines(tmp / "b" / "points3D.txt"), drop, shift)
+    pts = [l for l in _lines(tmp / "a" / "points3D.txt") if l] + moved
     (tmp / "ab" / "points3D.txt").write_text("\n".join(pts) + "\n")
     both = pycolmap.Reconstruction(str(tmp / "ab"))
     want = {A.image(i).name: A.image(i).projection_center() for i in A.reg_image_ids()}
@@ -925,7 +943,7 @@ def merge(a_path: Path, b_path: Path, sim: Sim, out: Path, db: Path | None, tmp:
             con.close()
     shutil.rmtree(tmp, ignore_errors=True)
     return {"photos": both.num_reg_images(), "points": both.num_points3D(), "cameras_cloned": {str(k): v for k, v in clone.items()},
-            "dropped": sorted(B.image(i).name for i in drop)}
+            "dropped": sorted(B.image(i).name for i in drop), "unseen": unseen}
 
 
 def photo_errors(rec) -> tuple[float, int]:
@@ -1085,7 +1103,8 @@ def join(sparse: Path, db: Path, images: Path, work: Path, log: Log, cloud_of: C
     """Join to the largest model in sparse/ each other one that can be (MODEL_LEAST photos or more, MODELS_MOST of
     them, largest first; each against what's joined so far), leaving sparse/joined in place of those joined (set aside
     in work/joined-from) and the rest as they were. One sharing SHARED_LEAST photos with it is merged by COLMAP and
-    adjusted (merge_shared()); else, or if that's no good, it's tied across the gap and moved rigidly (join_pair()).
+    adjusted (merge_shared()); else, or if that's no good, it's tied across the gap and moved rigidly (join_pair()),
+    unless the largest places every photo of it already: merge() would add none of its photos, nor so its points.
 
     Args:
         cloud_of: gives a model's dense points (n, 3) in its own frame, or None if it can't: for the surfaces' fit.
@@ -1142,7 +1161,8 @@ def join(sparse: Path, db: Path, images: Path, work: Path, log: Log, cloud_of: C
         entry: dict = {"name": m.name, "photos": n, "joined": False}
         record["models"].append(entry)
         try:
-            both = len(_names(main) & _names(m))
+            ours, theirs = _names(main), _names(m)
+            both = len(ours & theirs)
             if both >= SHARED_LEAST and colmap and run:
                 log(f"join: the model of {n} photos shares {both} with the largest: merging them by those, and adjusting the whole")
                 good, said = merge_shared(main, m, db, work / "join-merged", colmap, run, threads)
@@ -1155,8 +1175,13 @@ def join(sparse: Path, db: Path, images: Path, work: Path, log: Log, cloud_of: C
                         f"{said['error']:.2f} px off after adjusting ({max(said['error_before']):.2f} before, apart); now {said['photos']} photos "
                         "in one model")
                     continue
-                log(f"join: merging by the shared photos was no good ({said['why']}): trying to tie the two as they are")
+                log(f"join: merging by the shared photos was no good ({said['why']})"
+                    + (": trying to tie the two as they are" if theirs - ours else ""))
                 shutil.rmtree(work / "join-merged", ignore_errors=True)
+            if not theirs - ours:
+                entry["why"] = "the largest places every photo of it already: tied as it is, it would add none"
+                log(f"join: the model of {n} photos is left apart: {entry['why']}")
+                continue
             why = matcher_available()
             if why:
                 entry["why"] = f"the matcher can't run here: {why}"

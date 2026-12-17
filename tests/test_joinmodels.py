@@ -194,6 +194,13 @@ assert J.could_join({**models, "models": [models["models"][0], {"name": "1", "ph
 assert J.could_join(None, None) == 0 and J.could_join({"models": []}, None) == 0
 assert J.enabled() and (J.available() is None or isinstance(J.available(), str))
 
+# --- B's points as the joined model has them: numbered past A's, without their observations in B's photos left out
+# (A places them), and none seen only in those: OpenMVS refuses a model with a point no photo sees (4c88ec6f3e00)
+rows = ["", "1 0.1 0.2 0.3 10 20 30 0.5 4 7 6 2", "2 1 1 1 0 0 0 0.1 4 3 5 9", "3 2 2 2 0 0 0 0.2 6 0 7 1"]
+assert J.moved_points(rows, {4, 5}, 100) == (["101 0.1 0.2 0.3 10 20 30 0.5 6 2", "103 2 2 2 0 0 0 0.2 6 0 7 1"], 1)
+assert J.moved_points(rows, set(), 1) == (["2 0.1 0.2 0.3 10 20 30 0.5 4 7 6 2", "3 1 1 1 0 0 0 0.1 4 3 5 9", "4 2 2 2 0 0 0 0.2 6 0 7 1"], 0)
+print("the other model's points OK")
+
 # --- the step's bookkeeping: what's tried, what's set aside and put back, with the join itself stood in for
 import json  # noqa: E402
 import struct  # noqa: E402
@@ -319,6 +326,17 @@ with tempfile.TemporaryDirectory() as tmp:
     J.restore(sparse, work)
     rec = J.join(sparse, work / "db", work / "photos", work, logged.append)      # no COLMAP given: tied as they are
     assert tried[0] == ("0", "1") and "shared" not in rec["models"][0]
+
+    # a model every photo of which the largest places already: merged by COLMAP if that's good, but never tied as it
+    # is, which would add none of its photos (fe94f2a870ae: four such, each tied, Dec 17)
+    tried.clear()
+    J.restore(sparse, work)
+    J._names = lambda m: {f"s{i}" for i in range(6)} | ({"x"} if m.name == "2" else set())
+    rec = J.join(sparse, work / "db", work / "photos", work, logged.append, colmap="colmap", run=lambda cmd: None)
+    assert tried == [("0", "2")] and rec["joined"] == [] and "shared" in rec["models"][0], (tried, rec)
+    assert rec["models"][0]["why"].startswith("the largest places every photo of it already"), rec
+    assert any(l.startswith("join: merging by the shared photos was no good") and not l.endswith("as they are") for l in logged), logged
+    assert sorted(p.name for p in sparse.iterdir()) == ["0", "1", "2", "3"] and not (work / "join-merged").exists()
 J.Matcher, J.join_pair, J.merge, J.available, J.matcher_available, J._names, J.merge_shared = real
 print("the step's bookkeeping OK")
 print("ALL JOIN TESTS PASSED")

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Points sitting almost on a camera that sees them dropped from a COLMAP model before OpenMVS densifies it
 (pipeline.drop_near_points()): such a point made DensifyPointCloud scale a neighbouring photo up hundreds of times, and
-ask OpenCV for tens of gigabytes (4e9af1321725, Dec 3, 2026). Offline: a made-up model of three cameras.
+ask OpenCV for tens of gigabytes (4e9af1321725, Dec 3, 2026). And points no photo sees (pipeline.drop_unseen_points()),
+at which InterfaceCOLMAP refuses the whole model (4c88ec6f3e00, Dec 14). Offline: a made-up model of three cameras.
 
     ./venv/bin/python tests/test_near_points.py
 """
@@ -77,4 +78,21 @@ with tempfile.TemporaryDirectory() as td:
     (d / "images.bin").write_bytes(b"\1")
     assert pipeline.drop_near_points(d, said.append) == 0 and "couldn't be read" in said[0], said
     print("nothing to drop, or unreadable: left as it is OK")
+
+    # a point with an empty track: InterfaceCOLMAP stops at it and exits 1 without a word; dropped before it's given
+    # the model, which the photos' observations don't name
+    write_model(d, good[:5] + [(30, (0.0, 0.0, 5.0), [])] + good[5:8] + [(31, (1.0, 0.0, 5.0), [])])
+    said.clear()
+    assert pipeline.drop_unseen_points(d, said.append) == 2 and "2 of 10 dropped" in said[0], said
+    ids, refs = read_model(d)
+    assert ids == list(range(1, 9)) and all(30 not in r and 31 not in r for r in refs.values()), (ids, refs)
+    said.clear()
+    assert pipeline.drop_unseen_points(d, said.append) == 0 and not said, "none left: untouched"
+    (d / "points3D.bin").write_bytes(struct.pack("<Q", 3) + bytes(20))
+    assert pipeline.drop_unseen_points(d, said.append) == 0 and "couldn't be read" in said[0], said
+    assert (d / "points3D.bin").stat().st_size == 28, "left as it is"
+    (d / "points3D.bin").unlink()
+    said.clear()
+    assert pipeline.drop_unseen_points(d, said.append) == 0 and not said, "tidied to text: nothing to do"
+    print("points no photo sees dropped OK")
 print("ALL NEAR POINTS TESTS PASSED")

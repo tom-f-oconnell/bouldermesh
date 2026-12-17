@@ -715,9 +715,12 @@ KIT_SKIP = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".dmap", ".mp4", 
 
 def failure_kit(cmd: list[str], cwd: Path, code: int, log: Log) -> Path | None:
     """Keep in KIT_DIR, as a tar, what a failed tool was given: the files in its folder and in those its arguments name
-    (three folders deep), but photos, video and depth maps, and none over KIT_FILE_MB, its own logs (*.log) first and
-    then the smallest, to KIT_MB in all; and kit.json, its command and every file there with its size, kept or not.
-    None where there's no KIT_DIR, already KIT_MOST kits, or nothing could be kept (said, never raised)."""
+    (three folders deep), but photos, video and depth maps, and none over KIT_FILE_MB, its own logs (*.log) first, then
+    what's in the files and folders its arguments name other than its own folder (or one holding it), then the
+    smallest, to KIT_MB in all; and kit.json, its command and every file there with its size, kept or not. (By size
+    alone, fe94f2a870ae's kit for InterfaceCOLMAP kept the set-aside models of the work folder and not dense/sparse's
+    images.bin and points3D.bin, Dec 17, 2026.) None where there's no KIT_DIR, already KIT_MOST kits, or nothing could
+    be kept (said, never raised)."""
     if KIT_DIR is None:
         return None
     try:
@@ -740,7 +743,8 @@ def failure_kit(cmd: list[str], cwd: Path, code: int, log: Log) -> Path | None:
                 listed.append([str(p), size])
                 if p.suffix.lower() not in KIT_SKIP and size <= KIT_FILE_MB * 2**20:
                     files.append((p, size))
-        files.sort(key=lambda f: (f[0].suffix != ".log", f[1]))
+        named = [r.resolve() for r in roots[1:] if r.exists() and r.resolve() not in (cwd.resolve(), *cwd.resolve().parents)]
+        files.sort(key=lambda f: (f[0].suffix != ".log", not any(f[0].resolve().is_relative_to(r) for r in named), f[1]))
         kept, total = [], 0
         for p, size in files:
             if total + size <= KIT_MB * 2**20:
@@ -1023,6 +1027,37 @@ def drop_near_points(model: Path, log: Log) -> int:
     log(f"points near cameras: {len(near)} of {len(points)} dropped, each closer to a camera that sees it than "
         f"{NEAR_POINT:g} of that camera's median depth (or behind it), which OpenMVS would take as a view hundreds of times nearer")
     return len(near)
+
+
+def drop_unseen_points(model: Path, log: Log) -> int:
+    """Drop from a COLMAP binary model the points no photo sees (an empty track): OpenMVS's InterfaceCOLMAP refuses the
+    whole model at the first, exiting 1 without a word. Tie joins of models sharing photos left such points
+    (joinmodels.moved_points(), Dec 11-17, 2026). Returns how many were dropped (0, and the model untouched, if none or
+    it can't be read)."""
+    path = model / "points3D.bin"
+    if not path.exists():       # tidied to text already (openmvs_ready_model())
+        return 0
+    try:
+        data = path.read_bytes()
+        count, at, kept = struct.unpack_from("<Q", data)[0], 8, []
+        for _ in range(count):
+            n = struct.unpack_from("<Q", data, at + 43)[0]
+            end = at + 51 + 8 * n
+            if end > len(data):
+                raise ValueError("it ends partway through a point")
+            if n:
+                kept.append(data[at:end])
+            at = end
+    except (OSError, struct.error, ValueError) as e:
+        log(f"points no photo sees: the model couldn't be read ({type(e).__name__}: {e}); left as it is")
+        return 0
+    if len(kept) == count:
+        return 0
+    part = path.with_name(path.name + ".part")
+    part.write_bytes(struct.pack("<Q", len(kept)) + b"".join(kept))
+    part.replace(path)
+    log(f"points no photo sees: {count - len(kept)} of {count} dropped, as OpenMVS refuses a model with any")
+    return count - len(kept)
 
 
 def _densify(densify: list[str], work: Path, log: Log, tracker: Tracker, use_gpu: bool) -> None:
@@ -3017,8 +3052,10 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
 # without COLMAP/OpenMVS). Clearly labelled as a demo in the job log.
 # --------------------------------------------------------------------------
 def import_scene(dense: Path, work: Path, log: Log) -> None:
-    """OpenMVS's InterfaceCOLMAP on an undistorted model (dense/), into work/scene.mvs; once more from the model tidied
-    for it (openmvs_ready_model()) if it fails on something there it can't take."""
+    """OpenMVS's InterfaceCOLMAP on an undistorted model (dense/), into work/scene.mvs, its points no photo sees
+    dropped first (drop_unseen_points()); once more from the model tidied for it (openmvs_ready_model()) if it fails on
+    something there it can't take."""
+    drop_unseen_points(dense / "sparse", log)
     imp = [_mvs("InterfaceCOLMAP"), "-i", str(dense), "-o", "scene.mvs", "--image-folder", str(dense / "images"), "-w", str(work)]
     try:
         _run(imp, work, log)
