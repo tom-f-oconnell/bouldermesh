@@ -250,6 +250,12 @@ MVS24_MESH = ["--crop-to-roi", "0", "--min-point-distance", "2.5"]
 # ("lids over cavities", --max-edge-scale 2), which on rock tears real surface out: off, as 2.4.0 had none
 # (experiments/openmvs-develop/README.md).
 MVS_DEV_MESH = ["--max-edge-scale", "0"]
+# DensifyPointCloud takes a scene whose cameras lie along a line for a tower (--tower-mode 4, the default): it picks the
+# photos' neighbours from a cylinder of made-up points about that line (as if Z-up, in metres), and adds those points to
+# the sparse cloud it keeps in scene_dense.mvs, with normals where the rest have none, which develop's loader refuses
+# ("point attributes have different lengths"), so ReconstructMesh stopped (Mystical Vibrations, Dec 17, 2026; 2.4.0
+# read past them). Rock is no tower: those neighbours gave its 92 photos 467k dense points, and 1.68M without.
+MVS_DEV_DENSIFY = ["--tower-mode", "0"]
 
 
 class IncompleteOutput(RuntimeError):
@@ -611,7 +617,8 @@ def write_record(work: Path, out_dir: Path, texture: dict | None) -> dict:
            "features": {**features_record(read(work / EXTRACT_FILE), how, read(work / FALLBACKS_FILE) or []),
                         "gpu_sift": GPU_SIFT, "least": PLAIN_SIFT_LEAST},
            "mapper": how.get("mapper"), "lenses": lenses_record(work), "vggt_skipped": next((f["why"] for f in read(work / FALLBACKS_FILE) or []
-                                                               if f.get("step") == VGGT_SKIPPED), None), "dense": _mvs24(MVS24_DENSIFY), 
+                                                               if f.get("step") == VGGT_SKIPPED), None),
+           "dense": _mvs24(MVS24_DENSIFY) + (MVS_DEV_DENSIFY if mvs_develop() else []),
            "neighbours_given": len((work / neighbours.FILE).read_text().splitlines()) if (work / neighbours.FILE).exists() else 0, "mesh": _mvs24(MVS24_MESH) + (MVS_DEV_MESH if mvs_develop() else []), "texture": texture}
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1471,7 +1478,8 @@ def _cloud_alone(model: Path, images: Path, work: Path, log: Log, use_gpu: bool)
         if model_points(dense / "sparse") == 0:
             return None
         import_scene(dense, aside, log)
-        _densify(["scene.mvs", "-w", str(aside), "--resolution-level", "2", *mvs_threads(), *_mvs24(MVS24_DENSIFY)], aside, log,
+        _densify(["scene.mvs", "-w", str(aside), "--resolution-level", "2", *mvs_threads(), *_mvs24(MVS24_DENSIFY),
+                 *(MVS_DEV_DENSIFY if mvs_develop() else [])], aside, log,
                  Tracker([]), use_gpu)
         order = neighbours.order(aside / "scene.mvs", [c["name"] for c in orientation.read_cameras(dense / "sparse")])
         if order is None or not (aside / "scene_dense.ply").exists():
@@ -2965,7 +2973,8 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
         _finish(work, "import")
 
     densify = ["scene.mvs", "-w", str(work), "--resolution-level", "2", *mask_args, *mvs_threads(),
-               *(["--mask-path", str(dense / "images")] if mask_args else []), *_mvs24(MVS24_DENSIFY)]
+               *(["--mask-path", str(dense / "images")] if mask_args else []), *_mvs24(MVS24_DENSIFY),
+               *(MVS_DEV_DENSIFY if mvs_develop() else [])]
     if not _finished(work, "dense"):
         log("== OpenMVS: densify")
         tracker.update("dense")

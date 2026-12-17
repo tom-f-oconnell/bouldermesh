@@ -675,7 +675,8 @@ def _mvs_args(name: str) -> list[str]:
     defaults otherwise guess a region of interest and crop to it (roicrop.py)."""
     try:
         import pipeline
-        return pipeline._mvs24(getattr(pipeline, name)) + (pipeline.MVS_DEV_MESH if name == "MVS24_MESH" and pipeline.mvs_develop() else [])
+        dev = {"MVS24_DENSIFY": pipeline.MVS_DEV_DENSIFY, "MVS24_MESH": pipeline.MVS_DEV_MESH}.get(name, [])
+        return pipeline._mvs24(getattr(pipeline, name)) + (dev if pipeline.mvs_develop() else [])
     except Exception:   # noqa: BLE001 - where pipeline.py can't be imported: OpenMVS's defaults
         return []
 

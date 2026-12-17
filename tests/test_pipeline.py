@@ -735,6 +735,13 @@ pipeline.mvs_develop = lambda: True
 runs, _, _ = dense_cmds(17000)
 assert runs[0][-2:] == ["--gpu-device", "-1"], runs
 assert "--patch-packing-heuristic" not in pipeline.texture_args(_none, _none, [], faces=pipeline.FAST_PACK_FACES)
+# and no tower of made-up points in a scene whose cameras lie along a line: its scene_dense.mvs is one ReconstructMesh
+# refuses (MVS_DEV_DENSIFY); hold close-ups are densified alike
+assert runs[0].count("--tower-mode") == 1 and runs[0][runs[0].index("--tower-mode") + 1] == "0", runs
+import holddetail  # noqa: E402
+assert holddetail._mvs_args("MVS24_DENSIFY")[-2:] == ["--tower-mode", "0"] and "--tower-mode" not in holddetail._mvs_args("MVS24_MESH")
+pipeline.mvs_develop = lambda: False
+assert "--tower-mode" not in dense_cmds(17000)[0][0], "2.4.0 as it was"
 pipeline.mvs_develop = saved_dev
 import struct  # noqa: E402
 _gj = json.dumps({"asset": {"version": "2.0"}, "nodes": [{"matrix": [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1], "mesh": 0}],
