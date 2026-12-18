@@ -230,7 +230,9 @@ try:
     assert (row["redo"], row["old_rerun"]) == ("rebuild", 1) and "collapsed" in row["note"], row
     print("meshes that placed photos collapsed, placed again OK")
     # a model too big to read here: its model check's count, made where the mesh was, is taken (The Crack's, Dec 17)
-    for mid, check in (("bigok", {"v": 3, "collapsed": 0}), ("bigbad", {"v": 3, "collapsed": 4}), ("bigold", {"v": 2}), ("bignone", None)):
+    now = modelcheck.COLLAPSED_SINCE
+    for mid, check in (("bigok", {"v": now, "collapsed": 0}), ("bigbad", {"v": now, "collapsed": 4}), ("bigold", {"v": now - 1, "collapsed": 0}),
+                       ("bignone", None)):
         mesh(mid)
         if check:
             modelcheck.save(server.MESHES / mid, check)

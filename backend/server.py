@@ -8756,7 +8756,8 @@ def roi_existing_meshes() -> int:
     return n
 
 
-COLLAPSED_CHECK = 1     # the version of the look for cameras placed collapsed kept in inputs.json ("collapsed")
+COLLAPSED_CHECK = 2     # the version of the look for cameras placed collapsed kept in inputs.json ("collapsed"); 2: blocks
+# collapsed with most of a model's cameras too (modelcheck.COLLAPSED_WIDE_GAP: the Israil boulder's, Dec 2026)
 _collapsed_scan = {"state": "waiting", "done": 0, "of": None}    # collapsed_existing_meshes() as it goes, for the admin page
 _records_state = {"state": "waiting"}   # startup_records(): the admin page's tiers wait for it
 
@@ -8928,7 +8929,7 @@ def collapsed_existing_meshes() -> int:
         # how many its model check counted, where the mesh was made, of the same model: what reading it here finds (426
         # of 426 meshes, Dec 17, 2026), which The Crack's 922 photos needed ~3.4 GB for, refused at every start
         check = modelcheck.load(d) or {}
-        counted = check.get("collapsed") if (check.get("v") or 0) >= 3 else None
+        counted = check.get("collapsed") if (check.get("v") or 0) >= modelcheck.COLLAPSED_SINCE else None
         try:
             gone = [] if counted == 0 else modelcheck.collapsed_kept(d) or []
         except MemoryError as e:

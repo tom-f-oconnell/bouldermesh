@@ -200,6 +200,22 @@ with tempfile.TemporaryDirectory() as tmp:
     far = [(np.eye(3), np.array([0.0, 0.0, 5.0 + i % 3]), 1000.0) for i in range(11)] + [(np.eye(3), np.array([0.0, 0.0, 400.0]), 1000.0)]
     write_model(tmp / "far" / "model", far)
     assert modelcheck.collapsed(tmp / "far" / "model") == [], "a photo from far off isn't the usual"
+    # most of a model collapsed, a seventh of it above a gap no photos of one rock span (the Israil boulder's, Dec 17):
+    # theirs is the usual; above a narrower gap it's as before; and a few far off past a wide one don't set it
+    def depths(above, below):
+        return [(np.eye(3), np.array([0.0, 0.0, d]), 1000.0) for d in above + below]
+    wide = depths([5.0 + i for i in range(7)], [0.001 + 0.0001 * i for i in range(43)])
+    write_model(tmp / "wide" / "model", wide)
+    assert modelcheck.collapsed(tmp / "wide" / "model") == [f"p{i:02d}.jpg" for i in range(7, 50)]
+    for name in ("wide", "collapsed", "most", "far"):     # the server's lighter reading: the same depths
+        light, full = modelcheck.camera_depths(tmp / name / "model"), modelcheck.read_model(tmp / name / "model")[0]
+        assert {n: c["depth"] for n, c in light.items()} == {n: c["depth"] for n, c in full.items()}, name
+    write_model(tmp / "narrow" / "model", depths([5.0 + i for i in range(7)], [0.05 + 0.001 * i for i in range(43)]))
+    assert modelcheck.collapsed(tmp / "narrow" / "model") == [], "a 100-fold gap: a seventh above isn't enough"
+    write_model(tmp / "few" / "model", depths([3000.0 + i for i in range(4)], [5.0 + 0.1 * i for i in range(26)]))
+    assert modelcheck.collapsed(tmp / "few" / "model") == [], "four photos placed far off don't set it, past any gap"
+    write_model(tmp / "tenth" / "model", depths([3000.0 + i for i in range(5)], [5.0 + 0.1 * i for i in range(55)]))
+    assert modelcheck.collapsed(tmp / "tenth" / "model") == [], "nor do five, under a tenth"
     write_model(tmp / "apart" / "model", flat[:10])
     m = tmp / "apart" / "model"
     assert modelcheck.collapsed(m) == [], "none, all at their depths"

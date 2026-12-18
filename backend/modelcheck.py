@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 import sqlite3
 import struct
 import tempfile
@@ -35,7 +36,9 @@ import time
 from pathlib import Path
 
 FILE = "check.json"
-VERSION = 3     # 2: a model split into groups that disagree fails ("split"); 3: one with cameras placed collapsed fails
+VERSION = 4     # 2: a model split into groups that disagree fails ("split"); 3: one with cameras placed collapsed fails;
+# 4: a block collapsed with most of its cameras is found where fewer are above it, past a wide gap (COLLAPSED_WIDE_GAP)
+COLLAPSED_SINCE = 4     # the version since which a check's "collapsed" is collapsed_names() as it is now
 MAX_IMAGE_ID = 2147483647   # COLMAP's pair_id is this times the smaller image id, plus the larger
 MIN_INLIERS = 20            # the pairs the mapper itself goes by (the app's min_num_matches)
 UNTIED = 15                 # a camera seeing fewer of the model's points than this isn't tied to it
@@ -87,13 +90,7 @@ def read_model(model: Path) -> tuple[dict[str, dict], list[float], float]:
     depth of the points it sees, or None}), its points' reprojection errors, and its mean track length. COLMAP 4's extra
     files (rigs.bin, frames.bin) aren't needed."""
     import numpy as np
-    lenses = {}
-    with open(model / "cameras.bin", "rb") as f:
-        for _ in range(struct.unpack("<Q", f.read(8))[0]):
-            cid, mid = struct.unpack("<ii", f.read(8))
-            w, h = struct.unpack("<QQ", f.read(16))
-            p = struct.unpack(f"<{NUM_PARAMS[mid]}d", f.read(8 * NUM_PARAMS[mid]))
-            lenses[cid] = ((p[0], p[1], p[2]) if mid in (0, 2, 3) else ((p[0] + p[1]) / 2, p[2], p[3])) + (w, h)
+    lenses = _lenses(model)
     errs, lens, ids, xyz = [], [], [], []
     with open(model / "points3D.bin", "rb") as f:
         for _ in range(struct.unpack("<Q", f.read(8))[0]):
@@ -106,6 +103,25 @@ def read_model(model: Path) -> tuple[dict[str, dict], list[float], float]:
             ids.append(pid)
             xyz.append((x, y, z))
     ids_a, xyz_a = np.asarray(ids, np.int64), np.asarray(xyz, float).reshape(-1, 3)
+    del ids, xyz
+    return _cameras(model, lenses, ids_a, xyz_a), errs, (sum(lens) / len(lens) if lens else 0.0)
+
+
+def _lenses(model: Path) -> dict[int, tuple]:
+    """A binary model's cameras.bin: (f, cx, cy, w, h) by camera id."""
+    lenses = {}
+    with open(model / "cameras.bin", "rb") as f:
+        for _ in range(struct.unpack("<Q", f.read(8))[0]):
+            cid, mid = struct.unpack("<ii", f.read(8))
+            w, h = struct.unpack("<QQ", f.read(16))
+            p = struct.unpack(f"<{NUM_PARAMS[mid]}d", f.read(8 * NUM_PARAMS[mid]))
+            lenses[cid] = ((p[0], p[1], p[2]) if mid in (0, 2, 3) else ((p[0] + p[1]) / 2, p[2], p[3])) + (w, h)
+    return lenses
+
+
+def _cameras(model: Path, lenses: dict[int, tuple], ids_a, xyz_a) -> dict[str, dict]:
+    """read_model()'s cameras, from images.bin and its points' ids and positions."""
+    import numpy as np
     order = np.argsort(ids_a)
     ids_a, xyz_a = ids_a[order], xyz_a[order]
     cams = {}
@@ -129,7 +145,24 @@ def read_model(model: Path) -> tuple[dict[str, dict], list[float], float]:
             depth = float(np.median((xyz_a[at] @ R.T + np.asarray(v[5:8]))[:, 2])) if len(at) else None
             fl, cx, cy, wd, ht = lenses[v[8]]
             cams[name.decode()] = {"R": R, "f": fl, "cx": cx, "cy": cy, "w": wd, "h": ht, "seen": int(len(seen)), "depth": depth}
-    return cams, errs, (sum(lens) / len(lens) if lens else 0.0)
+    return cams
+
+
+def camera_depths(model: Path) -> dict[str, dict]:
+    """read_model()'s cameras alone, its points held as two arrays rather than a Python object or more each: a third
+    of its memory (READ_DEPTHS_TIMES), for collapsed_kept() on the server."""
+    from array import array
+
+    import numpy as np
+    data = (model / "points3D.bin").read_bytes()
+    ids, xyz, off = array("q"), array("d"), 8
+    for _ in range(struct.unpack_from("<Q", data)[0]):
+        pid, x, y, z = struct.unpack_from("<Q3d", data, off)
+        ids.append(pid)
+        xyz.extend((x, y, z))
+        off += 51 + 8 * struct.unpack_from("<Q", data, off + 43)[0]
+    del data
+    return _cameras(model, _lenses(model), np.frombuffer(ids, np.int64), np.frombuffer(xyz, float).reshape(-1, 3))
 
 
 def photo_points(model: Path) -> dict[str, set[int]]:
@@ -348,20 +381,27 @@ def of_mesh(mesh_dir: Path, write: bool = False) -> dict | None:
 
 
 COLLAPSED_ABOVE_LEAST = 0.2    # the share of cameras above a collapsed block's gap in depth for theirs to be the usual
+# and above a gap this many times over, which no photos of one rock span, this share and number of them: the Israil
+# boulder's model had 168 of its 213 cameras collapsed (median depth 0.002 against 21), and 42 (19.7%) above a 596-fold
+# gap, so the collapsed were taken for the usual, and a speck of 2.5 cm held 14% of its mesh (Dec 17, 2026)
+COLLAPSED_WIDE_GAP, COLLAPSED_ABOVE_WIDE, COLLAPSED_ABOVE_FEWEST = 300, 0.1, 5
 
 
 def collapsed_names(cams: dict[str, dict]) -> list[str]:
     """The cameras read_model() read that were placed collapsed: their depth under COLLAPSED_BELOW of the usual. That's
     the median over the cameras, or, where depths fall apart by more than 1 / COLLAPSED_BELOW at one place with at least
-    COLLAPSED_ABOVE_LEAST of the cameras above it, theirs: a block collapsed may hold half its cameras (Swing Dance
-    Boulder's held 72 of 151), and one photo taken from far off (a long lens from across a valley) mustn't set it."""
+    COLLAPSED_ABOVE_LEAST of the cameras above it (COLLAPSED_ABOVE_WIDE, past COLLAPSED_WIDE_GAP), theirs: a block
+    collapsed may hold half its cameras (Swing Dance Boulder's held 72 of 151), or most (the Israil boulder's, 168 of
+    213), and one photo taken from far off (a long lens from across a valley) mustn't set it."""
     depths = {n: c["depth"] for n, c in cams.items() if c.get("depth") is not None and c["depth"] > 0}
     if len(depths) < 3:
         return []
     ds = sorted(depths.values())
     usual = ds[len(ds) // 2]
     gap, at = max((math.log10(ds[i + 1] / ds[i]), i) for i in range(len(ds) - 1))
-    if gap >= -math.log10(COLLAPSED_BELOW) and len(ds) - at - 1 >= COLLAPSED_ABOVE_LEAST * len(ds):
+    above = len(ds) - at - 1
+    if gap >= -math.log10(COLLAPSED_BELOW) and (above >= COLLAPSED_ABOVE_LEAST * len(ds) or gap >= math.log10(COLLAPSED_WIDE_GAP)
+                                                and above >= max(COLLAPSED_ABOVE_WIDE * len(ds), COLLAPSED_ABOVE_FEWEST)):
         above = ds[at + 1:]
         usual = above[len(above) // 2]
     return sorted(n for n, d in depths.items() if d < COLLAPSED_BELOW * usual)
@@ -373,6 +413,7 @@ def collapsed(model: Path) -> list[str]:
 
 
 READ_MODEL_TIMES = 12   # read_model()'s memory, as times its images.bin and points3D.bin (Python objects for each point)
+READ_DEPTHS_TIMES = 3   # camera_depths()'s: the file, its points' arrays, and their sorted copies
 
 
 def collapsed_kept(mesh_dir: Path) -> list[str] | None:
@@ -385,10 +426,11 @@ def collapsed_kept(mesh_dir: Path) -> list[str] | None:
     with tempfile.TemporaryDirectory() as d, tarfile.open(path, "r:gz") as tar:
         import meshclean
         free, size = meshclean.memory_free(), sum(tar.getmember(f"model/{n}").size for n in ("images.bin", "points3D.bin"))
-        if free is not None and size * READ_MODEL_TIMES > 0.7 * free:
+        if free is not None and size * READ_DEPTHS_TIMES > 0.7 * free:
             # a lap of 907 photos kept 300 MB of these: read at every start, the 4 GB server ran out of memory (Dec 4)
-            raise MemoryError(f"its model ({size / 1e6:.0f} MB) would need ~{size * READ_MODEL_TIMES / 2**30:.1f} GB to read, "
+            raise MemoryError(f"its model ({size / 1e6:.0f} MB) would need ~{size * READ_DEPTHS_TIMES / 2**30:.1f} GB to read, "
                               f"and {free / 2**30:.1f} GB is free")
         for name in ("cameras.bin", "images.bin", "points3D.bin"):
-            (Path(d) / name).write_bytes(tar.extractfile(f"model/{name}").read())
-        return collapsed(Path(d))
+            with tar.extractfile(f"model/{name}") as src, open(Path(d) / name, "wb") as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+        return collapsed_names(camera_depths(Path(d)))
