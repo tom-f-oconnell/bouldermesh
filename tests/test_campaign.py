@@ -97,6 +97,7 @@ server.pipeline.steps = lambda: []
 # areas stop rather than fill the disk (CAMPAIGN_MIN_FREE, 50 GB): not here, where the data is in /tmp, which on a shared
 # machine (a tmpfs on hal) has more or less room as others use it, and stopped areas mid-test now and then
 server.CAMPAIGN_MIN_FREE = 0
+server.MARK_AHEAD = 0      # nothing marked past what's to go, but where offloading's test says (OWN_DISK_ROOM is /tmp's room)
 server.init_db()
 with server.db() as con:    # readable links' tables, as main() makes them: the climbs list gives each climb's slug
     server.links_mod.init(con)
@@ -2898,9 +2899,34 @@ try:
     server.OWN_DISK_ROOM = 0
     server.offload_step()
     assert not server.q("SELECT 1 FROM offloads WHERE done IS NULL"), "unmarked once the disk has room"
+    # within MARK_AHEAD of it: marked, though nothing has to go yet; once a manifest shows the backup holds it, kept here
+    # until it has to go, and then it goes at once, not at the backup's next copy
+    server.OWN_DISK_ROOM, server.MARK_AHEAD = server._usage["free"] - 2**29, 2**30
+    server.offload_step()
+    marked = {r["path"] for r in server.q("SELECT path FROM offloads WHERE done IS NULL")}
+    assert marked == {f"projects/{'d1' * 6}/photos", f"projects/{'d1' * 6}/masks"}, marked
+    (D / offload.MANIFEST).write_text(offload.manifest_of(D, sorted(marked)))
+    os.utime(D / offload.MANIFEST, (time.time() + 2, time.time() + 2))
+    did = server.offload_step()
+    assert not did.get("freed") and (D / f"projects/{'d1' * 6}/photos/a.jpg").exists(), "nothing has to go yet"
+    assert len(server.q("SELECT 1 FROM offloads WHERE done IS NULL AND confirmed IS NOT NULL")) == 2, "the backup holds both"
+    server.OWN_DISK_ROOM = server._usage["free"] + 1
+    did = server.offload_step()
+    assert did.get("freed") and server.q("SELECT 1 FROM offloads WHERE done IS NOT NULL"), "gone as soon as it had to"
 finally:
-    server.OWN_DISK_ROOM = real_room
+    server.OWN_DISK_ROOM, server.MARK_AHEAD = real_room, 0
     server.measure_usage()
+# the textures a mesh had before it was textured again (texture-before/): KEPT_DAYS after, and not while its hand edits
+# carried to the new texture may yet be put back (textureagain.carried() reads its info.json)
+before = put(f"meshes/{'a2' * 6}/texture-before/mesh.glb", 1000).parent
+earlier = (f"meshes/{'a2' * 6}/texture-before", "earlier textures", "a2" * 6)
+os.utime(before, (now - 2 * day,) * 2)
+assert earlier not in server.offload_candidates(), "textured again 2 days ago: kept here a while"
+os.utime(before, (now - 4 * day,) * 2)
+cands = server.offload_candidates()
+assert earlier in cands and {c[1] for c in cands[:cands.index(earlier)]} <= {"rejected photos"}, "after only rejected photos"
+put(f"meshes/{'a2' * 6}/{server.textureagain.CARRIED}/mesh.glb", 1000)
+assert earlier not in server.offload_candidates(), "hand edits carried, not yet kept or put back"
 server.settings().update({"storage.cap_gb": 0, "storage.offload_percent": 70.0})
 print("offloading OK")
 

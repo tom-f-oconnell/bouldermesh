@@ -38,7 +38,7 @@ MOST = 20 * 2**30       # the most a restore unpacks
 REPORT_MOST = 64 * 1024     # the most a report may be
 MANIFEST_MOST = 256 * 2**20     # the most a manifest may be
 FILE = re.compile(r"(projects/[0-9a-f]{6,32}/(photos|masks|rejected)/[^\t\n]+|cache/videos/[A-Za-z0-9_-]{11}\.[a-z0-9]{2,5}"
-                  r"|meshes/[0-9a-f]{6,32}/[A-Za-z0-9_.-]{1,120})")     # a file of one of those paths
+                  r"|meshes/[0-9a-f]{6,32}/(texture-before/)?[A-Za-z0-9_.-]{1,120})")     # a file of one of those paths
 
 
 def wanted() -> list[str]:

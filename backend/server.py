@@ -13513,19 +13513,22 @@ def check_system_room() -> None:
 # ------------------------------------------------------------------ offloading to the backup (offload.py)
 # Above storage.offload_percent of the cap, what the backup on another machine holds and nothing here uses any more is
 # deleted, oldest first in each kind, in this order, down to that %: photos the filter rejected (after REJECTED_DAYS);
-# fetched videos, once every climb they're of has been meshed (or skipped, or failed) and beta has been found in it, in each of
+# the textures meshes had before they were textured again or packed tighter (texture-before/), KEPT_DAYS after, which
+# only putting one back by hand would want; fetched videos, once every climb they're of has been meshed (or skipped, or failed) and beta has been found in it, in each of
 # its meshes; the photos and people masks of climbs and boulders meshed MESHED_DAYS ago, or skipped SKIPPED_DAYS ago,
 # none of whose boulder's climbs are still to be harvested or meshed; the features meshes made FEATURES_DAYS ago keep
 # for adding photos to them; and the big files of older versions of meshes replaced KEPT_DAYS ago, or their features
 # FEATURES_DAYS after they were (the backup's archive keeps
 # those for good anyway). The web cache's pages older than CACHE_DAYS go too, without the backup (it keeps none). With the
 # data's own disk under OWN_DISK_ROOM free, what's on that disk goes first, as videos (on another disk, data/cache, on the
-# public server) free nothing there.
+# public server) free nothing there. MARK_AHEAD more than that is marked, so that the backup's next copy holds it
+# and it can go as soon as it's needed, rather than at the copy after.
 REJECTED_DAYS, MESHED_DAYS, SKIPPED_DAYS, CACHE_DAYS = 3, 14, 30, 30
 KEPT_DAYS = 3       # Nov 26, 2026: 14 (MESHED_DAYS) left 36 GB of features and older meshes waiting after a week of remakes
 FEATURES_DAYS = 1   # Nov 28, 2026: remakes made 3-4.5 GB of features a day, with the data at 96% of its cap
+BEFORE_DIR = "texture-before"     # textureagain.install()'s and texrepack.py's
 MESH_FILE_MIN = 2**20     # an older mesh's files this big or bigger (its mesh and textures, not its small records)
-OFFLOAD_KINDS = ("rejected photos", "videos", "photos", "features", "older meshes")
+OFFLOAD_KINDS = ("rejected photos", "earlier textures", "videos", "photos", "features", "older meshes")
 
 
 class PhotosAway(compute.ComputeUnavailable):
@@ -13745,6 +13748,21 @@ def offload_candidates() -> list[tuple[str, str, str]]:
         files = [f for f in rej.iterdir() if f.is_file()] if rej.is_dir() else []
         if files and max(f.stat().st_mtime for f in files) < now - REJECTED_DAYS * 86400:
             out.append((f"projects/{d.name}/rejected", "rejected photos", d.name))
+    # the textures meshes had before they were textured again or packed tighter (textureagain.install(), texrepack.py),
+    # kept only for putting back by hand, KEPT_DAYS after (when its folder last changed); not of a mesh whose hand edits
+    # were carried and may yet be put back (textureagain.carried(), which reads its info.json)
+    before = []
+    for d in MESHES.iterdir() if MESHES.exists() else []:
+        b = d / BEFORE_DIR
+        try:
+            if not b.is_dir() or not any(f.is_file() for f in b.iterdir()) or (d / textureagain.CARRIED / "mesh.glb").is_file():
+                continue
+            at = b.stat().st_mtime
+        except OSError:
+            continue
+        if at < now - KEPT_DAYS * 86400:
+            before.append((at, f"meshes/{d.name}/{BEFORE_DIR}", "earlier textures", d.name))
+    out += [c[1:] for c in sorted(before)]
     # fetched videos, once every climb they're of was meshed (or not) and beta found in it in each of its meshes
     out += videos_done(busy, now)
     # photos and masks of climbs and boulders meshed a while ago, or skipped a while ago, that nothing still pools
@@ -13941,6 +13959,10 @@ def want_ahead(log=None) -> list[str]:
 # where offloading is on (a cap and its %), it goes on under the cap too while the data's own disk has less than this
 # free: twice what areas need to go on (CAMPAIGN_MIN_FREE)
 OWN_DISK_ROOM = DISK_WARN_TIMES * CAMPAIGN_MIN_FREE
+# marked beyond what's to go now, within this of the cap's % or OWN_DISK_ROOM: what a day of remakes makes, so that the
+# backup's next copy holds it before it's needed (Dec 18, 2026: marking only what was to go then left the disk to fill
+# from the night's copy to the next, under CAMPAIGN_MIN_FREE by the evening, and areas stopped)
+MARK_AHEAD = OWN_DISK_ROOM
 
 
 def cache_over() -> float:
@@ -13960,9 +13982,10 @@ def on_own_disk(path: str) -> bool:
 def offload_step() -> dict:
     """What making room does after each measuring: put back what the backup sent back; and above storage.offload_percent
     of the cap, with fetched videos past VIDEO_CACHE_GB, or with the data's own disk under OWN_DISK_ROOM free, delete
-    what was marked before the backup's last good copy began and is still to go, the web cache's old pages (for the cap
-    only), and mark more to go, down to that % (what's on the data's own disk first, up to OWN_DISK_ROOM; then videos,
-    down to VIDEO_CACHE_GB). Videos are never dropped otherwise (youtube.TRIM). Returns what it did."""
+    what was marked before the backup's last good copy began and is still to go, and the web cache's old pages (for the
+    cap only); and within MARK_AHEAD of either, mark more to go, that much past that % (what's on the data's own disk
+    first, up to OWN_DISK_ROOM and MARK_AHEAD past it; then videos, down to VIDEO_CACHE_GB). Videos are never dropped
+    otherwise (youtube.TRIM). Returns what it did."""
     did = {"back": take_restores()}
     try:
         did["clips"] = fullclips.tidy(FULL_VIDEOS)     # full-size clips nobody has used for fullclips.CLIP_DAYS
@@ -13992,7 +14015,10 @@ def offload_step() -> dict:
     videos_over += cache_over()
     disk_over = max(0.0, OWN_DISK_ROOM - _usage.get("free", OWN_DISK_ROOM))
     need = over + videos_over + disk_over
-    if need <= 0:
+    # what's marked: that, and MARK_AHEAD more where either is that near
+    over_ahead = max(0.0, _usage["total"] + MARK_AHEAD - cap * pct / 100)
+    disk_ahead = max(0.0, OWN_DISK_ROOM + MARK_AHEAD - _usage.get("free", OWN_DISK_ROOM))
+    if need <= 0 and over_ahead + disk_ahead <= 0:
         offload_mod.drop(q, [r["path"] for r in marked])
         offload_mod.write_lists(DATA, q)
         return did
@@ -14006,8 +14032,8 @@ def offload_step() -> dict:
     did["cache"] = prune_web_cache(over - did["freed"]) if over > did["freed"] else 0
     have = {r["path"] for r in q("SELECT path FROM offloads")}
     # with the data's own disk short of room, what's on it first (not what's mounted from another disk), in its order
-    left = disk_over - did["freed"] - sum(r["bytes"] or 0 for r in q("SELECT path, bytes FROM offloads WHERE done IS NULL")
-                                          if on_own_disk(r["path"]))
+    left = disk_ahead - did["freed"] - sum(r["bytes"] or 0 for r in q("SELECT path, bytes FROM offloads WHERE done IS NULL")
+                                           if on_own_disk(r["path"]))
     for path, kind, ref in eligible.values():
         if left <= 0:
             break
@@ -14022,7 +14048,7 @@ def offload_step() -> dict:
         if kind == "videos" and path not in have:
             left -= offload_mod.mark(DATA, q, path, kind, ref)
             have.add(path)
-    left = over - did["freed"] - did["cache"] - sum(r["bytes"] or 0 for r in q("SELECT bytes FROM offloads WHERE done IS NULL"))
+    left = over_ahead - did["freed"] - did["cache"] - sum(r["bytes"] or 0 for r in q("SELECT bytes FROM offloads WHERE done IS NULL"))
     for path, kind, ref in eligible.values():
         if left <= 0:
             break

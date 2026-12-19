@@ -1128,7 +1128,8 @@ function render(s){
   if (document.activeElement !== $('#room-stopped-days')) $('#room-stopped-days').value = v['storage.stopped_days'];
   const off = s.offload || {}, sum = o => Object.values(o || {}).reduce((t, k) => t + k.bytes, 0);
   const KIND = { 'photos': ['photo folder', 'photo folders'], 'rejected photos': ['folder of rejected photos', 'folders of rejected photos'],
-                 'videos': ['video', 'videos'], 'features': ['mesh\'s features', 'meshes\' features'], 'older meshes': ['file of an older mesh', 'files of older meshes'] };
+                 'videos': ['video', 'videos'], 'features': ['mesh\'s features', 'meshes\' features'], 'older meshes': ['file of an older mesh', 'files of older meshes'],
+                 'earlier textures': ['mesh\'s earlier textures', 'meshes\' earlier textures'] };
   const kinds = o => Object.entries(o || {}).map(([k, x]) => `${x.n.toLocaleString()} ${(KIND[k] || [k, k])[x.n === 1 ? 0 : 1]}`).join(', ');
   $('#room-offload-note').innerHTML = !off.backed_up
     ? 'The backup hasn\'t confirmed a copy here yet, so nothing is offloaded: it needs the handshake\'s key (README, "Backups").'
@@ -1136,7 +1137,7 @@ function render(s){
       + (sum(off.away) ? `Offloaded to it: <b>${amount(sum(off.away))}</b> (${kinds(off.away)}). ` : 'Nothing is offloaded to it. ')
       + (sum(off.marked) ? `Marked to go once a manifest from it shows it holds them: ${amount(sum(off.marked))} (${kinds(off.marked)})${off.confirmed ? `, ${off.confirmed} shown so` : ''}. ` : '')
       + (off.wanted ? `<span class="warn">${off.wanted} asked back by jobs that need them, which its next run sends.</span> ` : '')
-      + 'It goes: photos the filter rejected (after 3 days), videos once their climbs are meshed and beta found, photos of climbs meshed 2 weeks ago or skipped a month ago, the features kept by meshes made a day ago (for adding photos to them), then the files of older meshes replaced 3 days ago (their features a day ago); and the web cache\'s month-old pages. With the data\'s own disk short of room, what\'s on it goes first, under the cap too.';
+      + 'It goes: photos the filter rejected (after 3 days), the textures meshes had before they were textured again (after 3 days), videos once their climbs are meshed and beta found, photos of climbs meshed 2 weeks ago or skipped a month ago, the features kept by meshes made a day ago (for adding photos to them), then the files of older meshes replaced 3 days ago (their features a day ago); and the web cache\'s month-old pages. With the data\'s own disk short of room, what\'s on it goes first, under the cap too. As much again is marked ahead, so that it can go as soon as it\'s needed.';
   $('#room-warn-note').innerHTML = u.warn_at === undefined ? 'With a cap, and notifications on (below), your phone is told when the room left under it is less than this, and when it\'s reached.'
     : `Told when less than <b>${amount(u.warn_at)}</b> is left${u.warn_climbs ? `, about ${worth(u.warn_climbs)} at their average (a climb's data and a mesh)` : ''}; `
       + `${amount(Math.max(0, u.left))} is left now${u.climbs ? `, about ${worth(Math.max(0, u.climbs))}` : ''}. Needs notifications on (below).`;
@@ -1150,7 +1151,7 @@ function render(s){
   const capped = u.cap && u.cap - u.total < u.free, free = u.total ? Math.max(0, capped ? u.cap - u.total : u.free) : 0;
   // what's offloaded to the backup, on the same scale but apart: no longer here, so not in the total
   const OFF_NAME = { 'rejected photos': 'rejected photos', 'videos': 'fetched videos', 'photos': 'photos and masks',
-                     'features': 'meshes\' features', 'older meshes': 'older meshes\' files' };
+                     'features': 'meshes\' features', 'older meshes': 'older meshes\' files', 'earlier textures': 'earlier textures' };
   const awayKinds = Object.entries((s.offload || {}).away || {}).filter(([, x]) => x.bytes > 0).sort((a, b) => b[1].bytes - a[1].bytes);
   const awayTotal = awayKinds.reduce((t, [, x]) => t + x.bytes, 0);
   const top = Math.max(1, free, awayTotal, ...shown.map(([, b]) => b));

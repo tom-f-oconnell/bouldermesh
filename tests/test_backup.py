@@ -55,7 +55,7 @@ try:
     data = checkout / "data"
     for rel, body in (("meshes/m1/mesh.glb", b"glb"), ("meshes/m2/mesh.glb", b"glb2"), ("projects/aaaaaaaaaaaa/photos/p.jpg", b"jpg"),
                       ("meshes/m1/packed/mesh.full.glb", b"packed"), ("meshes/m1/permitted/packed/mesh.json", b"{}"),
-                      ("meshes/m1/smaller/t-2048.jpg", b"jpg"),
+                      ("meshes/m1/smaller/t-2048.jpg", b"jpg"), ("meshes/abcdef012345/texture-before/mesh.glb", b"earlier"),
                       ("projects/aaaaaaaaaaaa/rejected/r.jpg", b"rej"), ("projects/aaaaaaaaaaaa/work/big.bin", b"work"),
                       ("projects/aaaaaaaaaaaa/sources.json", b"{}"), ("cache/videos/vvvvvvvvvvv.mp4", b"video"),
                       ("cache/http/page", b"html"), ("cache/http-kept/ab/photo", b"jpg"), ("cache/models/w.pt", b"weights"), ("uploads/u.part", b"up"),
@@ -75,6 +75,7 @@ try:
     assert r.returncode == 0, r.stdout + r.stderr
     got = {str(p.relative_to(dest / "current")) for p in (dest / "current").rglob("*") if p.is_file()}
     assert got == {".env", "debug/capture/abc/trace.jsonl", "data/meshes/m1/mesh.glb", "data/meshes/m2/mesh.glb", "data/projects/aaaaaaaaaaaa/photos/p.jpg",
+                   "data/meshes/abcdef012345/texture-before/mesh.glb",
                    "data/projects/aaaaaaaaaaaa/rejected/r.jpg", "data/projects/aaaaaaaaaaaa/sources.json", "data/cache/videos/vvvvvvvvvvv.mp4",
                    "data/cache/http/page", "data/cache/http-kept/ab/photo", "data/mesh-views.jsonl", "data/compute/server_id", "data/snapshots/bouldermesh.sqlite.backup", "data/snapshots/volunteers.sqlite.backup",
                    "data/snapshots/machines.sqlite.backup", "data/snapshots/accounts.sqlite.backup"}, sorted(got)
@@ -146,9 +147,11 @@ SSH_ORIGINAL_COMMAND="$*" exec rrsync -ro {checkout}
     r = run()
     assert r.returncode == 0 and "no handshake key" in r.stdout, r.stdout + r.stderr
     assert not (data / "backed-up").exists(), "no handshake, no word of the copy"
-    (data / "offload.list").write_text("projects/aaaaaaaaaaaa/photos\ncache/videos/vvvvvvvvvvv.mp4\n../../etc/passwd\n")
+    (data / "offload.list").write_text("projects/aaaaaaaaaaaa/photos\ncache/videos/vvvvvvvvvvv.mp4\n../../etc/passwd\n"
+                                       "meshes/abcdef012345/texture-before\n")
     (data / "projects" / "aaaaaaaaaaaa" / "photos" / "p.jpg").unlink()     # offloaded on the server
     (data / "cache" / "videos" / "vvvvvvvvvvv.mp4").unlink()
+    (data / "meshes" / "abcdef012345" / "texture-before" / "mesh.glb").unlink()     # a folder of a mesh's: its files listed
     (data / "meshes" / "m1" / "mesh.glb").unlink()                          # deleted, not offloaded
     (data / "offload-sample.list").write_text("cache/videos/vvvvvvvvvvv.mp4\nprojects/aaaaaaaaaaaa/photos/../../x\n")
     began = time.time()
@@ -159,7 +162,9 @@ SSH_ORIGINAL_COMMAND="$*" exec rrsync -ro {checkout}
     import hashlib
     import offload
     got = offload.read_manifest((data / "backup-manifest.txt").read_text())
-    assert got and set(got["files"]) == {"projects/aaaaaaaaaaaa/photos/p.jpg", "cache/videos/vvvvvvvvvvv.mp4"}, got
+    assert got and set(got["files"]) == {"projects/aaaaaaaaaaaa/photos/p.jpg", "cache/videos/vvvvvvvvvvv.mp4",
+                                         "meshes/abcdef012345/texture-before/mesh.glb"}, got
+    assert (cur / "meshes" / "abcdef012345" / "texture-before" / "mesh.glb").read_bytes() == b"earlier"
     assert got["files"]["projects/aaaaaaaaaaaa/photos/p.jpg"][0] == len(b"jpg, kept") and began - 2 <= got["began"] <= time.time()
     assert got["sha1"] == {"cache/videos/vvvvvvvvvvv.mp4": hashlib.sha1(b"video").hexdigest()}, got["sha1"]
     assert (cur / "projects" / "aaaaaaaaaaaa" / "photos" / "p.jpg").read_bytes() == b"jpg, kept" and (cur / "cache" / "videos" / "vvvvvvvvvvv.mp4").exists()
