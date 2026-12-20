@@ -1230,12 +1230,12 @@ scene of ground and a wall, 0.13% of points are wrong away from the shadow's edg
 glances along the surface, so at 5° to it nothing within 13 cells casts a shadow: little light falls there anyway.
 
 **Big meshes.** It's made from the lightest copy the viewer has (the preview, 150,000 faces), less the stray pieces
-the cleanup hides, and thinned to 100,000 points: a 5 million face wall costs what a small boulder does, about a
-minute of one core and 400 MB, and only its shadows are coarser (a cell is 3 cm on a boulder, more on a long wall). So it
+the cleanup hides, and thinned to 100,000 points: a 5 million face wall costs what a small boulder does, 20-30 s
+of one of the server's cores and 400 MB, and only its shadows are coarser (a cell is 3 cm on a boulder, more on a long wall). So it
 runs on the server, not on machines: in a process of its own at the lowest priority, one at a time. It's made the
 first time someone chooses Sun for a mesh (the viewer waits, showing how far it is), not for every mesh ahead of
 time, and again when the copy or the cleanup changes. Uploads (no known up) and gyms (inside) have none. The file
-(`packed/sun.bin.gz`, 0.5-3 MB) sits with the copies, which backups leave out.
+(`packed/sun.bin.gz`, 2.5-5 MB for the first four on the server) sits with the copies, which backups leave out.
 
 **In the viewer** (`frontend/sun.js`, fetched when Sun is first chosen). The points go into a grid of cells over the
 mesh that its surface looks itself up in, as Coverage does, so whichever copy or tiles are drawn are lit the same.
