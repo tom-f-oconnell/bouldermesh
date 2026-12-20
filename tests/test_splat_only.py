@@ -73,7 +73,8 @@ PID = made["id"]
 assert server.q("SELECT kind FROM projects WHERE id=?", PID, one=True)["kind"] == server.SPLAT_KIND
 
 # ---- its record: the turn on the spot (down tilted 2° about x in the tracking's world), the middle tapped at (3, 0.1, -2),
-# and the walk round it, 6 frames in the first spell of tracking and 2 in another after it lost its place
+# and the walk round it, 6 frames in the first spell of tracking and 2 in another after it lost its place; then 2 more in
+# the first after it blinked (its world kept), one too soon after it to be used
 TILT = math.radians(2.0)
 DOWN = [0.0, -math.cos(TILT), math.sin(TILT)]
 MIDDLE = np.array([3.0, 0.1, -2.0])
@@ -97,8 +98,15 @@ for k in range(6):
     at = MIDDLE + [5 * math.sin(a), 1.5, 5 * math.cos(a)]
     scenery.append(frame(f"scn_c_{k:03}.jpg", "walk", "ab", at, [math.sin(a), 0, math.cos(a)]))
 scenery += [frame(f"scn_c_{k:03}.jpg", "walk", "ab.2", [40.0 + k, 1.5, 0.0], [0, 0, 1]) for k in (6, 7)]
-record = {"v": 12, "mode": "splat", "shots": [], "scenery": scenery, "place": {"lat": 34.2, "lng": -118.1},
-          "levels": [{"s": "ab", "down": DOWN, "tilt_deg": 2.0}], "splat": {"centre": MIDDLE.tolist(), "rock_m": 2.8, "ring_m": 7.0, "s": "ab"}}
+for k, after_s in ((8, 0.5), (9, 3.0)):
+    a = k * 0.4
+    scenery.append({**frame(f"scn_c_{k:03}.jpg", "walk", "ab", MIDDLE + [5 * math.sin(a), 1.5, 5 * math.cos(a)], [math.sin(a), 0, math.cos(a)]),
+                    "blink": {"n": 1, "after_s": after_s}})
+BLINK = {"t": 30.0, "s": "ab", "lost_s": 0.07, "moved_m": 0.47, "turned_deg": 1.0}
+record = {"v": 13, "mode": "splat", "shots": [], "scenery": scenery, "place": {"lat": 34.2, "lng": -118.1},
+          "levels": [{"s": "ab", "down": DOWN, "tilt_deg": 2.0}], "splat": {"centre": MIDDLE.tolist(), "rock_m": 2.8, "ring_m": 7.0, "s": "ab"},
+          "blinks": [BLINK]}
+USED = [f for f in scenery if f["ar"]["s"] == "ab" and f["name"] != "scn_c_008.jpg"]
 assert req(f"/api/projects/{PID}/capture", OWNER, record)[0] == 200
 (server.PROJECTS / PID / "scenery").mkdir()
 for f in scenery:
@@ -113,8 +121,10 @@ pts += [(40.0, 0.0, 3.0, 2)] * 5
 
 # ---- where its frames are placed
 task = splat.splat_only_task(server.PROJECTS / PID)
-assert task["splat_only"] and task["box"] is None and task["spell"] == "ab" and task["placed"] == 7 and task["frames"] == 9, task["ties"]
-assert task["ties"]["ab.2"]["status"] == "left out" and task["ties"]["ab"]["status"] == "tracked"
+assert task["splat_only"] and task["box"] is None and task["spell"] == "ab" and task["placed"] == 8 and task["frames"] == 11, task["ties"]
+assert task["ties"]["ab.2"]["status"] == "left out" and task["ties"]["ab"] == {"status": "tracked", "frames": 9, "settling": 1}, task["ties"]
+assert {v["name"] for v in task["views"]} == {f["name"] for f in USED}, "not the frame taken 0.5 s after the blink"
+assert task["blinks"] == {"settle_s": splat.BLINK_SETTLE_S, "left_out": 1, "at": [BLINK]}, task["blinks"]
 assert abs(task["level"]["tilt_deg"] - 2.0) < 1e-3, task["level"]
 assert np.allclose(L @ DOWN, [0, -1, 0]) and np.allclose(L @ L.T, np.eye(3))
 for v in task["views"]:
@@ -133,6 +143,17 @@ for v in task["views"]:
 ground = [p[1] for p in task["points"]]
 assert len(task["points"]) == 169 and np.allclose(ground, 0, atol=1e-5), "the ground at y = 0"
 assert task["subject"] == {"rock_m": 2.8, "ring_m": 7.0, "tapped": True, "box": [[-2.8, 0.0, -2.8], [2.8, 2.8, 2.8]]}, task["subject"]
+# the spell fitted is the one with the most frames that aren't too soon after a blink: here the second, 2 to the first's 1
+other = tmp / "other"
+(other / "scenery").mkdir(parents=True)
+rec2 = {"mode": "splat", "scenery": [{**frame(f"x{k}.jpg", "walk", "x", [5.0, 1.5, k], [1, 0, 0]), **({"blink": {"n": 1, "after_s": 1.0}} if k else {})}
+                                     for k in range(3)] + [frame(f"y{k}.jpg", "walk", "x.2", [5.0, 1.5, k], [1, 0, 0]) for k in range(2)]}
+(other / "capture.json").write_text(json.dumps(rec2))
+for f in rec2["scenery"]:
+    (other / "scenery" / f["name"]).write_bytes(b"\xff\xd8 a frame")
+t2 = splat.splat_only_task(other)
+assert t2["spell"] == "x.2" and t2["placed"] == 2 and t2["blinks"] == {"settle_s": 2.0, "left_out": 0, "at": []}, (t2["spell"], t2["ties"])
+assert t2["ties"]["x"] == {"status": "left out", "frames": 3, "why": t2["ties"]["x"]["why"]}
 
 # ---- fitted once its frames have all come: at once, ahead of the scenery queue, as nothing is meshed first
 server.queue_scenery("p0000000000b")
@@ -167,8 +188,9 @@ def machine(kind, files, args, label, log, **kw):
 server.MACHINES.task = machine
 assert server.run_scenery(PID) is False
 server._scenery_busy.clear()       # as the worker's thread does once it's done
-assert asked == {"prio": server.pullwork.PRIO_OWNER, "kind": "splat", "files": sorted(f"scenery/{f['name']}" for f in scenery[:7]),
+assert asked == {"prio": server.pullwork.PRIO_OWNER, "kind": "splat", "files": sorted(f"scenery/{f['name']}" for f in USED),
                  "label": PID, "box": None}, asked
+assert "1 frame taken within 2 s of its tracking blinking left out (1 blink)" in (server.PROJECTS / PID / "job.log").read_text()
 proj = server.q("SELECT status, mesh_id FROM projects WHERE id=?", PID, one=True)
 MID = proj["mesh_id"]
 assert proj["status"] == "done" and MID and json.loads((server.MESHES / MID / splat.RECORD).read_text())["splat_only"], proj

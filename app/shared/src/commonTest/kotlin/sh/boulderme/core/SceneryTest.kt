@@ -76,18 +76,23 @@ class SceneryTest {
         assertTrue(flow.resizeWalk(false))
         repeat(10) { flow.resizeWalk(false) }
         assertTrue(!flow.resizeWalk(false), "no nearer than the least ring")
-        // never back to photos of a rock; a blink of the tracking starts no new spell, as nothing would tie it
+        // never back to photos of a rock; a blink of the tracking starts no new spell, as nothing would tie it, but the frames
+        // after it say so, and how far the phone seemed to jump in it is kept
         flow.endScenery()
         assertEquals(Phase.SCENERY, flow.phase)
         flow.frame(facing(Vec3(0.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), false, 0.0, 0.004, 3.0, 90)
         flow.frame(facing(Vec3(1.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), true, 0.0, 0.004, 3.2, 90)
         val after = flow.scenery("walk", facing(Vec3(1.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), 3.3, "a", 90, null, 0.0, 0.004)
-        assertEquals("a", after.ar.s)
+        assertTrue(after.ar.s == "a" && after.blink == SceneryBlink(1, 0.1), "${after.blink}")
         val record = flow.session.record(9.0)
         assertTrue(record.mode == "splat" && record.shots.isEmpty() && record.scenery.size == 3 && "\"mode\":\"splat\"" in record.json())
+        assertTrue(record.scenery.take(2).all { it.blink == null } && "\"blink\":{\"n\":1,\"after_s\":0.1}" in record.json(), "before it, none")
+        val blink = record.blinks.single()
+        assertTrue(blink.t == 3.2 && blink.s == "a" && kotlin.math.abs(blink.lostS - 0.2) < 1e-9 && kotlin.math.abs(blink.movedM!! - 1.0) < 1e-9 && blink.turnedDeg == 0.0, "$blink")
         val said = record.splat!!
         assertTrue(said.centre == rock.toList() && kotlin.math.abs(said.rockM - 1.6) < 1e-9 && kotlin.math.abs(said.ringM - SceneryWalk.RING_LEAST_M) < 1e-9 && said.s == "a", "$said")
-        assertEquals(0, flow.frame(facing(Vec3(1.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), true, 0.0, 0.004, 4.0, 90).ui.unplaced)
+        val now = flow.frame(facing(Vec3(1.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), true, 0.0, 0.004, 4.0, 90).ui
+        assertTrue(now.unplaced == 0 && now.settling == 1 && "1 frame was taken within 2 s of the phone's tracking blinking" in now.unplacedSaid(), now.unplacedSaid())
         // a real loss: its world may have moved, so the middle is tapped again, and frames after it are another spell's
         flow.frame(facing(Vec3(1.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), false, 0.0, 0.004, 5.0, 90)
         val back = flow.frame(facing(Vec3(1.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), true, 0.0, 0.004, 7.0, 90)
@@ -96,7 +101,8 @@ class SceneryTest {
         val later = flow.scenery("walk", facing(Vec3(0.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), 7.5, "a", 90, null, 0.0, 0.004)
         assertTrue(later.ar.s == "a.2" && flow.session.record(9.0).splat?.s == "a.2")
         val left = flow.frame(facing(Vec3(0.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), true, 0.0, 0.004, 8.0, 90).ui
-        assertTrue(left.unplaced == 1 && "only the stretch with the most frames" in left.unplacedSaid(), left.unplacedSaid())
+        assertTrue(left.unplaced == 1 && left.settling == 1 && "only the stretch with the most frames" in left.unplacedSaid() && "left out of the fit" in left.unplacedSaid(), left.unplacedSaid())
+        assertNull(later.blink, "the blink was another spell's")
     }
 
     @Test fun aPanoramaFromTheTurn() {
@@ -150,7 +156,7 @@ class SceneryTest {
         assertEquals(Phase.CAPTURE, flow.phase)
         // kept in the record, apart from the photos, each with where the tracking had it
         val record = flow.session.record(9.0)
-        assertTrue(record.v == 12 && record.scenery.map { it.name } == listOf("pano_f5_01.jpg", "scn_f5_001.jpg") && record.shots.isEmpty())
+        assertTrue(record.v == 13 && record.scenery.map { it.name } == listOf("pano_f5_01.jpg", "scn_f5_001.jpg") && record.shots.isEmpty())
         assertTrue(record.scenery.all { it.downSrc == "ar" && it.down != null }, "with no turn, the tracking's own down")
         assertTrue(record.scenery[1].ar.p == listOf(0.0, 1.5, 6.0) && record.scenery[1].kind == "walk" && record.scenery[1].sharp == 1.0 && "\"scenery\":[" in record.json())
         assertTrue(listOf("scenery_start", "scenery", "scenery_end").all { "\"e\":\"$it\"" in flow.logText() })

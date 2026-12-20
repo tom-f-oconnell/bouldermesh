@@ -36,6 +36,7 @@ data class CaptureUi(
     val flash: Boolean = false,     // a photo is being taken now: flash the screen, so one taken by itself is seen to be
     val tieLeft: Int = 0,           // a capture carried on: photos of the rock still wanted before its scenery is placed by them
     val unplaced: Int = 0,          // frames of the scenery taken in a spell of tracking with too few photos to place them by
+    val settling: Int = 0,          // the scenery alone's frames taken too soon after its tracking blinked, left out of its fit
     val downNote: String = "",      // what became of the turn on the spot's down when the tracking lost its place: shown until dismissed
     val turnAgain: Boolean = false, // and the turn should be done again: offer it (CaptureFlow.turnAgain())
     val gym: GymUi? = null,         // a gym climb's colour, once picked
@@ -361,6 +362,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     private var lastRefine = 0.0
     private var refining = false
     private var lastPose: CameraPose? = null
+    private var lastTracked: CameraPose? = null     // where the phone last was while tracking: what a blink is measured from
     private var lastTarget: String? = null
     private var ui = CaptureUi(phase = phase, guided = plan != null)
     /** How the capture went, as it went (EventLog): sent with it. */
@@ -1185,13 +1187,21 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                 session.orbit?.lap?.newSpell()
                 event("spell", "n" to block, "lost_s" to t - lostAt!!, "blink" to true)
                 trace("spell", "n" to block, "blink" to true)
+            } else if (lostAt != null && splat) {
+                // the scenery alone's blink: its world kept, as nothing would tie another spell's to it, but the frames after it
+                // say so (SceneryShot.blink), with how far the phone seemed to jump, for its fit to leave out or keep
+                val was = lastTracked
+                val moved = was?.centre?.distance(pose.centre); val turned = was?.let { angleDeg(it.forward, pose.forward) }
+                session.blink(block, t, t - lostAt!!, moved, turned)
+                event("blink", "spell" to block, "lost_s" to t - lostAt!!, "moved_m" to moved, "turned_deg" to turned, "phase" to phase.name)
             }
-            lostAt = null; tracked = true
+            lostAt = null; tracked = true; lastTracked = pose
         }
         val base = ui.copy(phase = phase, kept = session.shotCount, scenery = session.sceneryCount, rejected = rejected, note = note, sensors = sensorNote, auto = session.auto, steadiness = session.steadiness, wide = wide, marking = marking,
             reach = when (reach) { 1 -> "whole rock"; 2 -> "its climbs"; else -> "only the holds of $setName" }, card = cardNext, target = "", canCard = false, askMore = 0,
             pairs = session.taps.size, tracking = tracking, level = null, tieLeft = tieLeft,
             unplaced = if (splat) session.splatLeftOut() else session.unplacedScenery(firstSpell), splat = splat,
+            settling = if (splat) session.splatSettling() else 0,
             ringM = if (splat) SceneryWalk.ringFor(splatRockM) else 0.0,
             downNote = downNote, turnAgain = turnAgainAsked, gym = gymUi(), locate = locateUi(), sweep = sweep != null,
             canUnmark = lastMark != null && t - lastMarkT < UNDO_MARK_S,

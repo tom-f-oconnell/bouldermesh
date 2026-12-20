@@ -43,10 +43,14 @@ object Reopen {
     private const val M_PER_DEG = 111_320.0
 }
 
-/** A warning, for the Finish dialog, of frames of the scenery too few photos were taken with to place them by; else "". */
-fun CaptureUi.unplacedSaid(): String = if (unplaced == 0) "" else if (splat)
+/** A warning, for the Finish dialog, of frames of the scenery too few photos were taken with to place them by (for the scenery
+ * alone: those in another spell than the one fitted, and those taken too soon after a blink); else "". */
+fun CaptureUi.unplacedSaid(): String = if (splat) (if (unplaced == 0) "" else
     "\n\n$unplaced frame${if (unplaced == 1) " is" else "s are"} in another stretch of the phone's tracking than the most (a new one starts when it " +
-        "loses its place): only the stretch with the most frames is fitted."
+        "loses its place): only the stretch with the most frames is fitted.") + (if (settling == 0) "" else
+    "\n\n$settling frame${if (settling == 1) " was" else "s were"} taken within ${CaptureSession.BLINK_SETTLE_S.toInt()} s of the phone's tracking " +
+        "blinking, which may have moved where it has things a little: ${if (settling == 1) "it's" else "they're"} left out of the fit.")
+    else if (unplaced == 0) ""
     else "\n\n$unplaced frame${if (unplaced == 1) "" else "s"} of the scenery or panorama may not be placed: " +
         (if (tieLeft > 0) "take $tieLeft more photo${if (tieLeft == 1) "" else "s"} of the rock first, as they're placed by the photos taken since the phone started tracking."
          else "fewer than ${CaptureSession.TIE_SHOTS} photos of the rock were taken in the same stretch of the phone's tracking as them (a new one starts when it loses its place).")

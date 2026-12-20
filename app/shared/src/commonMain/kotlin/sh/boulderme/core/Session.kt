@@ -74,6 +74,9 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
     var splatOnly = false
     /** And the middle its walk goes round, as tapped (null till then). */
     var splatMiddle: SplatMiddle? = null
+    /** And each time its tracking blinked, its world kept (blink()): spell, when it came back, how long lost, moved, turned. */
+    private val blinks = ArrayList<Blink>()
+    private class Blink(val spell: Int, val t: Double, val lostS: Double, val movedM: Double?, val turnedDeg: Double?)
     var fit: Similarity? = null
         private set
     var refined: Registration.Refined? = null
@@ -343,8 +346,24 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         return scenery.count { val n = spellNumber(it.ar.s); n >= from && (photos[n] ?: 0) < TIE_SHOTS }
     }
 
-    /** A capture of the scenery alone's frames in other spells of tracking than the one with most: only that one's are fitted, as nothing ties another's to it. */
-    fun splatLeftOut(): Int = if (scenery.isEmpty()) 0 else scenery.size - scenery.groupingBy { spellNumber(it.ar.s) }.eachCount().values.max()
+    /**
+     * A blink of a capture of the scenery alone's tracking, in spell `spell`, which it came back from at `t` after lostS:
+     * its world is kept, and the frames after it say so (SceneryShot.blink), for its fit to leave out or keep.
+     */
+    fun blink(spell: Int, t: Double, lostS: Double, movedM: Double?, turnedDeg: Double?) { blinks.add(Blink(spell, t, lostS, movedM, turnedDeg)) }
+
+    /** Whether a frame of the scenery alone is left out of its fit as taken too soon after its tracking blinked. */
+    private fun settling(f: SceneryShot) = f.blink?.let { it.afterS < BLINK_SETTLE_S } == true
+
+    /** The spell of tracking a capture of the scenery alone is fitted from: the one with the most frames not settling(); of equals, the first. */
+    private fun splatSpell(): Int? = scenery.filter { !settling(it) }.groupingBy { spellNumber(it.ar.s) }.eachCount().entries
+        .minWithOrNull(compareBy<Map.Entry<Int, Int>>({ -it.value }, { it.key }))?.key
+
+    /** A capture of the scenery alone's frames in other spells of tracking than splatSpell(): only that one's are fitted, as nothing ties another's to it. */
+    fun splatLeftOut(): Int = splatSpell()?.let { s -> scenery.count { spellNumber(it.ar.s) != s } } ?: 0
+
+    /** And those in it taken too soon after it blinked (settling()), which its fit leaves out too. */
+    fun splatSettling(): Int = splatSpell()?.let { s -> scenery.count { spellNumber(it.ar.s) == s && settling(it) } } ?: 0
 
     /** Whether photos now go by a ring round the rock, rather than the mesh's targets: with no mesh, or while a ring asked for is unfinished. */
     private fun ringOn(): Boolean { val o = orbit ?: return false; return coverage == null || o.active?.let { !o.ringDone(it) } == true }
@@ -459,8 +478,10 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         val name = if (kind == "pano") "pano_${id}_${n.toString().padStart(2, '0')}.jpg" else "scn_${id}_${n.toString().padStart(3, '0')}.jpg"
         val found = levelFor(spellNumber(arSession))
         val down = Axes.downInImage(pose, found?.down ?: Vec3(0.0, -1.0, 0.0))
+        val before = blinks.filter { it.spell == spellNumber(arSession) && it.t <= t }
+        val blink = before.lastOrNull()?.let { SceneryBlink(before.size, kotlin.math.round((t - it.t) * 1000) / 1000) }
         val shot = SceneryShot(name, kind, t, BlobAr(arSession, pose.centre.toList(), pose.rot.toList()), pose.lens.let { BlobLens(it.fx, it.fy, it.cx, it.cy, it.w, it.h) },
-            turnedDeg, stats?.sharp, blurPx, down.toList(), if (found != null) "turn" else "ar", found?.expectedDeg)
+            turnedDeg, stats?.sharp, blurPx, down.toList(), if (found != null) "turn" else "ar", found?.expectedDeg, blink)
         scenery.add(shot)
         return shot
     }
@@ -650,6 +671,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
                     front = sp.front?.toList(), frontFrom = sp.frontFrom, gsdMm = sp.bestGsdM?.let { it * 1000 }) } ?: h }) },
             checked = (earlier?.checked.orEmpty() + (gym?.holds?.filter { it.ok && !it.picked }?.map { it.id } ?: emptyList())).distinct(),
             splat = splatMiddle?.let { RecordSplat(it.centre.toList(), it.rockM, it.ringM, spellName(it.spell)) },
+            blinks = blinks.map { RecordBlink(it.t, spellName(it.spell), it.lostS, it.movedM, it.turnedDeg) },
         )
     }
 
@@ -687,5 +709,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         const val TIE_SHOTS = 8         // photos kept in a spell of tracking for its scenery to be placed: the server ties a spell by 4 of
                                         // them its mesh places (backend/frames.py LEAST), and not every photo is placed
         const val DOWN_DOUBT_DEG = 1.5  // a photo's down by the turn on the spot and by its own accelerometer further apart than this is said
+        const val BLINK_SETTLE_S = 2.0  // the scenery alone's frames taken sooner than this after its tracking blinked are left out of its fit
+                                        // (backend/splat.py's BLINK_SETTLE_S, which decides it there; this only says how many)
     }
 }

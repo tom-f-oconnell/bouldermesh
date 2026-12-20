@@ -16962,6 +16962,8 @@ def _run_splat_only(proj: dict, mid: str | None, failed) -> bool:
     left = {s: t for s, t in task["ties"].items() if t["status"] != "tracked"}
     log(f"{task['placed']} of its {task['frames']} frames, where spell {task['spell']} of its tracking had them"
         + (f"; {plural(sum(t['frames'] for t in left.values()), 'frame')} of {plural(len(left), 'other spell')} left out, as nothing ties them to it" if left else "")
+        + (f"; {plural(task['blinks']['left_out'], 'frame')} taken within {task['blinks']['settle_s']:g} s of its tracking blinking left out"
+           f" ({plural(len(task['blinks']['at']), 'blink')})" if task["blinks"]["left_out"] else "")
         + ("" if task["subject"]["tapped"] else "; no middle was tapped: the walk's own taken"))
     files = {f"scenery/{v['name']}": PROJECTS / pid / "scenery" / v["name"] for v in task["views"]}
     try:

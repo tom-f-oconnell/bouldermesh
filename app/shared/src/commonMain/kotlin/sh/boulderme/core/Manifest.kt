@@ -92,17 +92,22 @@ data class RecordHold(
  * A frame for the scenery round the rock (SceneryWalk, PanoTurn), not for its mesh: its file (in the capture's
  * scenery/, never with its photos), "walk" or "pano", when, where the tracking had it (ar, as a photo's: for the
  * picture as stored, turned by `turn`), its lens (k), how sharp it was and how much the phone's turning smeared it, and
- * which way down was in it as a photo's is (down, down_src "turn" or "ar", down_exp).
+ * which way down was in it as a photo's is (down, down_src "turn" or "ar", down_exp). For the scenery alone (mode
+ * "splat"), blink: the last of its spell's blinks before it, if any (CaptureRecord.blinks).
  */
 @Serializable
 data class SceneryShot(val name: String, val kind: String, val t: Double, val ar: BlobAr, val k: BlobLens, val turn: Int = 0,
                        val sharp: Double? = null, @SerialName("blur_px") val blurPx: Double? = null,
-                       val down: List<Double>? = null, @SerialName("down_src") val downSrc: String? = null, @SerialName("down_exp") val downExp: Double? = null)
+                       val down: List<Double>? = null, @SerialName("down_src") val downSrc: String? = null, @SerialName("down_exp") val downExp: Double? = null,
+                       val blink: SceneryBlink? = null)
+
+/** A frame taken after its spell of tracking blinked: n, how many blinks of that spell came before it; after_s, how long after the last it was taken. */
+@Serializable data class SceneryBlink(val n: Int, @SerialName("after_s") val afterS: Double)
 
 /** A whole capture, as sent to the server beside its photos (POST /api/projects/<id>/capture). */
 @Serializable
 data class CaptureRecord(
-    val v: Int = 12,                        // 2: plan, level, down_agree_deg; `ar.s` changes when tracking was lost and came back; accel_bias gone
+    val v: Int = 13,                        // 2: plan, level, down_agree_deg; `ar.s` changes when tracking was lost and came back; accel_bias gone
                                             // 3: detail, licence, credit; a photo's ref, still, ar.span
                                             // 4: scenery
                                             // 5: marked
@@ -113,6 +118,7 @@ data class CaptureRecord(
                                             // 11: gym.sweep, gym.cells (a gym capture with no tapping)
                                             // 10: a gym hold's sides, sides_of, sides_out, views, front, front_from, gsd_mm; gym.others; a capture of holds sends only those tapped or kept
                                             // 12: mode "splat", splat
+                                            // 13: blinks; a scenery frame's blink (mode "splat")
     val id: String,
     val app: String,
     val device: String,
@@ -141,6 +147,7 @@ data class CaptureRecord(
     val gym: RecordGym? = null,             // a gym climb's, found by their colour: its holds are in marked too
     val checked: List<String> = emptyList(),    // holds of marked the app found (not tapped), kept by the uploader looking them over (HoldReview)
     val splat: RecordSplat? = null,         // mode "splat": the middle its walk went round
+    val blinks: List<RecordBlink> = emptyList(),    // mode "splat": each time its tracking blinked, its world kept
 ) {
     fun json(): String = Plan.json.encodeToString(serializer(), this)
 }
@@ -150,6 +157,14 @@ data class CaptureRecord(
  * tracking in spell `s`, about how far its sides are from that (rock_m), and how far out the walk round it went (ring_m).
  */
 @Serializable data class RecordSplat(val centre: List<Double>, @SerialName("rock_m") val rockM: Double, @SerialName("ring_m") val ringM: Double, val s: String? = null)
+
+/**
+ * A blink of a capture of the scenery alone's tracking (lost for under CaptureFlow.LOST_S, lost_s): its world kept, as
+ * no photos tie another spell's, though places in it may have jumped. t: when it came back, in spell s; moved_m and
+ * turned_deg: from where the phone was last tracked before it to where it was first after (its walking in that time too).
+ */
+@Serializable data class RecordBlink(val t: Double, val s: String? = null, @SerialName("lost_s") val lostS: Double,
+                                     @SerialName("moved_m") val movedM: Double? = null, @SerialName("turned_deg") val turnedDeg: Double? = null)
 
 /**
  * A hold marked on the phone (its target or spot `id`): where it was tapped (p), in the world of the phone's tracking in

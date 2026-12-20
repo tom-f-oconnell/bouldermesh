@@ -594,6 +594,14 @@ def capture_task(mesh_dir: Path, project_dir: Path) -> dict:
 SUBJECT_ROCK_M = 2.0    # how far the walk's middle reaches, where the record doesn't say (the apps' CaptureFlow.ORBIT_ROCK_M)
 GROUND_POINTS = 50      # tracked points round the walk needed to say where the ground is; with fewer, it's PHONE_HEIGHT_M
 PHONE_HEIGHT_M = 1.4    # below the frames
+BLINK_SETTLE_S = 2.0    # frames taken sooner than this after the tracking blinked are left out (the apps' CaptureSession's)
+
+
+def _settling(f: dict) -> bool:
+    """Whether a capture of the scenery alone's frame was taken too soon after its spell of tracking blinked to be used:
+    the phone kept its world, but places in it may have jumped (the record's blinks say how far it seemed to)."""
+    b = f.get("blink")
+    return isinstance(b, dict) and isinstance(b.get("after_s"), (int, float)) and b["after_s"] < BLINK_SETTLE_S
 
 
 def _spell_number(s: str) -> int:
@@ -625,8 +633,10 @@ def splat_only_task(project_dir: Path) -> dict:
     that the walk's middle is at x = z = 0 and the ground at y = 0.
 
     Only the spell of tracking with the most frames is used: another's world is somewhere else, and with no photos of a
-    rock there's nothing to tie it by. Nothing is left out as the rock's (its box is None): the splat is all there is to
-    see. subject: the walk's middle and how far it reaches, {rock_m, ring_m, box}, for the viewer to frame it by.
+    rock there's nothing to tie it by. Nor its frames taken within BLINK_SETTLE_S of its tracking blinking (_settling()),
+    which may be placed a little off; blinks: {settle_s, left_out, at: the record's blinks of that spell}. Nothing is left
+    out as the rock's (its box is None): the splat is all there is to see. subject: the walk's middle and how far it
+    reaches, {rock_m, ring_m, box}, for the viewer to frame it by.
 
     Raises:
         ValueError: the capture has no frames of its scenery here.
@@ -639,8 +649,15 @@ def splat_only_task(project_dir: Path) -> dict:
     counts: dict[str, int] = {}
     for f in scenery:
         counts[f["ar"]["s"]] = counts.get(f["ar"]["s"], 0) + 1
-    spell = min(counts, key=lambda s: (-counts[s], _spell_number(s)))      # the most frames; of equals, the first
-    use = [f for f in scenery if f["ar"]["s"] == spell]
+    usable = [f for f in scenery if not _settling(f)]
+    if not usable:
+        raise ValueError("its frames were all taken just after its tracking blinked")
+    fits: dict[str, int] = {}
+    for f in usable:
+        fits[f["ar"]["s"]] = fits.get(f["ar"]["s"], 0) + 1
+    spell = min(fits, key=lambda s: (-fits[s], _spell_number(s)))      # the most frames used; of equals, the first
+    use = [f for f in usable if f["ar"]["s"] == spell]
+    settling = counts[spell] - len(use)
     level = next((lv for lv in rec.get("levels") or [] if isinstance(lv, dict) and lv.get("s") == spell and lv.get("down")), None)
     L = np.asarray(_levelling(level["down"]) if level else np.eye(3), float)
     said = rec.get("splat") if isinstance(rec.get("splat"), dict) else {}
@@ -663,11 +680,13 @@ def splat_only_task(project_dir: Path) -> dict:
         vm[:3, :3], vm[:3, 3] = R, -R @ c
         views.append({"name": f["name"], "folder": "scenery", "kind": f["kind"], "refine": True,
                       "K": [[k["fx"], 0, k["cx"]], [0, k["fy"], k["cy"]], [0, 0, 1]], "size": [k["w"], k["h"]], "viewmat": vm.tolist()})
-    ties = {s: {"status": "tracked", "frames": n} if s == spell else
+    ties = {s: {"status": "tracked", "frames": n, **({"settling": settling} if settling else {})} if s == spell else
             {"status": "left out", "frames": n, "why": "another spell of tracking: with no photos of a rock, nothing ties it to the one used"}
             for s, n in counts.items()}
     return {"views": views, "points": [(p - shift).tolist() for p in pts], "box": None, "ties": ties, "frames": len(scenery),
             "placed": len(views), "splat_only": True, "spell": spell,
+            "blinks": {"settle_s": BLINK_SETTLE_S, "left_out": settling,
+                       "at": [b for b in rec.get("blinks") or [] if isinstance(b, dict) and b.get("s") == spell]},
             "level": {"tilt_deg": round(math.degrees(math.acos(float(np.clip(np.trace(L) / 2 - 0.5, -1, 1)))), 3)} if level else None,
             "subject": {"rock_m": round(rock_m, 3), "ring_m": round(ring_m, 3), "tapped": tapped is not None,
                         "box": [[-rock_m, 0.0, -rock_m], [rock_m, max(rock_m, 1.0), rock_m]]}}
@@ -738,7 +757,7 @@ def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, 
     out_dir.mkdir(parents=True, exist_ok=True)
     extra = {"sources": "capture", "ties": task.get("ties"), "frames": task.get("frames")}
     if task.get("splat_only"):      # the scenery alone: nothing was left out as the rock's, and the viewer frames its middle
-        extra.update(splat_only=True, subject=task.get("subject"), spell=task.get("spell"), level=task.get("level"))
+        extra.update(splat_only=True, subject=task.get("subject"), spell=task.get("spell"), level=task.get("level"), blinks=task.get("blinks"))
     pano = [v for v in data if v["kind"] == "pano"]
     if pano:
         try:

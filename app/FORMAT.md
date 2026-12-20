@@ -99,7 +99,8 @@ Each side's tests read files the other really wrote (`shared/src/jvmTest/resourc
 A capture of the scenery alone (the site owner's Splat only, record mode "splat"): `POST /api/projects {name, splat:
 true}` (403 to anyone but the owner), its record and points, its scenery and `scenery/done` as below, and nothing to
 mesh: no photos, no `reconstruct`. The server fits its frames as they were tracked (splat.splat_only_task(): the spell
-of tracking with most frames, levelled by that spell's turn on the spot), leaving nothing out as a rock's, and lists the
+of tracking with most frames, levelled by that spell's turn on the spot, but for its frames taken within 2 s of the
+tracking blinking: BLINK_SETTLE_S), leaving nothing out as a rock's, and lists the
 splat as a mesh of its own (source `splat:<project>`, its file `scene.splat`) that only the owner is shown (its files,
 as any withheld mesh's, go by their address alone).
 
@@ -139,11 +140,11 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
 
 **The record** (`capture.json`, kept whole in the project):
 
-    v, id, app, device, started, ended     v is 12 (1: no plan, level or down_agree_deg; one `ar.s` whatever happened; 2: no detail, licence or credit; 4: no marked; 5: `level`, not `levels`;
+    v, id, app, device, started, ended     v is 13 (1: no plan, level or down_agree_deg; one `ar.s` whatever happened; 2: no detail, licence or credit; 4: no marked; 5: `level`, not `levels`;
                                            8: no mode "holds", gym.all, gym.library, nor a gym hold's lab and lib;
                                            9: no gym.others, nor what the capture got of each gym hold; and a capture of
                                            holds sent every hold it found, kept or not; 10: no gym.sweep or gym.cells;
-                                           11: no mode "splat", nor splat)
+                                           11: no mode "splat", nor splat; 12: no blinks, nor a scenery frame's blink)
     plan                  {key, made, guide}: the plan the capture went by, and its guide's sha1
     mesh, climbs          the mesh it adds to (none: a rock with no mesh), and the climbs it was kept to, if any
     mode                  "plan" (guided by a mesh), "orbit" (a rock or a gym climb with none), "holds" (v 9: holds for a
@@ -153,6 +154,12 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
     splat                 {centre, rock_m, ring_m, s} (v 12, mode "splat"): the middle its walk went round, where it was
                           tapped in the world of the tracking's spell s, about how far its sides reach, and how far out
                           the walk went (the owner can take it further out or nearer in as they go)
+    blinks                [{t, s, lost_s, moved_m, turned_deg}] (v 13, mode "splat"): each time its tracking was lost
+                          for under a second and came back with its world kept (another spell would have nothing to tie
+                          it by): when it came back, in spell s, how long it was lost, and how far the phone moved and
+                          turned from where it was last tracked to where it was first after (its walking in that time
+                          too: a jump shows as more than that). Each scenery frame of that spell after it has a blink
+                          (Scenery, below)
     fit                   {scale, rot, shift, tilt_deg, taps, matched, rms_m}: the mesh-to-world fit used; tilt_deg is how
                           far off level the mesh turned out to be, and scale its metres a unit
     place                 {lat, lng, alt, acc_m, n, seconds}: its GPS fixes averaged, the phone moving about the rock.
@@ -236,7 +243,8 @@ to each 5 cm}. The warnings (Session's FEW_CORNERS, FEW_LINKS, FEW_AR_POINTS) ar
 **Scenery** (record v 4, `scenery`): frames of what's around the rock, for the site's backdrop, never meshed: those of
 a walk round it (kind "walk", `scn_<capture>_<nnn>.jpg`) and of the turn on the spot (kind "pano",
 `pano_<capture>_<nn>.jpg`), each {name, kind, t, ar: {s, p, q} as a photo's, k: its lens, turn, sharp, blur_px, down,
-down_src, down_exp as a photo's (record v 6)}, for the
+down_src, down_exp as a photo's (record v 6), and for the scenery alone, blink: {n, after_s}, how many of its spell's
+blinks came before it and how long after the last it was taken (record v 13; none before any)}, for the
 picture as stored (upright, EXIF Orientation 1, no readings in its EXIF). Sent after the request to mesh, each to
 `POST /api/projects/<id>/scenery` (multipart, kept in the project's scenery/), then `POST /api/projects/<id>/scenery/done`;
 the server fits them once the capture's mesh is made (backend/splat.py) and puts `scene.splat`, `scene-small.splat`,
