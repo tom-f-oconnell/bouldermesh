@@ -84,6 +84,28 @@ def best(record: dict | None) -> dict | None:
     return None
 
 
+SD = {"edited": 5.0, "skyline": 5.0, "text": 50.0}     # degrees a heading from each source is taken to be good to
+COMPASS_SD = (5.0, 25.0)     # ... and from photos' compasses: at best (several agreeing), and from one photo alone
+
+
+def sd(record: dict | None) -> float | None:
+    """About how far off best()'s heading may be, in degrees (one standard deviation), for showing what follows from it
+    as uncertain (the viewer's Sun mode); None with no heading. Rough, from how the sources compared on the meshes that
+    have two (Dec 20, 2026): skylines and several photos' compasses within 2-4 degrees of each other, guidebook text 40-55
+    from either. Photos' compasses: their spread over the root of their number, but no better than COMPASS_SD's first, as
+    what throws a phone's compass off throws all of its photos' off together."""
+    found = best(record)
+    if not found:
+        return None
+    if found["source"] != "compass":
+        return SD[found["source"]]
+    compass = record["compass"]
+    photos = compass.get("photos", 1)
+    if photos < 2:
+        return COMPASS_SD[1]
+    return round(min(max(compass.get("spread_deg", 0.0) / photos ** 0.5, COMPASS_SD[0] if photos >= STRONG_COMPASS else 12.0), COMPASS_SD[1]), 1)
+
+
 def _bearing(x: float, z: float) -> float:
     """The compass bearing, in the mesh's own frame, of a horizontal direction: its -Z axis as north, +X as east."""
     return math.degrees(math.atan2(x, -z)) % 360

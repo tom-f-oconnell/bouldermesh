@@ -31,6 +31,7 @@ identical runs, so anything from one or two seeds is only suggestive.
 - [What a restart does to machines' jobs](#what-a-restart-does-to-machines-jobs)
 - [Work in the background (`backend/background.py`)](#work-in-the-background-backendbackgroundpy)
 - [Placing meshes together (`backend/heading.py`, the viewer's Nearby)](#placing-meshes-together-backendheadingpy-the-viewers-nearby)
+- [Where the sun reaches (`backend/sunbake.py`, the viewer's Sun)](#where-the-sun-reaches-backendsunbakepy-the-viewers-sun)
 - [Which way is down (`backend/orientation.py`)](#which-way-is-down-backendorientationpy)
 - [Depth maps on the GPU (not the default yet)](#depth-maps-on-the-gpu-not-the-default-yet)
 - [The global mapper (`backend/pipeline.py`, `MAPPER`)](#the-global-mapper-backendpipelinepy-mapper)
@@ -1210,6 +1211,45 @@ Other ways to tell, not built:
 USGS 3DEP's 1 m lidar elevation covers Joshua Tree, the Buttermilks, Hueco Tanks, Red Rocks and Yosemite (its 1/3
 arc-second, about 10 m, the whole US), from one request a square: 300 m at Joshua Tree came in 9 s as 360 KB of
 heights, 65 m of relief (now shown under Nearby, above).
+
+## Where the sun reaches (`backend/sunbake.py`, the viewer's Sun)
+
+The viewer's *Sun* setting lights a mesh as the sun would at a date and time: which parts are in sun, which in shade,
+and when that changes. It needs where the mesh is (the sun's place in the sky: `sun_at()`, good to a tenth of a
+degree), which way is up, and which way it faces (`heading.py`), and then what's in the sun's way.
+
+**The bake.** What's in the way is worked out once per mesh, for the whole sky rather than for one time: for each of
+up to 100,000 points of its surface, which of 900 directions (every 6° of bearing and of height) it sees. A date, a
+time or a better facing is then only a lookup, in the browser. Directions are in the mesh's own frame, so a facing
+that changes later needs no new bake: the sun's bearing less the facing is the bearing looked up.
+
+The image has no ray caster, so shadows are told as a renderer's shadow map tells them, in numpy (torch for the one
+slow step): for each direction, samples all over the surface go into a grid seen from there, each cell keeping the
+one nearest the sun, and a point is lit if nothing in its cell is nearer than it by more than a margin. On a test
+scene of ground and a wall, 0.13% of points are wrong away from the shadow's edge. The margin grows where the sun
+glances along the surface, so at 5° to it nothing within 13 cells casts a shadow: little light falls there anyway.
+
+**Big meshes.** It's made from the lightest copy the viewer has (the preview, 150,000 faces), less the stray pieces
+the cleanup hides, and thinned to 100,000 points: a 5 million face wall costs what a small boulder does, about a
+minute of one core and 400 MB, and only its shadows are coarser (a cell is 3 cm on a boulder, more on a long wall). So it
+runs on the server, not on machines: in a process of its own at the lowest priority, one at a time. It's made the
+first time someone chooses Sun for a mesh (the viewer waits, showing how far it is), not for every mesh ahead of
+time, and again when the copy or the cleanup changes. Uploads (no known up) and gyms (inside) have none. The file
+(`packed/sun.bin.gz`, 0.5-3 MB) sits with the copies, which backups leave out.
+
+**In the viewer** (`frontend/sun.js`, fetched when Sun is first chosen). The points go into a grid of cells over the
+mesh that its surface looks itself up in, as Coverage does, so whichever copy or tiles are drawn are lit the same.
+Each point's light now (the share of the sun reaching it, and how much open sky it sees) is a small texture written
+again as the time moves. The rock is drawn plain, lit by that sun and sky alone, because its photos' own sun and
+shadows are in its texture; *Photo* puts the texture under the same light, shadows and all. Taking the photos' light
+out of the texture is not done: for a capture, whose photos have times, this same bake says where their shadows fell.
+
+**How sure.** The sun's bearing moves 8-17° an hour for most of the day here, so a facing 5° off is 20-40 minutes
+off for when a wall gains or loses the sun. `heading.sd()` gives a rough figure for each source (5° for a skyline,
+several agreeing compasses or a facing set by hand, 25° for one photo's compass, 50° for guidebook text), and the
+shadow's edge is spread over that range of bearings, so what's shown as half lit is what may or may not be. A slider
+tries other facings. Not counted at all: trees, neighbouring rocks, and the far horizon (`skyline.py` has it, for
+later), which matter most early and late.
 
 ## Which way is down (`backend/orientation.py`)
 

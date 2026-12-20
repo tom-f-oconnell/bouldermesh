@@ -89,6 +89,7 @@ import glbpack  # noqa: E402
 import copybake  # noqa: E402
 import heading as heading_mod  # noqa: E402
 import skyline as skyline_mod  # noqa: E402
+import sunbake  # noqa: E402
 import terrain as terrain_mod  # noqa: E402
 import meshclean  # noqa: E402
 import lostsurface  # noqa: E402
@@ -7112,6 +7113,93 @@ def skyline_progress() -> dict:
     name = now and (q("SELECT name FROM meshes WHERE id=?", now["mid"], one=True) or {}).get("name")
     return {"on": bool(settings().get("facing.skyline")), "total": total, "checked": checked, "found": found,
             "queued": _skylines.qsize(), "now": {"name": name, "seconds": round(time.time() - now["since"])} if now else None}
+
+
+# the viewer's Sun mode: what each part of a mesh sees of the sky (sunbake.py), worked out the first time someone asks
+# for a mesh's, one at a time, in a process of its own at the lowest CPU priority. Not for every mesh ahead of time:
+# about a minute of a core each, and few are ever asked for. Each is made from the mesh's light copy, at most
+# sunbake.POINTS points, so a big mesh costs what a small one does
+_suns: "queue.Queue[str]" = queue.Queue()
+_sun_lock = threading.Lock()
+_sun_queued: list[str] = []
+_sun_now: dict = {}
+_sun_failed: dict[str, tuple[list, str]] = {}     # a mesh's bake that failed: what it was of, and why (till that changes, or a restart)
+SUN_MOST_WAITING = 30       # asked for beyond this many waiting, a mesh is told to ask again later
+SUN_MOST_SECONDS = 1200
+
+
+def sun_source(mid: str) -> dict:
+    """What a mesh's sun bake is made from (sunbake.source(): {src, lod, copy, key}), or {why} if it's to have none:
+    an upload (which way is down isn't known) or a gym's (it's inside)."""
+    m = q("SELECT source, filename FROM meshes WHERE id=?", mid, one=True)
+    if not m or not (MESHES / mid).is_dir():
+        return {"why": "there's no such mesh"}
+    if not (m["source"] or "").startswith("project:"):
+        return {"why": "which way is down isn't known for an uploaded mesh"}
+    if is_gym_mesh(mid, m["source"]):
+        return {"why": "it's a gym's, inside"}
+    return sunbake.source(MESHES / mid, m["filename"])
+
+
+def sun_state(mid: str, ask: bool = True) -> dict:
+    """A mesh's sun bake for the viewer: {state: "ready", url, heading ({deg, source, detail, sd_deg} or None), lat, lng},
+    {state: "baking", progress, ahead} while it's worked out or waits its turn, {state: "none" | "failed", why}.
+    ask: start working it out if it hasn't been."""
+    found = sun_source(mid)
+    if "why" in found:
+        return {"state": "none", "why": found["why"]}
+    rec = sunbake.record(MESHES / mid)
+    if rec and rec.get("key") == found["key"]:
+        heading = mesh_heading(mid)
+        if heading:
+            heading = {**heading, "sd_deg": heading_mod.sd(heading_mod.load(MESHES / mid))}
+        place = q("SELECT lat, lng FROM meshes WHERE id=?", mid, one=True)
+        return {"state": "ready", "url": f"/api/meshes/{mid}/sun.bin?s={rec['made']}", "heading": heading,
+                "lat": place["lat"], "lng": place["lng"], "points": rec["points"]}
+    failed = _sun_failed.get(mid)
+    if failed and failed[0] == found["key"]:
+        return {"state": "failed", "why": failed[1]}
+    with _sun_lock:
+        if _sun_now.get("mid") == mid:
+            return {"state": "baking", "progress": _sun_now.get("frac", 0.0), "ahead": 0}
+        if mid not in _sun_queued:
+            if not ask:
+                return {"state": "none", "why": "it hasn't been worked out yet"}
+            if len(_sun_queued) >= SUN_MOST_WAITING:
+                return {"state": "none", "why": "too many meshes are waiting for theirs: try again in a few minutes"}
+            _sun_queued.append(mid)
+            _suns.put(mid)
+        return {"state": "baking", "progress": None, "ahead": _sun_queued.index(mid) + bool(_sun_now)}
+
+
+def sun_mesh(mid: str) -> dict:
+    """Bake a mesh's sun (sunbake.py, in a process of its own); its record. Raises RuntimeError with why if it fails."""
+    m = q("SELECT filename FROM meshes WHERE id=?", mid, one=True)
+    return sunbake.run(MESHES / mid, m["filename"], lambda frac: _sun_now.update(frac=frac), SUN_MOST_SECONDS)
+
+
+def sun_worker() -> None:
+    while True:
+        mid = _suns.get()
+        with _sun_lock:
+            if mid in _sun_queued:
+                _sun_queued.remove(mid)
+            _sun_now.update(mid=mid, since=time.time(), frac=0.0)
+        use_processing_cores()
+        ok, key = True, None
+        try:
+            key = sun_source(mid).get("key")
+            if key:
+                rec = sun_mesh(mid)
+                print(f"{mid}: sun: {rec['points']} points baked in {rec['seconds']} s, {rec['bytes'] / 1e6:.2f} MB", flush=True)
+        except Exception as e:  # never let the thread die
+            ok = False
+            _sun_failed[mid] = (key, str(e)[:300])
+            print(f"{mid}: baking its sun failed: {type(e).__name__}: {e}", flush=True)
+        finally:
+            with _sun_lock:
+                _sun_now.clear()
+        SUN_WORK.ended(ok)
 
 
 def metres_per_unit(mid: str) -> float | None:
@@ -25496,6 +25584,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "not found"}, 404)
                 got = mesh_gym(m[1], self.is_editor())
                 return self.send_json(got) if got else self.send_json({"error": "not a gym capture's mesh, or not looked over yet"}, 404)
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/sun(\.bin)?", p)
+            if m:   # the viewer's Sun mode: how its bake stands (worked out when first asked for), and the bake, named by its time (?s=)
+                if self.unseen(m[1]):
+                    return self.send_json({"error": "not found"}, 404)
+                if not m[2]:
+                    return self.send_json(sun_state(m[1], ask=not self.probing))
+                rec = sunbake.record(MESHES / m[1])
+                same = bool(rec and qs.get("s") and qs["s"][0] == str(rec["made"]))
+                return self.send_file(MESHES / m[1] / sunbake.DIR / sunbake.FILE, headers={"Content-Encoding": "gzip"},      # kept gzipped: the browser unzips it
+                                      cache=tile_cache(bool(withheld_meshes().get(m[1])), same))
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/gymwall\.glb", p)
             if m:   # its wall without its holds (gyms.WALL_GLB), named by its time (?v=)
                 if self.unseen(m[1]):
@@ -29286,6 +29384,7 @@ REPLICA_WORK = background.queue("replicas", "Climbs set in gyms", lambda: {"wait
 HOLDKIT_WORK = background.queue("holdkits", "Holds to print or machine", lambda: {"waiting": _kits_wanted.qsize(), "running": _work_named(_kit_now)}, "kit")
 THUMB_WORK = background.queue("thumbs", "Meshes' pictures", _thumb_left)
 SKYLINE_WORK = background.queue("skyline", "Which way meshes face, from skylines", _skyline_left)
+SUN_WORK = background.queue("sun", "Where the sun reaches, for meshes asked of", lambda: {"waiting": len(_sun_queued), "running": _work_named(_sun_now, _sun_now.get("frac", 0.0))})
 SCENERY_WORK = background.queue("scenery", "Captures' scenery, on machines", _scenery_left, "capture")
 SPLAT_WORK = background.queue("splats", "Splats", lambda: {"waiting": _splats.qsize(), "running": _work_named(_splat_now)})
 BOWL_WORK = background.queue("bowls", "Backdrops from meshes' photos", _bowl_left)
@@ -30774,6 +30873,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=replica_worker, daemon=True, name="replicas").start()
     threading.Thread(target=kit_worker, daemon=True, name="hold-kits").start()
     threading.Thread(target=skyline_worker, daemon=True).start()
+    threading.Thread(target=sun_worker, daemon=True, name="sun").start()
     threading.Thread(target=adopt_old_pools, daemon=True).start()
     threading.Thread(target=retire_all_covered, daemon=True, name="retire-covered").start()
     threading.Thread(target=holds_worker, daemon=True, name="video-holds").start()

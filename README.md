@@ -86,6 +86,7 @@ flowchart TB
     tiles["Tiles"]
     thumb["Picture"]
     bowl["Backdrop"]
+    sun["Sun and shade"]
     splat["Scenery splats (captures' walks)"]
   end
   subgraph st_beta["Beta and climbers"]
@@ -170,6 +171,7 @@ flowchart TB
   click tiles href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Tiles: its models and what starts it" _top
   click thumb href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Picture: its models and what starts it" _top
   click bowl href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Backdrop: its models and what starts it" _top
+  click sun href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Sun and shade: its models and what starts it" _top
   click splat href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Scenery splats (captures' walks): its models and what starts it" _top
   click beta href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Beta (who climbed, where they held): its models and what starts it" _top
   click lines href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Goes and climbs' lines: its models and what starts it" _top
@@ -499,6 +501,8 @@ _server or machine_`"]
   end
   bowl["`Backdrop
 _server or machine_`"]
+  sun["`Sun and shade
+_server_`"]
   subgraph splat["`Scenery splats (captures' walks)
 _machine_`"]
     splat_m0["walk frames tied to the mesh's cameras (phone tracking)"]
@@ -564,6 +568,9 @@ flowchart LR
   bowl["Backdrop"]
   bowl_a0{{"a new mesh"}} -.->|"soon"| bowl
   bowl_a1{{"bowl.VERSION raised"}} -.->|"3 min after start"| bowl
+  sun["Sun and shade"]
+  sun_b0(["Sun (the viewer's Mesh setting) · site"]) --> sun
+  sun_a0{{"Sun chosen for a mesh whose light copy or cleanup has changed since"}} -.->|"at once"| sun
   splat["Scenery splats (captures' walks)"]
   splat_a0{{"a capture with a scenery walk"}} -.->|"after meshing"| splat
   splat_a1{{"asked for a mesh (admin action scenery-fit)"}} -.->|"ahead of the queue"| splat
@@ -574,8 +581,8 @@ flowchart LR
   copies ==> thumb
   classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
   classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
-  class retexture_b0,retexture_b1,retexture_b2,repack_b0,thumb_b0 button
-  class retexture_a0,retexture_a1,retexture_a2,retexture_a3,repack_a0,repack_a1,copies_a0,copies_a1,bake_a0,bake_a1,tiles_a0,tiles_a1,thumb_a0,thumb_a1,bowl_a0,bowl_a1,splat_a0,splat_a1 event
+  class retexture_b0,retexture_b1,retexture_b2,repack_b0,thumb_b0,sun_b0 button
+  class retexture_a0,retexture_a1,retexture_a2,retexture_a3,repack_a0,repack_a1,copies_a0,copies_a1,bake_a0,bake_a1,tiles_a0,tiles_a1,thumb_a0,thumb_a1,bowl_a0,bowl_a1,sun_a0,splat_a0,splat_a1 event
 ```
 
 <a name="stage-beta"></a>
@@ -913,6 +920,8 @@ _server or machine_`"]
     end
     bowl["`Backdrop
 _server or machine_`"]
+    sun["`Sun and shade
+_server_`"]
     subgraph splat["`Scenery splats (captures' walks)
 _machine_`"]
       splat_m0["walk frames tied to the mesh's cameras (phone tracking)"]
@@ -1071,6 +1080,7 @@ Where each runs (a machine: `remote_job.py --task ...`), and what it writes:
 | Tiles | machine (`--task tiles`) | `tiles/` |
 | Picture | server or machine (`--task thumb`) | `thumb/` |
 | Backdrop | server or machine (`--task bowl`) | `scene-bowl.webp`, `bowl.json` |
+| Sun and shade | server | `packed/sun.bin.gz`, `packed/sun.json` |
 | Scenery splats (captures' walks) | machine (`--task splat`) | `scene.splat`, `scene.json` |
 | Beta (who climbed, where they held) | server or machine (`--task beta`) | `beta.json`, `beta_poses.json` |
 | Goes and climbs' lines | server | `lines.json` |
@@ -3354,6 +3364,7 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
     python3 tests/test_worker_setup.py # offline: the worker's --setup, Docker check and offer to start by itself, on machines described
     python3 tests/test_heading.py     # offline: which way a mesh faces, from photos' compasses and Mountain Project's text, and which wins
     python3 tests/test_declination.py # offline: magnetic declination (compasses kept from magnetic north), against NOAA's test values
+    python3 tests/test_sunbake.py     # offline: where the sun reaches on a mesh (the viewer's Sun), against a scene whose shadows are known
     python3 tests/test_terrain.py     # offline: elevation squares, with stand-ins for USGS's and IGN's services
     python3 tests/test_skyline.py     # offline: facing from a made-up skyline, and each way it gives up early
     python3 tests/test_incremental.py # offline: adding photos to a kept model: the re-solve gates, the pipeline's side
