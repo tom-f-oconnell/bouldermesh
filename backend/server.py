@@ -8966,7 +8966,7 @@ _tiers: dict = {"at": 0.0, "report": None}
 # remade by the admin page's buttons at low priority, after old meshes (old_rerun 1) and YouTube's re-searches (2):
 # old_rerun's value for each, the order _claim_old() takes them in
 REMAKE_RANKS = {"pipeline": 3, "new_data": 3, "grouping": 3, "fallback": 4, "roi": 3, "collapsed": 1, "vggt": 3, "clip": 3,
-                "frames": 3, "alone": 3, "lost": 3, "split": 3, "found": 3, "lenses": 3}
+                "frames": 3, "alone": 3, "lost": 3, "split": 3, "found": 3, "lenses": 3, "global": 1}
 ROI_URGENT_RANK = 1     # a mesh OpenMVS cut over roicrop.URGENT of goes with old meshes
 
 
@@ -9273,14 +9273,15 @@ def mesh_tiers(fresh: bool = False) -> dict:
         {pipeline_version, texture_version, meshes, rules, pipeline, fallback: {n, why: {why: n}}, texture,
         texture_unkept, new_data, new_photos, grouping, roi (possibly cropped by OpenMVS: roicrop.py), roi_urgent,
         roi_flagged, roi_unknown, roi_replace (cropped, whose cameras couldn't be taken as they were: run_kept()),
-        collapsed (that placed photos collapsed: collapsed_existing_meshes()), vggt, lenses, split, clip, clip_waits, ids:
-        {pipeline, fallback, texture, new_data, grouping, roi (those cut most first), roi_replace, collapsed, vggt, lenses,
-        split, clip}}.
+        collapsed (that placed photos collapsed: collapsed_existing_meshes()), global (placed by the global mapper before
+        its placings were checked: unchecked_global()), vggt, lenses, split, clip, clip_waits, ids: {pipeline, fallback,
+        texture, new_data, grouping, roi (those cut most first), roi_replace, collapsed, global, vggt, lenses, split, clip}}.
     """
     if not fresh and _tiers["report"] and time.time() - _tiers["at"] < TIERS_EVERY:
         return _tiers["report"]
     ids: dict[str, list[str]] = {"pipeline": [], "fallback": [], "texture": [], "new_data": [], "grouping": grouping_tier(),
-                                 "collapsed": [], "vggt": [], "clip": [], "frames": [], "split": [], "found": [], "lenses": []}
+                                 "collapsed": [], "vggt": [], "clip": [], "frames": [], "split": [], "found": [], "lenses": [],
+                                 "global": []}
     framing = frames_tier()
     found = found_tier()
     tried_lenses = lenses_tried()
@@ -9314,6 +9315,8 @@ def mesh_tiers(fresh: bool = False) -> dict:
         if out:
             ids["clip"].append(m["id"])
         clip_waits += waits
+        if unchecked_global(m["id"]):   # placed again from scratch, and judged against by its faces alone (run_reconstruct())
+            ids["global"].append(m["id"])
         roi = rec.get("roi") or {}
         if (rec.get("collapsed") or {}).get("n"):     # placed again from scratch: not from its cameras, whatever else
             ids["collapsed"].append(m["id"])
@@ -9348,7 +9351,7 @@ def mesh_tiers(fresh: bool = False) -> dict:
     ids["lost"] = [x["mid"] for x in lost_tier()]
     report = {"lost": len(ids["lost"]), "alone": alone["climbs"], "alone_boulders": len(alone["carriers"]), "roi": len(cropped), "roi_urgent": sum(s is not None and s > roicrop.URGENT for s in shares),
               "roi_flagged": sum(s is not None and s > roicrop.FLAG for s in shares), "roi_unknown": shares.count(None),
-              "roi_replace": len(replace), "collapsed": len(ids["collapsed"]), "vggt": len(ids["vggt"]), "lenses": len(ids["lenses"]), "split": len(ids["split"]), "clip": len(ids["clip"]), "clip_waits": clip_waits,
+              "roi_replace": len(replace), "collapsed": len(ids["collapsed"]), "global": len(ids["global"]), "vggt": len(ids["vggt"]), "lenses": len(ids["lenses"]), "split": len(ids["split"]), "clip": len(ids["clip"]), "clip_waits": clip_waits,
               "frames": len(ids["frames"]), "frames_unchecked": len(framing["unchecked"]), "frames_check": dict(_frames_check),
               "found": len(ids["found"]),
               "pipeline_version": pipeline.PIPELINE_VERSION, "texture_version": pipeline.TEXTURE_VERSION, "meshes": len(rows), "adds": adds,
@@ -9468,7 +9471,8 @@ def queue_remakes(mids: list[str], tier: str, add: bool = False) -> dict:
             "vggt": "its photos needed VGGT, which couldn't run where it was made",
             "lenses": "lenses it placed can't be real, which bend it: its photos placed again, their middles held",
             "split": "the mapper made models apart of its photos, which may be joined now",
-            "clip": "it was made from photos its filter now rejects"}[tier]
+            "clip": "it was made from photos its filter now rejects",
+            "global": "the global mapper placed it before its placings were checked (Nov 15-17, 2026), as made ghost sheets of some"}[tier]
     free = "ci.status IN ('done','skipped','failed','hidden') AND ci.redo IS NULL AND ci.blocked IS NULL"
     queued: list[str] = []
     for mid in dict.fromkeys(mids):
@@ -9525,9 +9529,11 @@ def lost_tier() -> list[dict]:
     """The current meshes that lack surface an older version of them had, though they place its photos (LOST_LIST, from
     the census of Dec 9, 2026: experiments/lostsurface): [{mid, before, absent}], to be made again from their cameras
     with that version's points carried over (queue_kept()'s carry). One made again since is another mesh, and no longer
-    in it; from then on lost_surface() judges each remake as it's made."""
+    in it; from then on lost_surface() judges each remake as it's made. Not one the global mapper placed unchecked
+    (unchecked_global()): its cameras are what's wrong with it (Caveman Boulder's lacked an older version's surface that
+    was a ghost copy of its cave), and the "global" tier places its photos again."""
     return [{"mid": mid, **x} for mid, x in (_read_json(LOST_LIST) or {}).items()
-            if q("SELECT 1 FROM meshes WHERE id=? AND replaced_by IS NULL", mid, one=True)]
+            if q("SELECT 1 FROM meshes WHERE id=? AND replaced_by IS NULL", mid, one=True) and not unchecked_global(mid)]
 
 
 def queue_kept(mids: list[str], why: str, carry: str | None = None) -> dict:
@@ -10067,6 +10073,17 @@ def misplaced_before(before: str, mid: str) -> set[str]:
     return gone
 
 
+def unchecked_global(mid: str) -> bool:
+    """Whether COLMAP's global mapper placed mesh mid's cameras before its placings were checked (from Nov 17, 2026,
+    pipeline._keep_consistent(): its mapper.json has no "consistent"). Some it placed, as the app's default for two
+    days, have ghost sheets from cameras in the wrong spot, which count among the photos they place
+    (experiments/mapper/global-mapper-issues.md): Caveman Boulder's held off five remakes by the incremental mapper,
+    which placed 165-167 of its photos to its 176 (Nov 19 - Dec 19). So they're placed again from scratch (mesh_tiers()'s
+    "global"), and a mesh placed afresh is judged against one by its faces alone (run_reconstruct())."""
+    m = _read_json(MESHES / mid / pipeline.MAPPER_FILE) or {}
+    return m.get("mapper") == "global" and "consistent" not in m
+
+
 def mostly_collapsed(mid: str) -> bool:
     """Whether at least half the photos a mesh placed were placed collapsed (its record's "collapsed"): no measure of
     a mesh made again (run_reconstruct()'s keep_better), as an old one isn't."""
@@ -10266,9 +10283,9 @@ def add_default(pid: str, inputs: dict | None, log, to: str | None = None) -> st
     whatever it had of the mesh before's (Vanishing Point Boulder's kept 2 of 24 cameras).
 
     None, and every photo is placed, where the mesh is old, a demo, or one a tier would have placed again (an older
-    pipeline, the CPU's SIFT unjudged, VGGT needed and not run, photos placed collapsed); where a photo it placed isn't
-    among the project's now, or isn't the file it was; and where the project has no photo it wasn't made from (a
-    rebuild of the same photos is one from scratch).
+    pipeline, the CPU's SIFT unjudged, VGGT needed and not run, photos placed collapsed, the global mapper's placing
+    unchecked); where a photo it placed isn't among the project's now, or isn't the file it was; and where the project
+    has no photo it wasn't made from (a rebuild of the same photos is one from scratch).
     """
     mid = to or (q("SELECT mesh_id FROM projects WHERE id=?", pid, one=True) or {}).get("mesh_id")
     m = q("SELECT source, rules, demo FROM meshes WHERE id=? AND replaced_by IS NULL", mid, one=True) if mid else None
@@ -10284,7 +10301,8 @@ def add_default(pid: str, inputs: dict | None, log, to: str | None = None) -> st
            "it was made from the CPU's SIFT, unjudged" if pipeline.fallback_tier(made) else
            "its photos needed VGGT, which couldn't run where it was made" if pipeline.vggt_tier(made) else
            "lenses it placed can't be real" if pipeline.lenses_tier(made, modelcheck.load(MESHES / mid)) else
-           "it placed some photos collapsed" if (rec.get("collapsed") or {}).get("n") else None)
+           "it placed some photos collapsed" if (rec.get("collapsed") or {}).get("n") else
+           "the global mapper placed it before its placings were checked" if unchecked_global(mid) else None)
     changed = [n for n in placed if n not in now or n in was and list(was[n]) != list(now[n])]
     if not why and changed:
         why = (f"{plural(len(changed), 'photo')} it placed {'is' if len(changed) == 1 else 'are'}n't among its photos now, or "
@@ -10674,10 +10692,14 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
         if judged and mostly_collapsed(before):
             judged = False
             log(f"mesh {before} placed most of its photos collapsed, shrunk to a speck: this isn't judged against it")
+        by_faces = bool(judged and unchecked_global(before) and not unchecked_global(mid))
+        if by_faces:
+            log(f"the global mapper placed mesh {before} before its placings were checked: this, placed afresh, is judged "
+                "against it by its faces alone")
         clean_mesh(mid, log)    # before it's judged: what it shows is what's looked for of the mesh before's surface
-        placed = fewer_placed(before, mid, pdir / "photos") if judged else None      # never an old one over it
-        dropped = lost_placed(before, mid, pdir / "photos") if judged and not placed else None
-        surface = lost_surface(before, mid, log) if judged and not placed and not dropped else None
+        placed = fewer_placed(before, mid, pdir / "photos") if judged and not by_faces else None      # never an old one over it
+        dropped = lost_placed(before, mid, pdir / "photos") if judged and not by_faces and not placed else None
+        surface = lost_surface(before, mid, log) if judged and not by_faces and not placed and not dropped else None
         gone = surface if lostsurface.worse(surface) else None
         smaller = fewer_faces(before, mid) if judged and not (placed or dropped) and (surface is None or "unknown" in surface) else None
         worse = placed or dropped or gone or smaller
@@ -30363,7 +30385,7 @@ def admin_holder_set(body: dict) -> dict:
 
 def admin_remake_tier(body: dict) -> dict:
     """Queue the meshes of one of mesh_tiers()'s tiers to be made again at low priority (queue_remakes()):
-    {"tier": "pipeline" | "fallback" | "new_data" | "grouping" | "roi" | "collapsed" | "vggt" | "lenses" | "split" | "clip" | "frames" | "found" | "alone" | "lost", "add": true to add new photos to meshes' models rather than
+    {"tier": "pipeline" | "fallback" | "new_data" | "grouping" | "roi" | "collapsed" | "global" | "vggt" | "lenses" | "split" | "clip" | "frames" | "found" | "alone" | "lost", "add": true to add new photos to meshes' models rather than
     remake, "urgent": with "roi", only those OpenMVS cut over roicrop.URGENT of}."""
     tier = body.get("tier")
     if tier not in REMAKE_RANKS:

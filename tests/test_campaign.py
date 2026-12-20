@@ -2692,6 +2692,19 @@ assert current() == m9 and (server.scale_mod.load(server.MESHES / m9) or {}).get
     "made current by hand: given what a new current mesh is"
 server.make_current(m10)
 assert current() == m10
+# placed by the global mapper before its placings were checked: in the "global" tier, and one placed afresh is judged
+# against it by its faces alone, however many photos it places
+(server.MESHES / m10 / pipeline.MAPPER_FILE).write_text(json.dumps({"mapper": "global", "why": "MAPPER is 'global'"}))
+assert server.unchecked_global(m10) and m10 in server.mesh_tiers(fresh=True)["ids"]["global"]
+placing[:] = "a"
+faces_made["n"] = 250
+m11 = server.run_reconstruct(kept, keep_better=True)
+assert current() == m10, "under half its faces: the one before stays even so"
+assert f"the global mapper placed mesh {m10} before its placings were checked" in server.read_log(kept)
+faces_made["n"] = 400
+m12 = server.run_reconstruct(kept, keep_better=True)
+assert current() == m12 and not server.unchecked_global(m12), "fewer photos placed than the unchecked placing: it takes over"
+assert m12 not in server.mesh_tiers(fresh=True)["ids"]["global"]
 pipeline.reconstruct = fake_reconstruct
 print("the same photos once, and keeping the better mesh OK")
 

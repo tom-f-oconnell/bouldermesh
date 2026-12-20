@@ -84,6 +84,11 @@ try:
     made("abc", collapsed={"n": 2})
     assert server.add_default(pid, given("e"), log) is None and "collapsed" in lines[-1]
     made("abc")
+    (d / pipeline.MAPPER_FILE).write_text(json.dumps({"mapper": "global"}))
+    assert server.add_default(pid, given("e"), log) is None and "global mapper" in lines[-1], "placed by the global mapper, unchecked"
+    (d / pipeline.MAPPER_FILE).write_text(json.dumps({"mapper": "global", "consistent": {"first": {"ok": True}}}))
+    assert server.add_default(pid, given("e"), log) == mid, "the global mapper's placing, checked"
+    (d / pipeline.MAPPER_FILE).unlink()
     server.q("UPDATE meshes SET rules=? WHERE id=?", server.MESH_RULES - 1, mid, write=True)
     assert server.add_default(pid, given("e"), log) is None, "an old mesh: made again from scratch"
     server.q("UPDATE meshes SET rules=? WHERE id=?", server.MESH_RULES, mid, write=True)
@@ -196,6 +201,9 @@ try:
     server.LOST_LIST = pathlib.Path(tmp) / "lost.json"
     server.LOST_LIST.write_text(json.dumps({mid: {"before": other, "absent": 0.2}, other: {"before": "e" * 12, "absent": 0.1}, "f" * 12: {"before": mid, "absent": 0.3}}))
     assert server.lost_tier() == [{"mid": mid, "before": other, "absent": 0.2}], "not one replaced since, or gone"
+    (d / pipeline.MAPPER_FILE).write_text(json.dumps({"mapper": "global"}))
+    assert server.lost_tier() == [], "not one the global mapper placed unchecked: its photos are placed again"
+    (d / pipeline.MAPPER_FILE).unlink()
     (d / reconstruction.FILE).write_bytes(b"kept")
     assert server.queue_kept([mid], "it lacks surface", carry=other) == {"queued": 1, "busy": 0, "unkept": 0}
     with server.jobs.mutex:

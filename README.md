@@ -1483,6 +1483,13 @@ that then agree with it. The admin page counts
 the current meshes that have any (looked for once in each kept reconstruction), and *Place again the collapsed* remakes
 them from scratch, with old meshes.
 
+**The global mapper's unchecked placings.** COLMAP 4.2.1's global mapper was the default from Nov 15 to 17, 2026, before
+its placings were checked, and some of its meshes have ghost sheets from cameras placed in the wrong spot
+(experiments/mapper/global-mapper-issues.md). *Place again the global mapper's* on the admin page remakes those still
+current from scratch, with old meshes. Such a mesh's photo count can include the misplaced cameras, so a remake placed
+afresh replaces it unless it has under half its faces, however many photos it places; and *Restore lost surface* leaves
+them out.
+
 **A/B tests of COLMAP.** *Queue A/B tests of COLMAP* on the admin page meshes projects' photos with COLMAP 3.9.1 and
 4.2.1, one after the other on one machine (which goes first alternates from test to test), as machines' work after
 everyone's own and before meshes made again as theirs are old; nothing is meshed for the site. Empty, it queues the
