@@ -10051,18 +10051,41 @@ def dropped_by_checks(mid: str) -> set[str]:
     return gone - (set(c.get("placed_again") or []) - set(c.get("collapsed_again") or []))
 
 
+def misplaced_before(before: str, mid: str) -> set[str]:
+    """The photos mesh before placed that don't count for it against mesh mid: those mid's checks dropped as misplaced
+    (dropped_by_checks()), and those before itself placed collapsed (its record's "collapsed", their names read from its
+    kept model, or the record's first few where that can't be read). On Dec 19, 2026 a remake of the Israil boulder,
+    for its 171 cameras collapsed to a speck, lost to it by placing 90 of the 135 photos it had placed, most in the speck."""
+    gone = dropped_by_checks(mid)
+    rec = (meshinputs.load(MESHES / before) or {}).get("collapsed") or {}
+    if rec.get("n"):
+        try:
+            gone |= set(modelcheck.collapsed_kept(MESHES / before) or rec.get("names") or [])
+        except Exception:  # noqa: BLE001 - its model unread (too big here): the names its record kept
+            gone |= set(rec.get("names") or [])
+    return gone
+
+
+def mostly_collapsed(mid: str) -> bool:
+    """Whether at least half the photos a mesh placed were placed collapsed (its record's "collapsed"): no measure of
+    a mesh made again (run_reconstruct()'s keep_better), as an old one isn't."""
+    n, placed = ((meshinputs.load(MESHES / mid) or {}).get("collapsed") or {}).get("n") or 0, placed_photos(mid)
+    return bool(n and placed and n >= 0.5 * len(placed))
+
+
 def fewer_placed(before: str, mid: str, photos: Path) -> tuple[int, int, int] | None:
     """(how many photos mesh mid placed, how many mesh before did, how many of before's were left out of that count),
     if mid was made from photos that included every one before placed, and placed fewer of them; else None. Photos
-    mid's checks dropped as misplaced (dropped_by_checks()) don't count for before: on Nov 25 a remake of Wedge Boulder
-    lost to the mesh before by the one camera it dropped as collapsed, which that mesh, made before the check, kept."""
+    misplaced_before() names don't count for before: on Nov 25 a remake of Wedge Boulder lost to the mesh before by the
+    one camera it dropped as collapsed, which that mesh, made before the check, kept."""
     was, now = placed_photos(before), placed_photos(mid)
     if not was or now is None:
         return None
     given = {f.name for f in photos.iterdir()} if photos.is_dir() else set()
     if not set(was) <= given:
         return None
-    counted = [n for n in was if n not in dropped_by_checks(mid)]
+    gone = misplaced_before(before, mid)
+    counted = [n for n in was if n not in gone]
     return (len(now), len(counted), len(was) - len(counted)) if len(now) < len(counted) else None
 
 
@@ -10082,11 +10105,11 @@ PLACED_GIVEN = 0.5      # given under this share of the photos the mesh before p
 def lost_placed(before: str, mid: str, photos: Path) -> tuple[int, int] | None:
     """(how many of the photos mesh before placed mesh mid places too, of how many), if that's under PLACED_LEAST of
     them; else None. Of the photos mid was given (PLACED_GIVEN of before's, at least: fewer and it isn't judged by
-    them), and as fewer_placed() has it, not those mid's checks dropped as misplaced."""
+    them), and as fewer_placed() has it, not those misplaced_before() names."""
     was, now = placed_photos(before), placed_photos(mid)
     if not was or now is None:
         return None
-    given, dropped = {f.name for f in photos.iterdir()} if photos.is_dir() else set(), dropped_by_checks(mid)
+    given, dropped = {f.name for f in photos.iterdir()} if photos.is_dir() else set(), misplaced_before(before, mid)
     counted = [n for n in was if n in given and n not in dropped]
     if len(counted) < PLACED_GIVEN * len(was):
         return None
@@ -10647,6 +10670,9 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
                 log(f"gym: finding which gym it's of failed ({type(e).__name__}: {e})")
         before = proj["mesh_id"] if proj["mesh_id"] and proj["mesh_id"] != mid and q("SELECT id FROM meshes WHERE id=?", proj["mesh_id"]) else None
         judged = before and keep_better and not mesh_is_old(q("SELECT source, rules FROM meshes WHERE id=?", before, one=True))
+        if judged and mostly_collapsed(before):
+            judged = False
+            log(f"mesh {before} placed most of its photos collapsed, shrunk to a speck: this isn't judged against it")
         clean_mesh(mid, log)    # before it's judged: what it shows is what's looked for of the mesh before's surface
         placed = fewer_placed(before, mid, pdir / "photos") if judged else None      # never an old one over it
         dropped = lost_placed(before, mid, pdir / "photos") if judged and not placed else None

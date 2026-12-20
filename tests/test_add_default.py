@@ -143,6 +143,24 @@ try:
         (photos / f"{n}.jpg").unlink()
     placed(new, "a")
     assert server.lost_placed(mid, new, photos) is None, "given under half of what the mesh before placed: another set of photos, not judged"
+    # the mesh before's own cameras placed collapsed don't count for it (its record's names, with no kept model to read)
+    for n in "abcdefghij":
+        (photos / f"{n}.jpg").write_bytes(b"jpg")
+    placed(new, "abcdefgh" + "uvwxyz")
+    assert server.lost_placed(mid, new, photos) == (8, 10) and not server.mostly_collapsed(mid)
+    rec_file = server.MESHES / mid / server.meshinputs.FILE
+    rec = server.meshinputs.load(server.MESHES / mid) or {}
+    rec_file.write_text(json.dumps({**rec, "collapsed": {"v": 2, "n": 2, "names": ["i.jpg", "j.jpg"]}}))
+    assert server.misplaced_before(mid, new) == {"i.jpg", "j.jpg"}
+    assert server.lost_placed(mid, new, photos) is None, "8 of the 8 it placed soundly"
+    placed(new, "abcdefghi")
+    assert server.fewer_placed(mid, new, photos) is None, "9 against its 8 placed soundly"
+    placed(new, "abcdefg")
+    assert server.fewer_placed(mid, new, photos) == (7, 8, 2), "7 against 8, its 2 collapsed left out of the count"
+    # most of its photos placed collapsed: it's no measure of one made again (run_reconstruct()'s keep_better)
+    rec_file.write_text(json.dumps({**rec, "collapsed": {"v": 2, "n": 5, "names": list("abcde")}}))
+    assert server.mostly_collapsed(mid)
+    rec_file.write_text(json.dumps(rec))
     print("judged by the photos kept placed OK")
 
     # ---- after an add past the growth gate: the full solve, or the add
