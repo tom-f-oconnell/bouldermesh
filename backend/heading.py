@@ -7,14 +7,17 @@ shows it), for placing meshes around each other (the viewer's Nearby). From the 
   compass   its placed photos whose camera recorded where it pointed (GPSImgDirection), against where the photo was
             placed: real data, though few photos have it (design.md, "Placing meshes together"); one photo's is often
             20-30° off, so the skyline comes first, unless STRONG_COMPASS photos agree. A reading kept from magnetic
-            north is turned to true north by the declination there (declination.py)
+            north is turned to true north by the declination there (declination.py); a camera's that are of the
+            phone's top edge rather than its lens are read so (from_compass()); and photos that disagree by more
+            than UNCLEAR degrees aren't counted at all
   text      Mountain Project saying which face a climb is on ("the north face", "faces west"), against where that
             climb's photos look from in the mesh: a guess, to start from, which any of the others replaces
 
   heading.json  {version, created, edited, skyline, compass, text}: each null or {deg, ...what it came from}; and
                 skyline_note, how its skyline was last looked at (skyline.check()'s note). compass: {deg, photos,
                 spread_deg, corrected: photos' readings turned from magnetic north, declination_deg: by how far (their
-                mean), magnetic: some couldn't be (no place known for them), detail}
+                mean), magnetic: some couldn't be (no place known for them), top_edge: photos read by the phone's top
+                edge, detail}
 
 A face that "faces north" points north, so its photos were taken from north of it, looking south.
 """
@@ -33,10 +36,15 @@ FILE = "heading.json"
 VERSION = 2          # recomputed (all but an edit) when this changes
 ORDER = ("edited", "skyline", "compass", "text")
 STRONG_COMPASS = 3   # photos whose compasses agree (within 15°) for the compass to come before the skyline
+UNCLEAR = 45.0       # degrees: photos' compasses that disagree by more (their spread) say nothing, and aren't counted
+TOP_LEAST = 5        # photos of one camera, readable both ways, to tell that its readings are of the phone's top edge
+TOP_CLEARER = 0.7    # and read so, they must agree this much better (their spread, as a share of the lens's)
+APP_PHOTO = "cap_"   # how the apps name their photos (app/FORMAT.md): their readings are of the lens
 _lock = threading.Lock()     # heading.json is written from more than one thread
 GPS_IFD, IMG_DIRECTION, IMG_DIRECTION_REF = 0x8825, 17, 16
 GPS_LAT_REF, GPS_LAT, GPS_LNG_REF, GPS_LNG, GPS_DATE = 1, 2, 3, 4, 29
 EXIF_IFD, TAKEN, CHANGED = 0x8769, 0x9003, 306     # DateTimeOriginal, and DateTime in the first IFD
+MAKE, MODEL = 271, 272
 MIN_LEVEL = 0.3      # a camera looking more steeply up or down than this (its axis's horizontal share) says little
 
 BEARINGS = {"north": 0, "northeast": 45, "east": 90, "southeast": 135, "south": 180, "southwest": 225, "west": 270,
@@ -64,12 +72,14 @@ def _save(mesh_dir: Path, record: dict) -> dict:
 
 
 def best(record: dict | None) -> dict | None:
-    """The heading to use: {deg, source, detail}, from the first of ORDER there is; None if none."""
+    """The heading to use: {deg, source, detail}, from the first of ORDER there is; None if none. Photos' compasses
+    that disagree by more than UNCLEAR aren't one."""
     compass = (record or {}).get("compass") or {}
     strong = compass.get("photos", 0) >= STRONG_COMPASS and compass.get("spread_deg", 180) <= 15
+    unclear = compass.get("photos", 0) > 1 and compass.get("spread_deg", 0) > UNCLEAR
     for source in ("edited", "compass", "skyline", "text") if strong else ORDER:
         found = (record or {}).get(source)
-        if found:
+        if found and not (source == "compass" and unclear):
             return {"deg": round(found["deg"] % 360, 1), "source": source, "detail": found.get("detail", "")}
     return None
 
@@ -83,7 +93,7 @@ def _mean(degrees: list[float]) -> tuple[float, float]:
     """The circular mean of some bearings, and their spread (circular standard deviation), in degrees."""
     s, c = sum(math.sin(math.radians(d)) for d in degrees), sum(math.cos(math.radians(d)) for d in degrees)
     r = min(1.0, math.hypot(s, c) / len(degrees))
-    return math.degrees(math.atan2(s, c)) % 360, math.degrees(math.sqrt(-2 * math.log(r))) if r > 1e-9 else 180.0
+    return math.degrees(math.atan2(s, c)) % 360, abs(math.degrees(math.sqrt(-2 * math.log(r)))) if r > 1e-9 else 180.0
 
 
 def face_named(text: str) -> tuple[float, str] | None:
@@ -105,7 +115,8 @@ def face_named(text: str) -> tuple[float, str] | None:
 
 
 def _poses(mesh_dir: Path) -> list[dict]:
-    """Each placed photo's name, centre and viewing axis, in the mesh's own coordinates (cameras.json)."""
+    """Each placed photo's name, centre, viewing axis and the way the top of its picture points, in the mesh's own
+    coordinates (cameras.json)."""
     import numpy as np
     try:
         cams = json.loads((mesh_dir / "cameras.json").read_text())
@@ -117,7 +128,8 @@ def _poses(mesh_dir: Path) -> list[dict]:
         R = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
                       [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
                       [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
-        out.append({"name": cam["name"], "centre": -R.T @ np.asarray(cam["t"], float), "axis": R.T @ np.array([0.0, 0.0, 1.0])})
+        out.append({"name": cam["name"], "centre": -R.T @ np.asarray(cam["t"], float), "axis": R.T @ np.array([0.0, 0.0, 1.0]),
+                    "top": R.T @ np.array([0.0, -1.0, 0.0])})
     return out
 
 
@@ -141,8 +153,9 @@ def _year(*stamps) -> float | None:
 
 def _photo_direction(path: Path) -> dict | None:
     """Where a photo's camera pointed (GPSImgDirection): {deg, magnetic: from magnetic rather than true north, place:
-    (lat, lng) of its own fix or None, year: when it was taken or None}. None if it kept none. A reading of exactly 0
-    isn't one: phones that don't know write it (a Blackview's five photos of L'Entre Toit, all 0)."""
+    (lat, lng) of its own fix or None, year: when it was taken or None, camera: its make and model, upright: stored
+    taller than wide}. None if it kept none. A reading of exactly 0 isn't one: phones that don't know write it (a
+    Blackview's five photos of L'Entre Toit, all 0)."""
     try:
         from PIL import Image
         with Image.open(path) as im:
@@ -154,22 +167,32 @@ def _photo_direction(path: Path) -> dict | None:
             there = lat is not None and lng is not None and (lat or lng) and abs(lat) <= 90 and abs(lng) <= 180
             return {"deg": float(gps[IMG_DIRECTION]) % 360, "place": (lat, lng) if there else None,
                     "magnetic": str(gps.get(IMG_DIRECTION_REF, "T")).strip().upper().startswith("M"),
+                    "camera": f"{exif.get(MAKE) or ''} {exif.get(MODEL) or ''}".strip(), "upright": im.size[0] < im.size[1],
                     "year": _year(gps.get(GPS_DATE), exif.get_ifd(EXIF_IFD).get(TAKEN), exif.get(CHANGED))}
     except Exception:
         return None
 
 
-def _compass_detail(photos: int, spread: float, corrected: int, by: float | None, left: int) -> str:
+def _compass_detail(photos: int, spread: float, corrected: int, by: float | None, left: int, top: int = 0) -> str:
     """How a compass heading is told to people."""
     turned = f"{'' if corrected == photos else f'{corrected} '}read from magnetic north, {abs(by):.0f}° " \
              f"{'east' if by >= 0 else 'west'} of true north there" if corrected else ""
     kept = f"{'' if left == photos else f'{left} '}from magnetic north, as where it is isn't known" if left else ""
+    edge = f"{'' if top == photos else f'{top} '}kept as where the phone's top edge pointed" if top else ""
+    notes = "; ".join(filter(None, (turned, kept, edge)))
     return f"the compass readings of {photos} of its photo{'s' if photos > 1 else ''}" \
-        + (f", within {spread:.0f}°" if photos > 1 else "") + (f" ({'; '.join(filter(None, (turned, kept)))})" if turned or kept else "")
+        + (f", within {spread:.0f}°" if photos > 1 else "") + (f" ({notes})" if notes else "")
 
 
 def from_compass(mesh_dir: Path, photos_dir: Path | None, place: tuple[float, float] | None = None) -> dict | None:
     """The heading its placed photos' compass readings give, or None if none has one.
+
+    A reading is taken as where the lens pointed, as iPhones' cameras and the apps keep it. A Pixel's own camera keeps
+    where the phone's top edge pointed instead, which is behind the photographer in a photo looking up (442 photos of
+    Vanishing Point read by the lens were spread over 95-112°, and by the top edge 9-12°). So where a camera's
+    photos here, TOP_LEAST or more readable both ways, agree clearly better (TOP_CLEARER) read by the top of the
+    picture, they're read so: those stored upright, with their top tipped enough to have a bearing. Which side of a
+    picture taken on its side was the phone's top isn't known, so those are left out.
 
     Args:
         place: where the mesh is (lat, lng), for the declination of a reading from magnetic north whose photo kept
@@ -177,28 +200,40 @@ def from_compass(mesh_dir: Path, photos_dir: Path | None, place: tuple[float, fl
     """
     if photos_dir is None or not photos_dir.is_dir():
         return None
-    found, turns, left, known = [], [], 0, {}
+    cameras, known = {}, {}
     for pose in _poses(mesh_dir):
         read = _photo_direction(photos_dir / pose["name"])
-        a = pose["axis"]
-        if read is None or math.hypot(a[0], a[2]) < MIN_LEVEL:
+        if read is None:
             continue
-        deg, at = read["deg"], read["place"] or place
+        deg, at, turn = read["deg"], read["place"] or place, None
         if read["magnetic"] and at:
             key = (round(at[0], 1), round(at[1], 1), None if read["year"] is None else round(read["year"]))
             if key not in known:
                 known[key] = declination.declination(at[0], at[1], read["year"])
-            turns.append(known[key])
-            deg += known[key]
-        elif read["magnetic"]:
-            left += 1
-        found.append((deg - _bearing(a[0], a[2])) % 360)
-    if not found:
+            turn = known[key]
+            deg += turn
+        a, top = pose["axis"], pose["top"]
+        cameras.setdefault(None if pose["name"].startswith(APP_PHOTO) else read["camera"], []).append({
+            "lens": (deg - _bearing(a[0], a[2])) % 360 if math.hypot(a[0], a[2]) >= MIN_LEVEL else None,
+            "top": (deg - _bearing(top[0], top[2])) % 360 if read["upright"] and math.hypot(top[0], top[2]) >= MIN_LEVEL else None,
+            "turn": turn, "left": read["magnetic"] and not at})
+    used, edge = [], 0
+    for camera, reads in cameras.items():
+        lens, top = [r for r in reads if r["lens"] is not None], [r for r in reads if r["top"] is not None]
+        if camera is not None and min(len(lens), len(top)) >= TOP_LEAST \
+                and _mean([r["top"] for r in top])[1] <= TOP_CLEARER * _mean([r["lens"] for r in lens])[1]:
+            used += [(r["top"], r) for r in top]
+            edge += len(top)
+        else:
+            used += [(r["lens"], r) for r in lens]
+    if not used:
         return None
-    deg, spread = _mean(found)
+    deg, spread = _mean([u[0] for u in used])
+    turns, left = [r["turn"] for _, r in used if r["turn"] is not None], sum(1 for _, r in used if r["left"])
     by = sum(turns) / len(turns) if turns else None
-    return {"deg": deg, "photos": len(found), "spread_deg": round(spread, 1), "magnetic": left > 0, "corrected": len(turns),
-            "declination_deg": None if by is None else round(by, 1), "detail": _compass_detail(len(found), spread, len(turns), by, left)}
+    return {"deg": deg, "photos": len(used), "spread_deg": round(spread, 1), "magnetic": left > 0, "corrected": len(turns),
+            "declination_deg": None if by is None else round(by, 1), "top_edge": edge,
+            "detail": _compass_detail(len(used), spread, len(turns), by, left, edge)}
 
 
 def _photos_there(mesh_dir: Path, photos_dir: Path | None) -> bool:

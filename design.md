@@ -1122,9 +1122,21 @@ against the models before it, that's within 0.35° back to 2010 at ten areas tri
 Rocklands, where the field changes fastest. A new model comes out every five years; tests/test_declination.py fails
 in 2035, the last year this one is carried to. Of 1,311 meshes' headings on Dec 20, 2026, 15 had a magnetic reading in them (452
 photos: 442 of them one Pixel 6's of Vanishing Point, whose readings are all over the compass, so no correction helps
-those). A reading of exactly 0 is left out: phones that don't know write it (five photos of L'Entre Toit, all 0, had
+those, but see below). A reading of exactly 0 is left out: phones that don't know write it (five photos of L'Entre Toit, all 0, had
 passed as a compass agreeing within 3°). And where a mesh's photos are away (offloaded), working its heading out again
 keeps the compass heading it had.
+
+Those Pixel 6 readings weren't noise. A Pixel's own camera keeps where the phone's top edge pointed, not its lens: the
+same thing in a photo looking down, and behind the photographer in one looking up, which most photos of a roof are.
+Read by the lens, the 355 photos in one Vanishing Point mesh were spread over 112°, in two clumps half a turn apart
+(looking down 20° or more: 18° ± 20°; looking up 10° or more: 181-188°); read by the top of the picture, 168 of them
+agree within 13°, as well as the same phone's readings in the app (16° over The Crack's 905, which are of the lens, as
+iPhones' own are). So `from_compass()` tries both for each camera's photos in a mesh that aren't an app's: with five or
+more readable each way, and the top edge's spread at most 0.7 of the lens's, they're read by the top edge (photos
+stored upright whose top is tipped enough to have a bearing; one taken on its side is left out, as which side was the
+phone's top isn't kept). And a compass whose photos still disagree by more than 45° isn't counted at all (the user,
+Dec 20): of 63 meshes with three or more readings then, 7 did, which showed a facing "by its photos' compasses" that
+said nothing.
 
 The text is the climb's description and location, then the last area
 it's in, which Mountain Project often names by a face ("Manx Boulders - Southeast Face"): the first face named outside

@@ -128,6 +128,48 @@ with tempfile.TemporaryDirectory() as td:
     (mesh / heading.FILE).unlink()
     print("magnetic north OK")
 
+    # a camera that keeps where the phone's top edge pointed (a Pixel's own): looking up, that's behind the photographer.
+    # Read by the lens its photos are all over the compass; read by the top of the picture they agree, and are read so
+    edge, shots = d / "edge", d / "edge-photos"
+    edge.mkdir(), shots.mkdir()
+    looks = [(6.0, up, z) for up in (-4.0, -2.5, 2.5, 4.0) for z in (-1.0, 0.0, 1.0)]     # from the north, looking down and up
+    cams = [camera_at(f"e{i}.jpg", (-6.0, 1.0, 0.0), look) for i, look in enumerate(looks)]
+    (edge / "cameras.json").write_text(json.dumps(cams))
+
+    def shoot(folder, readings, camera="Pixel 6", size=(24, 32)):
+        for i, reading in enumerate(readings):
+            e = Image.Exif()
+            e[heading.GPS_IFD] = {heading.IMG_DIRECTION_REF: "T", heading.IMG_DIRECTION: reading % 360 or 360.0}
+            e[heading.MAKE], e[heading.MODEL] = "Google", camera
+            Image.new("RGB", size, (90, 90, 90)).save(folder / f"e{i}.jpg", exif=e.tobytes())
+
+    poses = heading._poses(edge)
+    lens_true = [(heading._bearing(p["axis"][0], p["axis"][2]) + 90) % 360 for p in poses]      # the mesh's -Z is east
+    top_true = [(heading._bearing(p["top"][0], p["top"][2]) + 90) % 360 for p in poses]
+    shoot(shots, top_true)
+    got = heading.from_compass(edge, shots)
+    assert got["top_edge"] == 12 and got["photos"] == 12 and near(got["deg"], 90, 1) and got["spread_deg"] < 1, got
+    assert got["detail"] == "the compass readings of 12 of its photos, within 0° (kept as where the phone's top edge pointed)", got["detail"]
+    shoot(shots, top_true, size=(32, 24))       # stored on their sides: which side was the phone's top isn't known
+    sideways = heading.from_compass(edge, shots)
+    assert sideways["top_edge"] == 0 and sideways["spread_deg"] > 60 and heading.best({"compass": sideways}) is None, sideways
+    shoot(shots, lens_true)                     # a camera that keeps where its lens pointed: as before
+    got = heading.from_compass(edge, shots)
+    assert got["top_edge"] == 0 and got["photos"] == 12 and near(got["deg"], 90, 1), got
+    for i in range(12):                         # the apps' photos are of the lens, whatever they'd look like otherwise
+        (shots / f"e{i}.jpg").rename(shots / f"cap_x_{i:03d}.jpg")
+    (edge / "cameras.json").write_text(json.dumps([{**c, "name": f"cap_x_{i:03d}.jpg"} for i, c in enumerate(cams)]))
+    shoot(shots, top_true)
+    for i in range(12):
+        (shots / f"e{i}.jpg").replace(shots / f"cap_x_{i:03d}.jpg")
+    assert heading.from_compass(edge, shots)["top_edge"] == 0
+    # photos that disagree by more than UNCLEAR aren't a compass at all: the text, or nothing, instead
+    wild = {"deg": 79.0, "photos": 355, "spread_deg": 112.5}
+    assert heading.best({"compass": wild}) is None and heading.best({"compass": wild, "text": text})["source"] == "text"
+    assert heading.best({"compass": {**wild, "spread_deg": 45.0}})["source"] == "compass"
+    assert heading.best({"compass": {"deg": 79.0, "photos": 1, "spread_deg": -0.0}})["source"] == "compass"
+    print("top edge and unclear OK")
+
     # a boulder's mesh: each climb by where it's seen from (views.json); two climbs on two faces agree
     (mesh / "views.json").write_text(json.dumps({"climbs": {"a": {"eye": [-5, 1, 0], "target": [0, 1, 0]},
                                                             "b": {"eye": [0, 1, -5], "target": [0, 1, 0]}}}))
