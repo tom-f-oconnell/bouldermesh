@@ -130,7 +130,7 @@ assert g3["id"] != g["id"]
 assert server.make_gym("bbbb00000003") is True
 rec3 = gyms.record(server.MESHES / "bbbb00000003")
 sent = json.loads((ROOT / "app" / "shared" / "src" / "jvmTest" / "resources" / "app" / "capture.json").read_text())      # a record as the apps write one
-assert server.gym_capture(sent) and sent["v"] == 11 and {"sweep", "cells"} <= set(sent["gym"]) and {"all", "others", "library"} <= set(sent["gym"]) and {"lab", "lib", "sides", "sides_of", "sides_out", "views", "front", "front_from", "gsd_mm"} <= set(sent["gym"]["holds"][0]), sent["gym"]
+assert server.gym_capture(sent) and sent["v"] == 12 and {"sweep", "cells"} <= set(sent["gym"]) and {"all", "others", "library"} <= set(sent["gym"]) and {"lab", "lib", "sides", "sides_of", "sides_out", "views", "front", "front_from", "gsd_mm"} <= set(sent["gym"]["holds"][0]), sent["gym"]
 assert rec3["floors"] and len(rec3["holds"]) == 1 and rec3["holds"][0]["full"] and [p["kind"] for p in rec3["panels"]] == ["floor"], rec3["panels"]
 assert beta.capture_set_name({"mode": "holds"}) == beta.HOLDS_SET_NAME and beta.capture_set_name({"gym": {"name": "yellow"}}) == "Yellow climb (gym)"
 

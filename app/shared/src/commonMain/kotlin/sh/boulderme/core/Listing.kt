@@ -40,10 +40,10 @@ enum class AutoGet(val key: String, val said: String) {
         /**
          * The meshes to get by themselves: those of this phone's own captures (`projects`, their uploads) the server says
          * are meshed (`statuses`), that the phone hasn't got (`have`), and that weren't got by themselves before (`got`),
-         * so that one removed from the phone stays removed.
+         * so that one removed from the phone stays removed. Not a splat alone's (UploadStatus.splat): there's no mesh to get.
          */
         fun due(projects: List<String?>, statuses: Map<String, UploadStatus>, have: Set<String>, got: Set<String>): List<String> =
-            projects.filterNotNull().mapNotNull { statuses[it]?.meshed }.filter { it !in have && it !in got }.distinct()
+            projects.filterNotNull().mapNotNull { statuses[it]?.takeUnless { s -> s.splat }?.meshed }.filter { it !in have && it !in got }.distinct()
 
         /**
          * The kept meshes to bring up to date by themselves: those (`have`, with their plans' keys) changed or rebuilt on
@@ -96,4 +96,5 @@ data class MeshFresh(val key: String? = null, val newer: String? = null, @Serial
 @Serializable
 data class UploadState(val name: String, val mesh: String? = null, val project: String? = null, val sent: List<String> = emptyList(),
                        val recordSent: Boolean = false, val pointsSent: Boolean = false, val logSent: Boolean = false,
-                       val scenerySent: List<String> = emptyList(), val sceneryDone: Boolean = false, val meshAsked: Boolean = false, val done: Boolean = false, val photos: Int = 0, val note: String = "")
+                       val scenerySent: List<String> = emptyList(), val sceneryDone: Boolean = false, val meshAsked: Boolean = false, val done: Boolean = false, val photos: Int = 0, val note: String = "",
+                       val splat: Boolean = false)      // the owner's capture of the scenery alone: sent with no photos, fitted as a splat, never meshed

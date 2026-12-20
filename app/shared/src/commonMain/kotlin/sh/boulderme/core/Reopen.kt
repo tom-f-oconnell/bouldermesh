@@ -26,6 +26,7 @@ object Reopen {
     fun cannot(record: CaptureRecord?, planKey: String?, sent: Boolean): String? = when {
         sent -> "Some of it has been sent, so it can't be added to now."
         record == null -> "Its record can't be read, so it can't be added to."
+        record.mode == "splat" -> "The scenery alone can't be added to: take another."
         record.mode == "plan" && (record.plan == null || record.plan.key != planKey) ->
             "The mesh it went by has been got again on this phone since, and may have changed: it can't be added to."
         else -> null
@@ -43,8 +44,10 @@ object Reopen {
 }
 
 /** A warning, for the Finish dialog, of frames of the scenery too few photos were taken with to place them by; else "". */
-fun CaptureUi.unplacedSaid(): String = if (unplaced == 0) "" else
-    "\n\n$unplaced frame${if (unplaced == 1) "" else "s"} of the scenery or panorama may not be placed: " +
+fun CaptureUi.unplacedSaid(): String = if (unplaced == 0) "" else if (splat)
+    "\n\n$unplaced frame${if (unplaced == 1) " is" else "s are"} in another stretch of the phone's tracking than the most (a new one starts when it " +
+        "loses its place): only the stretch with the most frames is fitted."
+    else "\n\n$unplaced frame${if (unplaced == 1) "" else "s"} of the scenery or panorama may not be placed: " +
         (if (tieLeft > 0) "take $tieLeft more photo${if (tieLeft == 1) "" else "s"} of the rock first, as they're placed by the photos taken since the phone started tracking."
          else "fewer than ${CaptureSession.TIE_SHOTS} photos of the rock were taken in the same stretch of the phone's tracking as them (a new one starts when it loses its place).")
 

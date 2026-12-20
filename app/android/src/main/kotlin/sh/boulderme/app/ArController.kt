@@ -85,6 +85,7 @@ class ArController(
     holds: Boolean = false,         // holds for the gym's library: every colour, from every side, with no turn on the spot (CaptureFlow's holds)
     sweep: String? = null,          // a gym capture with no tapping (CaptureFlow's sweep): gym is then true too, for the gym's settings
     locateTest: Boolean = false,    // the owner's test of lining up by itself: no turn on the spot, no taps asked for
+    splat: Boolean = false,         // the owner's capture of the scenery alone (CaptureFlow's splat): the turn and the walk round, no photos
     private val onUi: (CaptureUi) -> Unit,
 ) : GLSurfaceView.Renderer {
     val id: String = reopen ?: (java.lang.Long.toString(System.currentTimeMillis() / 1000, 36) + (100..999).random())
@@ -93,7 +94,7 @@ class ArController(
     private val guide = guide.takeIf { plan != null }
     private val core = CaptureSession(plan, this.guide, id, BuildInfo.APP, "${Build.MANUFACTURER} ${Build.MODEL}", System.currentTimeMillis() / 1000.0)
     private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = store.credit.ifBlank { null }; steadiness = Steadiness.of(store.steadiness) }, set, store.anonFirst, store.levelLimit, store.levelTilts, gym = gym && plan == null && sweep == null,
-        panorama = !(gym || plan?.gym == true) || store.gymPanorama, sceneryOn = !(gym || plan?.gym == true) || store.gymScenery, holds = holds && plan == null, sweep = sweep)
+        panorama = !(gym || plan?.gym == true) || store.gymPanorama, sceneryOn = !(gym || plan?.gym == true) || store.gymScenery, holds = holds && plan == null, sweep = sweep, splat = splat)
         .apply { onSettings = { limit, tilts -> store.levelLimit = limit; store.levelTilts = tilts }; showCameras = store.shotCameras; showHints = store.moveHints }
     init {
         if (reopen != null) flow.reopen(Reopen.record(File(dir, "capture.json").readText()) ?: error("the record of $reopen can't be read"),
@@ -382,6 +383,7 @@ class ArController(
     val sceneryOn: Boolean get() = flow.sceneryOn
     fun startScenery() = synchronized(lock) { flow.startScenery()?.let { flow.say(it) } }
     fun endScenery() = synchronized(lock) { flow.endScenery() }
+    fun resizeWalk(wider: Boolean) = synchronized(lock) { flow.resizeWalk(wider) }
     fun more(yes: Boolean) = synchronized(lock) { flow.more(yes) }
     fun turnGhost(degrees: Double) = synchronized(lock) { flow.turnGhost(degrees) }
     fun bringGhost() = synchronized(lock) { flow.bringGhost() }
@@ -397,7 +399,7 @@ class ArController(
         File(dir, "capture-log.jsonl").writeText(flow.logText())
         // and the points ARCore tracked, for whatever places the photos on the server: now and then, and at the end
         if (last || core.shotCount % 8 == 1) File(dir, "points.bin").writeBytes(flow.points())
-        store.saveUpload(id, (store.upload(id) ?: Store.Upload(name = name)).copy(name = name, mesh = plan?.mesh, photos = core.shotCount))     // a capture carried on keeps its project
+        store.saveUpload(id, (store.upload(id) ?: Store.Upload(name = name)).copy(name = name, mesh = plan?.mesh, photos = core.shotCount, splat = flow.splat))     // a capture carried on keeps its project
         core.shotCount
     }
 

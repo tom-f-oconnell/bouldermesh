@@ -102,7 +102,7 @@ data class SceneryShot(val name: String, val kind: String, val t: Double, val ar
 /** A whole capture, as sent to the server beside its photos (POST /api/projects/<id>/capture). */
 @Serializable
 data class CaptureRecord(
-    val v: Int = 11,                        // 2: plan, level, down_agree_deg; `ar.s` changes when tracking was lost and came back; accel_bias gone
+    val v: Int = 12,                        // 2: plan, level, down_agree_deg; `ar.s` changes when tracking was lost and came back; accel_bias gone
                                             // 3: detail, licence, credit; a photo's ref, still, ar.span
                                             // 4: scenery
                                             // 5: marked
@@ -112,6 +112,7 @@ data class CaptureRecord(
                                             // 9: mode "holds"; gym.all, gym.library; a gym hold's lab and lib
                                             // 11: gym.sweep, gym.cells (a gym capture with no tapping)
                                             // 10: a gym hold's sides, sides_of, sides_out, views, front, front_from, gsd_mm; gym.others; a capture of holds sends only those tapped or kept
+                                            // 12: mode "splat", splat
     val id: String,
     val app: String,
     val device: String,
@@ -120,8 +121,9 @@ data class CaptureRecord(
     val plan: RecordPlan? = null,           // which plan of that mesh the capture went by
     val started: Double,
     val ended: Double,
-    val mode: String,                       // "plan" (guided by a mesh there already was), "orbit" (a rock with none), or "holds"
-                                            // (holds of a gym's, each photographed from every side for its library: no mesh, no turn on the spot)
+    val mode: String,                       // "plan" (guided by a mesh there already was), "orbit" (a rock with none), "holds"
+                                            // (holds of a gym's, each photographed from every side for its library: no mesh, no turn on the spot),
+                                            // or "splat" (the site owner's: the scenery alone, the turn and the walk round, no photos, never meshed)
     val fit: RecordFit? = null,
     val place: RecordPlace? = null,
     val calibration: RecordCalibration? = null,
@@ -138,9 +140,16 @@ data class CaptureRecord(
     val marked: List<RecordMarked> = emptyList(),   // holds marked on the phone, to add to the mesh as a set of beta
     val gym: RecordGym? = null,             // a gym climb's, found by their colour: its holds are in marked too
     val checked: List<String> = emptyList(),    // holds of marked the app found (not tapped), kept by the uploader looking them over (HoldReview)
+    val splat: RecordSplat? = null,         // mode "splat": the middle its walk went round
 ) {
     fun json(): String = Plan.json.encodeToString(serializer(), this)
 }
+
+/**
+ * A capture of the scenery alone's middle (mode "splat"): where it was tapped (centre), in the world of the phone's
+ * tracking in spell `s`, about how far its sides are from that (rock_m), and how far out the walk round it went (ring_m).
+ */
+@Serializable data class RecordSplat(val centre: List<Double>, @SerialName("rock_m") val rockM: Double, @SerialName("ring_m") val ringM: Double, val s: String? = null)
 
 /**
  * A hold marked on the phone (its target or spot `id`): where it was tapped (p), in the world of the phone's tracking in

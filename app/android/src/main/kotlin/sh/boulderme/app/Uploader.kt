@@ -16,7 +16,8 @@ import java.io.IOException
 
 /**
  * Sends captures to the server: a project of its own for each, its photos one at a time, then its record, then asks for
- * it to be meshed. What's been sent is written down as it goes (Store.Upload), so that one cut off (no signal, the app
+ * it to be meshed. The owner's capture of the scenery alone (Store.Upload.splat) has no photos and isn't meshed: its
+ * frames' coming all in is what has it fitted. What's been sent is written down as it goes (Store.Upload), so that one cut off (no signal, the app
  * closed) carries on from there when asked again, or by itself when the app is next opened (carryOn()). Each thing sent that's cut off is sent again, a few minutes at most
  * (Retry), before the whole stops.
  */
@@ -84,7 +85,7 @@ object Uploader {
                 if (u == null) throw IOException("this capture's record is missing")
                 val dir = store.captureDir(id)
                 val photos = (File(dir, "photos").listFiles() ?: emptyArray()).filter { it.name.endsWith(".jpg") }.sortedBy { it.name }
-                if (photos.size < 3) throw IOException("a mesh needs at least 3 photos")
+                if (photos.size < 3 && !u.splat) throw IOException("a mesh needs at least 3 photos")
                 if (store.token.isEmpty()) throw IOException("this phone isn't signed in (Settings)")
                 if (!u.recordSent && HoldReview.parse(File(dir, "capture.json").readText())?.let { HoldReview.unchecked(it).isNotEmpty() } == true)
                     throw IOException("check the holds the app found first (Check its holds)")
@@ -92,7 +93,7 @@ object Uploader {
                 if (project == null) {
                     say(id, "Starting…")
                     api.acceptTerms()
-                    project = send { api.createProject(u!!.name) }
+                    project = send { api.createProject(u!!.name, u!!.splat) }
                     u = u.copy(project = project); store.saveUpload(id, u)
                 }
                 for ((i, f) in photos.withIndex()) {
@@ -121,9 +122,11 @@ object Uploader {
                     }
                 }
                 for (crash in store.crashes.listFiles().orEmpty().sortedBy { it.name }) runCatching { api.sendLog(project, "crash", crash); crash.delete() }
-                say(id, "Asking for it to be meshed")
-                try { send { api.reconstruct(project) } } catch (e: IOException) { if ("already running" !in (e.message ?: "")) throw e }      // asked before, and cut off
-                u = u!!.copy(meshAsked = true); store.saveUpload(id, u!!)
+                if (!u!!.splat) {      // the scenery alone is never meshed
+                    say(id, "Asking for it to be meshed")
+                    try { send { api.reconstruct(project) } } catch (e: IOException) { if ("already running" !in (e.message ?: "")) throw e }      // asked before, and cut off
+                    u = u!!.copy(meshAsked = true); store.saveUpload(id, u!!)
+                }
                 // then the scenery round the rock, last, as it's the most to send and only a backdrop
                 val frames = (File(dir, "scenery").listFiles() ?: emptyArray()).filter { it.name.endsWith(".jpg") }.sortedBy { it.name }
                 for ((i, f) in frames.withIndex()) {
@@ -134,7 +137,7 @@ object Uploader {
                 }
                 if (frames.isNotEmpty() && !u!!.sceneryDone) { send { api.sceneryDone(project) }; u = u.copy(sceneryDone = true); store.saveUpload(id, u) }
                 u = u!!.copy(done = true, note = ""); store.saveUpload(id, u)
-                say(id, "Sent: the server is meshing it")
+                say(id, if (u!!.splat) "Sent: the server is fitting its splat" else "Sent: the server is meshing it")
             } catch (e: Exception) {
                 val why = e.message ?: e.javaClass.simpleName
                 u?.let { store.saveUpload(id, it.copy(note = why)) }

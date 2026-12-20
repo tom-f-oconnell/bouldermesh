@@ -99,7 +99,7 @@ class Uploader(private val store: IosStore, private val api: IosApi) {
         if (!began(id)) return
         val u = store.upload(id)?.let { if (it.note.isEmpty()) it else it.copy(note = "").also { c -> store.saveUpload(id, c) } }
         if (u == null) return stop(id, "this capture's record is missing")
-        if (store.photos(id).size < 3) return stop(id, "a mesh needs at least 3 photos")
+        if (store.photos(id).size < 3 && !u.splat) return stop(id, "a mesh needs at least 3 photos")
         if (store.token.isEmpty()) return stop(id, "this phone isn't signed in (Settings)")
         if (!u.recordSent && HoldReview.parse(Files.readText("${store.captureDir(id)}/capture.json"))?.let { HoldReview.unchecked(it).isNotEmpty() } == true)
             return stop(id, "check the holds the app found first (Check its holds)")
@@ -109,7 +109,7 @@ class Uploader(private val store: IosStore, private val api: IosApi) {
     }
 
     private fun create(id: String, u: UploadState) {
-        api.createProject(u.name) { project, why ->
+        api.createProject(u.name, u.splat) { project, why ->
             if (project == null) failed(id, why ?: "no project") { wifi(id) { create(id, u) } }
             else { store.saveUpload(id, u.copy(project = project)); next(id) }
         }
@@ -140,7 +140,7 @@ class Uploader(private val store: IosStore, private val api: IosApi) {
         if (photos.any { it !in u.sent }) return hand(id, "photos", photos)
         // the scenery round the rock, once it's asked to be meshed, as it's the most to send and only a backdrop
         val frames = store.scenery(id)
-        if (u.meshAsked && frames.any { it !in u.scenerySent }) return hand(id, "scenery", frames)
+        if ((u.meshAsked || u.splat) && frames.any { it !in u.scenerySent }) return hand(id, "scenery", frames)     // the scenery alone is never meshed
         wifi(id) { rest(id) }
     }
 
@@ -231,7 +231,7 @@ class Uploader(private val store: IosStore, private val api: IosApi) {
                 val crash = Files.list(Crashes.dir).first()
                 api.sendLog(project, "crash", "${Crashes.dir}/$crash") { _ -> Files.delete("${Crashes.dir}/$crash"); next(id) }
             }
-            !u.meshAsked -> {
+            !u.meshAsked && !u.splat -> {
                 say(id, "Asking for it to be meshed")
                 api.reconstruct(project) { why ->
                     if (why != null && "already running" !in why) failed(id, why) { again(id) } else { store.saveUpload(id, u.copy(meshAsked = true)); next(id) }
@@ -243,7 +243,7 @@ class Uploader(private val store: IosStore, private val api: IosApi) {
             else -> {
                 store.saveUpload(id, u.copy(done = true, note = ""))
                 ended(id)
-                say(id, "Sent: the server is meshing it")
+                say(id, if (u.splat) "Sent: the server is fitting its splat" else "Sent: the server is meshing it")
             }
         }
     }

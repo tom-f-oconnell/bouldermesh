@@ -97,6 +97,9 @@ class IosStore {
     var topHalf: Boolean    // the account's role (HALF_ROLE) has the app drawn in the screen's top half only
         get() = prefs.boolForKey("top_half")
         set(v) = prefs.setBool(v, forKey = "top_half")
+    var owner: Boolean      // the phone's token is the site owner's (an account of that role, or the site's own): Home's Splat only
+        get() = prefs.boolForKey("owner")
+        set(v) = prefs.setBool(v, forKey = "owner")
     var downloadWifiOnly: Boolean   // meshes are got only over Wi-Fi, waiting for it if need be (Net)
         get() = prefs.boolForKey("download_wifi_only")
         set(v) { prefs.setBool(v, forKey = "download_wifi_only"); Net.changed() }

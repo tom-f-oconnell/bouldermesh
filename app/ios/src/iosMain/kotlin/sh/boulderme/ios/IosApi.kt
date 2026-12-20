@@ -178,6 +178,8 @@ class IosApi(private val store: IosStore) {
     fun account(done: (Boolean) -> Unit) = call("/api/account") { bytes, _ ->
         val user = bytes?.let { runCatching { json.parseToJsonElement(it.decodeToString()).jsonObject["user"] }.getOrNull() }
         if (bytes != null) store.topHalf = (user as? JsonObject)?.get("role")?.jsonPrimitive?.content == sh.boulderme.core.HALF_ROLE
+        // the owner's (an owner account, or the site's own token, which is no account's)
+        if (bytes != null) store.owner = store.token.isNotEmpty() && (user !is JsonObject || user["role"]?.jsonPrimitive?.content == "owner")
         (user as? JsonObject)?.get("name")?.jsonPrimitive?.content?.takeIf { store.credit.isBlank() }?.let { store.credit = it }
         done(store.topHalf)
     }
@@ -188,8 +190,9 @@ class IosApi(private val store: IosStore) {
         post("/api/pair", "{\"code\":${quoted(code)}}") { obj, why -> val t = obj?.get("token")?.jsonPrimitive?.content; if (t != null) done(t, null) else done(null, why ?: "the server gave no token") }
     }
 
-    fun createProject(name: String, done: (String?, String?) -> Unit) =
-        post("/api/projects", "{\"name\":${quoted(name)}}") { obj, why -> val id = obj?.get("id")?.jsonPrimitive?.content; if (id != null) done(id, null) else done(null, why ?: "the server made no project") }
+    /** splat: the owner's capture of the scenery alone, fitted as a splat and never meshed (refused for anyone else). */
+    fun createProject(name: String, splat: Boolean = false, done: (String?, String?) -> Unit) =
+        post("/api/projects", "{\"name\":${quoted(name)}${if (splat) ",\"splat\":true" else ""}}") { obj, why -> val id = obj?.get("id")?.jsonPrimitive?.content; if (id != null) done(id, null) else done(null, why ?: "the server made no project") }
 
     /** All the scenery's frames are there: the server fits the backdrop once its mesh is made. */
     fun sceneryDone(project: String, done: (String?) -> Unit) = post("/api/projects/$project/scenery/done", "{}") { obj, why -> done(if (obj != null) null else why ?: "it wasn't taken") }

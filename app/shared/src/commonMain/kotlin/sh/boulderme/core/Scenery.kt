@@ -21,15 +21,21 @@ import kotlin.math.min
  * rises to LOOSEST_PX over SETTLE_S: walking, the smear was a median 6 px, and a bar fixed at 1.5 px let only 4 of 90
  * moments through on the Crack (Dec 6, 2026), which got a third of the frames meant. All in the tracking's world, +Y up.
  *
- * @param centre the rock's middle; rockM: about how far its sides are from that, in metres.
+ * @param centre the rock's middle; rockM: about how far its sides are from that, in metres. subject: what the hints call
+ *   that middle ("the rock"; a capture of the scenery alone has none).
  */
-class SceneryWalk(val centre: Vec3, rockM: Double) {
-    val rockM: Double = rockM.coerceIn(0.5, 15.0)
+class SceneryWalk(val centre: Vec3, rockM: Double, private val subject: String = "the rock") {
+    /** About how far the middle's sides are from it: what the walk keeps out of, and is a few times out from (resize()). */
+    var rockM: Double = rockM.coerceIn(ROCK_LEAST_M, ROCK_MOST_M)
+        private set
     /** About how far out to walk. */
-    val ringM: Double = (this.rockM * 2.5).coerceIn(4.0, 25.0)
-    val nearestM: Double = max(this.rockM * 1.2, 2.0)
+    val ringM: Double get() = ringFor(rockM)
+    val nearestM: Double get() = max(rockM * 1.2, 2.0)
     /** Further than this, a hint asks to come back nearer (frames are still taken). */
-    val farM: Double = ringM * 2
+    val farM: Double get() = ringM * 2
+
+    /** The walk taken further out or nearer in, for a middle reaching rockM: the sectors done stay done, as they go by bearing from it. */
+    fun resize(rockM: Double) { this.rockM = rockM.coerceIn(ROCK_LEAST_M, ROCK_MOST_M) }
     val outDone = BooleanArray(SECTORS)
     val inDone = BooleanArray(SECTORS)
     private var last: CameraPose? = null
@@ -99,13 +105,13 @@ class SceneryWalk(val centre: Vec3, rockM: Double) {
     fun hint(pose: CameraPose, uprightDeg: Int): Hint {
         val d = distance(pose.centre)
         val count = " · $frames frame${if (frames == 1) "" else "s"}" + if (holding == "steady") ", hold the phone steadier" else ""
-        if (d < nearestM) return Hint(Hint.Kind.BACK, "Walk further from the rock: about ${metres(ringM)} out$count", moveM = ringM - d)
+        if (d < nearestM) return Hint(Hint.Kind.BACK, "Walk further from $subject: about ${metres(ringM)} out$count", moveM = ringM - d)
         if (done >= total) return Hint(Hint.Kind.DONE, "Both laps done: that's the scenery. Finish, or carry on for more.$count")
-        if (d > farM) return Hint(Hint.Kind.GO, "Come back nearer the rock: about ${metres(ringM)} out$count", moveM = d - ringM)
+        if (d > farM) return Hint(Hint.Kind.GO, "Come back nearer $subject: about ${metres(ringM)} out$count", moveM = d - ringM)
         val o = outward(pose)
         val lapNow = lap
-        if (lapNow == 1 && o < COS_FACING) return Hint(Hint.Kind.TURN, "Lap 1 of 2: face away from the rock and walk slowly round it$count")
-        if (lapNow == 2 && o > -COS_FACING) return Hint(Hint.Kind.TURN, "Lap 2 of 2: face the rock and walk slowly round it$count")
+        if (lapNow == 1 && o < COS_FACING) return Hint(Hint.Kind.TURN, "Lap 1 of 2: face away from $subject and walk slowly round it$count")
+        if (lapNow == 2 && o > -COS_FACING) return Hint(Hint.Kind.TURN, "Lap 2 of 2: face $subject and walk slowly round it$count")
         val want = if (lapNow == 1) outDone else inDone
         val here = sectorOf(pose.centre)
         // the nearest sector the lap still wants, round the loop: which way across the screen
@@ -115,7 +121,7 @@ class SceneryWalk(val centre: Vec3, rockM: Double) {
             if (!want[s] && k < bestSteps) { best = s; bestSteps = k }
         }
         val left = want.count { !it }
-        val lapWords = "Lap $lapNow of 2, ${if (lapNow == 1) "facing away" else "facing the rock"}: walk slowly round, ${metres(ringM)} or so out"
+        val lapWords = "Lap $lapNow of 2, ${if (lapNow == 1) "facing away" else "facing $subject"}: walk slowly round, ${metres(ringM)} or so out"
         if (best < 0 || bestSteps == 0) return Hint(Hint.Kind.NONE, "$lapWords ($left of $SECTORS to go)$count")
         val a = (best + 0.5) * 2 * PI / SECTORS
         val spot = centre + Vec3(kotlin.math.sin(a), 0.0, kotlin.math.cos(a)) * max(d, nearestM)
@@ -131,6 +137,12 @@ class SceneryWalk(val centre: Vec3, rockM: Double) {
 
     companion object {
         const val SECTORS = 16
+        const val ROCK_LEAST_M = 0.5
+        const val ROCK_MOST_M = 15.0
+        /** How far out a walk round a middle reaching rockM goes. */
+        fun ringFor(rockM: Double): Double = (rockM.coerceIn(ROCK_LEAST_M, ROCK_MOST_M) * 2.5).coerceIn(RING_LEAST_M, RING_MOST_M)
+        const val RING_LEAST_M = 4.0
+        const val RING_MOST_M = 25.0
         const val STEP_M = 0.3
         const val TURN_DEG = 8.0
         const val EVERY_S = 0.6         // a frame this long after the last, if the phone's moved at all

@@ -65,7 +65,8 @@ sealed interface Screen {
                        val gym: Boolean = false,                                           // a gym climb, its holds found by their colour
                        val holds: Boolean = false,                                         // holds for the gym's library: every colour, from every side
                        val sweep: String? = null,                                          // a gym capture with no tapping: Sweep.CLIMB or Sweep.WALL (gym too)
-                       val locateOnly: String? = null) : Screen                            // the owner's test of lining up by one way alone ("phone", "server"): kept nowhere
+                       val locateOnly: String? = null,                                     // the owner's test of lining up by one way alone ("phone", "server"): kept nowhere
+                       val splat: Boolean = false) : Screen                                // the owner's capture of the scenery alone (Splat only): fitted, never meshed
     data class Done(val id: String) : Screen
     /** Before uploading: the holds the app found by itself, to keep or leave out (HoldReview). */
     data class Holds(val id: String) : Screen

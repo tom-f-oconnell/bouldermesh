@@ -20,7 +20,7 @@ Each side's tests read files the other really wrote (`shared/src/jvmTest/resourc
                                           plan and the viewer's copy again), the current mesh a rebuild made of it, or
                                           gone with nothing in its place (MeshFresh in shared Listing.kt)
     GET /api/capture/guide/<mesh>.bin     the guide below, at the plan's guide_url
-    GET /api/capture/status?ids=<project>,…     {project: {status, mesh, approved, left, failure, mesh_gone, area, gym}}: how each of
+    GET /api/capture/status?ids=<project>,…     {project: {status, mesh, approved, left, failure, mesh_gone, area, gym, splat}}: how each of
                                           the phone's uploads stands (UploadStatus in shared Contents.kt says it in words);
                                           one that's gone, or another account's not yet approved, is {status: "gone"}.
                                           area: {name, auto, ask, choices: [{name, boulders, routes}]}, the area its photos'
@@ -29,6 +29,8 @@ Each side's tests read files the other really wrote (`shared/src/jvmTest/resourc
                                           gym: {id, name, ask, public}, the gym a gym capture is of (UploadGym); with ask
                                           it's a new one, and its uploader is asked once whether it's a public gym:
                                           POST /api/projects/<project>/gym {public} says so
+                                          splat: true for a capture of the scenery alone (below): its mesh is its splat,
+                                          and status says how its fit stands ("queued", "running", "done", "failed")
                                           A mesh is then shown in the site's own viewer, /m/<mesh>, in a web view given the
                                           phone's token (as the page keeps it: localStorage bm_token)
 
@@ -94,6 +96,13 @@ Each side's tests read files the other really wrote (`shared/src/jvmTest/resourc
     POST /api/projects/<id>/capture/points            the points below
     POST /api/projects/<id>/reconstruct               mesh it: with the photos of the mesh the record names, if it names one
 
+A capture of the scenery alone (the site owner's Splat only, record mode "splat"): `POST /api/projects {name, splat:
+true}` (403 to anyone but the owner), its record and points, its scenery and `scenery/done` as below, and nothing to
+mesh: no photos, no `reconstruct`. The server fits its frames as they were tracked (splat.splat_only_task(): the spell
+of tracking with most frames, levelled by that spell's turn on the spot), leaving nothing out as a rock's, and lists the
+splat as a mesh of its own (source `splat:<project>`, its file `scene.splat`) that only the owner is shown (its files,
+as any withheld mesh's, go by their address alone).
+
 **Each photo** is a JPEG stored upright: a phone's sensor reads its picture out on its side, and the app turns it on
 the phone (by which way was down) and writes EXIF Orientation 1. So whatever reads it, whether or not it heeds that
 tag, sees the same pixels, and the networks trained on upright pictures see one. Everything below that's in "the
@@ -130,16 +139,20 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
 
 **The record** (`capture.json`, kept whole in the project):
 
-    v, id, app, device, started, ended     v is 11 (1: no plan, level or down_agree_deg; one `ar.s` whatever happened; 2: no detail, licence or credit; 4: no marked; 5: `level`, not `levels`;
+    v, id, app, device, started, ended     v is 12 (1: no plan, level or down_agree_deg; one `ar.s` whatever happened; 2: no detail, licence or credit; 4: no marked; 5: `level`, not `levels`;
                                            8: no mode "holds", gym.all, gym.library, nor a gym hold's lab and lib;
                                            9: no gym.others, nor what the capture got of each gym hold; and a capture of
-                                           holds sent every hold it found, kept or not; 10: no gym.sweep or gym.cells)
+                                           holds sent every hold it found, kept or not; 10: no gym.sweep or gym.cells;
+                                           11: no mode "splat", nor splat)
     plan                  {key, made, guide}: the plan the capture went by, and its guide's sha1
     mesh, climbs          the mesh it adds to (none: a rock with no mesh), and the climbs it was kept to, if any
-    mode                  "plan" (guided by a mesh), "orbit" (a rock or a gym climb with none) or "holds" (v 9: holds for a
+    mode                  "plan" (guided by a mesh), "orbit" (a rock or a gym climb with none), "holds" (v 9: holds for a
                           gym's library, each photographed from every side: no turn on the spot, so `levels` is empty
                           and every photo's down_src is "ar"; they may lie on a floor. The server names its set of
-                          holds "Holds added to the gym's library")
+                          holds "Holds added to the gym's library") or "splat" (v 12: the scenery alone, no photos)
+    splat                 {centre, rock_m, ring_m, s} (v 12, mode "splat"): the middle its walk went round, where it was
+                          tapped in the world of the tracking's spell s, about how far its sides reach, and how far out
+                          the walk went (the owner can take it further out or nearer in as they go)
     fit                   {scale, rot, shift, tilt_deg, taps, matched, rms_m}: the mesh-to-world fit used; tilt_deg is how
                           far off level the mesh turned out to be, and scale its metres a unit
     place                 {lat, lng, alt, acc_m, n, seconds}: its GPS fixes averaged, the phone moving about the rock.

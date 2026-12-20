@@ -41,6 +41,7 @@ class ListingTest {
             "p5" to UploadStatus("done", "m5"),                     // got before, then removed
             "p6" to UploadStatus("queued", "m6"),                   // meshed, being made again
             "p7" to UploadStatus("done", "m1"),                     // two captures into one mesh
+            "p8" to UploadStatus("done", "m8", splat = true),       // the scenery alone: a splat, no mesh to get
         )
         assertEquals(listOf("m1", "m6"), AutoGet.due(listOf("p1", null, "p2", "p3", "p4", "p5", "p6", "p7", "p8"), statuses, setOf("m4"), setOf("m5")))
     }

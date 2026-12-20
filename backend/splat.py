@@ -16,6 +16,10 @@ those frames and those photos only, all the capture's own (so the splat is as fr
 each frame's pose a little as it goes, and stitches the turn's frames into a panorama of what's far off
 (panorama()). Done on a machine that connects to the server (remote_job.py --task splat), as it needs a GPU.
 
+The site's owner can also capture the scenery alone, with no photos of a rock and no mesh (the apps' "Splat only"):
+splat_only_task() places its frames where the phone's tracking had them, and fit_capture() fits them the same way,
+leaving nothing out as the rock's, as the splat is all there is to see.
+
 Off unless SPLATS=1, as it needs CUDA builds of torch and gsplat, which the image doesn't have (its torch is the CPU
 one), and meshes placed from few photos give poor splats: design.md, "Scenes around meshes". By hand:
 
@@ -112,13 +116,14 @@ def rock_plan(box) -> dict | None:
 
 def quality(mesh_dir: Path) -> dict:
     """What the viewer is told of a mesh's splat from its RECORD: {psnr: how well it drew its held-back frames (None if
-    it has none), rock: rock_plan()'s}."""
+    it has none), rock: rock_plan()'s, subject: a splat-only capture's (splat_only_task()), else None}."""
     try:
         rec = json.loads((mesh_dir / RECORD).read_text())
     except (OSError, ValueError):
-        return {"psnr": None, "rock": None}
+        return {"psnr": None, "rock": None, "subject": None}
     q = rec.get("quality") if isinstance(rec, dict) else None
-    return {"psnr": q.get("psnr") if isinstance(q, dict) else None, "rock": rec.get("rock") if isinstance(rec, dict) else None}
+    return {"psnr": q.get("psnr") if isinstance(q, dict) else None, "rock": rec.get("rock") if isinstance(rec, dict) else None,
+            "subject": rec.get("subject") if isinstance(rec, dict) and isinstance(rec.get("subject"), dict) else None}
 
 
 def outdated(mesh_dir: Path) -> bool:
@@ -585,6 +590,89 @@ def capture_task(mesh_dir: Path, project_dir: Path) -> dict:
             "frames": len(scenery), "placed": sum(1 for v in views if v["kind"] != "photo")}
 
 
+# ---- a capture of the scenery alone ------------------------------------------------------------------------------
+SUBJECT_ROCK_M = 2.0    # how far the walk's middle reaches, where the record doesn't say (the apps' CaptureFlow.ORBIT_ROCK_M)
+GROUND_POINTS = 50      # tracked points round the walk needed to say where the ground is; with fewer, it's PHONE_HEIGHT_M
+PHONE_HEIGHT_M = 1.4    # below the frames
+
+
+def _spell_number(s: str) -> int:
+    """A spell of tracking's number (1 the first) from its name as the apps give it ("a", "a.2")."""
+    tail = s.rsplit(".", 1)[1] if "." in s else ""
+    return int(tail) if tail.isdigit() else 1
+
+
+def _levelling(down) -> "list[list[float]]":
+    """The least turn taking `down` (a direction in the tracking's world) to straight down, -Y."""
+    import numpy as np
+    d = np.asarray(down, float)
+    d = d / (np.linalg.norm(d) or 1.0)
+    want = np.array([0.0, -1.0, 0.0])
+    axis, c = np.cross(d, want), float(np.clip(d @ want, -1.0, 1.0))
+    s = float(np.linalg.norm(axis))
+    if s < 1e-9:
+        return np.eye(3).tolist() if c > 0 else np.diag([1.0, -1.0, -1.0]).tolist()
+    k = axis / s
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return (np.eye(3) + s * K + (1 - c) * (K @ K)).tolist()
+
+
+def splat_only_task(project_dir: Path) -> dict:
+    """What a machine needs to fit a capture of the scenery alone (its record's mode "splat": the turn on the spot, and a
+    walk round a middle tapped on the phone, with no photos of a rock and no mesh), for fit_capture(): its frames as
+    capture_task() gives them, but where the phone's tracking had them, as nothing else can place them. In that
+    tracking's world (metres, +Y up), turned level by the turn on the spot's down where the spell has one, and moved so
+    that the walk's middle is at x = z = 0 and the ground at y = 0.
+
+    Only the spell of tracking with the most frames is used: another's world is somewhere else, and with no photos of a
+    rock there's nothing to tie it by. Nothing is left out as the rock's (its box is None): the splat is all there is to
+    see. subject: the walk's middle and how far it reaches, {rock_m, ring_m, box}, for the viewer to frame it by.
+
+    Raises:
+        ValueError: the capture has no frames of its scenery here.
+    """
+    import numpy as np
+    rec = json.loads((project_dir / "capture.json").read_text())
+    scenery = [f for f in rec.get("scenery") or [] if (project_dir / "scenery" / f["name"]).is_file() and (f.get("ar") or {}).get("s")]
+    if not scenery:
+        raise ValueError("the capture has no frames of its scenery here")
+    counts: dict[str, int] = {}
+    for f in scenery:
+        counts[f["ar"]["s"]] = counts.get(f["ar"]["s"], 0) + 1
+    spell = min(counts, key=lambda s: (-counts[s], _spell_number(s)))      # the most frames; of equals, the first
+    use = [f for f in scenery if f["ar"]["s"] == spell]
+    level = next((lv for lv in rec.get("levels") or [] if isinstance(lv, dict) and lv.get("s") == spell and lv.get("down")), None)
+    L = np.asarray(_levelling(level["down"]) if level else np.eye(3), float)
+    said = rec.get("splat") if isinstance(rec.get("splat"), dict) else {}
+    walked = np.array([L @ np.asarray(f["ar"]["p"], float) for f in use if f.get("kind") == "walk"] or
+                      [L @ np.asarray(f["ar"]["p"], float) for f in use])
+    tapped = said.get("centre") if said.get("s") in (None, spell) else None
+    middle = L @ np.asarray(tapped, float) if isinstance(tapped, list) and len(tapped) == 3 else np.median(walked, axis=0)
+    rock_m = float(said.get("rock_m") or 0) or SUBJECT_ROCK_M
+    ring_m = float(said.get("ring_m") or 0) or rock_m * 2.5
+    pts = [L @ np.array([x, y, z]) for x, y, z, s in read_points(project_dir / "capture-points.bin") if s == _spell_number(spell)]
+    near = [p[1] for p in pts if math.hypot(p[0] - middle[0], p[2] - middle[2]) <= ring_m * 1.5]
+    ground = float(np.percentile(near, 5)) if len(near) >= GROUND_POINTS else float(np.median(walked[:, 1])) - PHONE_HEIGHT_M
+    shift = np.array([middle[0], ground, middle[2]])
+    views = []
+    for f in use:
+        R = np.asarray(rotation(_conj(f["ar"]["q"]))) @ L.T      # world to camera, in the levelled world
+        c = L @ np.asarray(f["ar"]["p"], float) - shift
+        k = f["k"]
+        vm = np.eye(4)
+        vm[:3, :3], vm[:3, 3] = R, -R @ c
+        views.append({"name": f["name"], "folder": "scenery", "kind": f["kind"], "refine": True,
+                      "K": [[k["fx"], 0, k["cx"]], [0, k["fy"], k["cy"]], [0, 0, 1]], "size": [k["w"], k["h"]], "viewmat": vm.tolist()})
+    ties = {s: {"status": "tracked", "frames": n} if s == spell else
+            {"status": "left out", "frames": n, "why": "another spell of tracking: with no photos of a rock, nothing ties it to the one used"}
+            for s, n in counts.items()}
+    return {"views": views, "points": [(p - shift).tolist() for p in pts], "box": None, "ties": ties, "frames": len(scenery),
+            "placed": len(views), "splat_only": True, "spell": spell,
+            "level": {"tilt_deg": round(math.degrees(math.acos(float(np.clip(np.trace(L) / 2 - 0.5, -1, 1)))), 3)} if level else None,
+            "subject": {"rock_m": round(rock_m, 3), "ring_m": round(ring_m, 3), "tapped": tapped is not None,
+                        "box": [[-rock_m, 0.0, -rock_m], [rock_m, max(rock_m, 1.0), rock_m]]}}
+
+
 def _walk_mask(path: Path):
     """A walk frame's people mask, as the project's masks are (0 where a person is, 255 elsewhere), by the masker the
     pipeline uses (occlusion.py); None where it isn't installed (a test's)."""
@@ -628,7 +716,7 @@ def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:
 
 
 def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, max_side: int = MAX_SIDE) -> dict:
-    """Fit a capture's scenery as capture_task() set it out in job/task.json, with the job's scenery/ and photos/, into
+    """Fit a capture's scenery as capture_task() (or splat_only_task()) set it out in job/task.json, with the job's scenery/ and photos/, into
     out_dir: the splat (FILE and SMALL_FILE), its RECORD, and the panorama of the turn's frames (PANO_FILE) if it had some.
 
     Raises:
@@ -646,9 +734,11 @@ def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, 
     if task.get("points"):      # where the tracking found the world: blobs start on the ground and the trees too
         tracked = np.asarray(task["points"], float)
         points = np.concatenate([points, tracked[np.random.default_rng(1).permutation(len(tracked))[:40_000]]])
-    box = tuple(np.asarray(b, float) for b in task["box"]) if task.get("box") else rock_box(mesh_dir)
+    box = tuple(np.asarray(b, float) for b in task["box"]) if task.get("box") else None if task.get("splat_only") else rock_box(mesh_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     extra = {"sources": "capture", "ties": task.get("ties"), "frames": task.get("frames")}
+    if task.get("splat_only"):      # the scenery alone: nothing was left out as the rock's, and the viewer frames its middle
+        extra.update(splat_only=True, subject=task.get("subject"), spell=task.get("spell"), level=task.get("level"))
     pano = [v for v in data if v["kind"] == "pano"]
     if pano:
         try:

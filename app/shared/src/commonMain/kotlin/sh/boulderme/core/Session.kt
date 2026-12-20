@@ -61,12 +61,19 @@ data class ShotOut(val record: ShotRecord, val kept: Boolean, val why: List<Stri
  * @param id this capture's own name, in its photos' names.
  * @param app the app and its version; device: the phone.
  */
+/** The middle a capture of the scenery alone walks round: where it was tapped, in spell `spell` of the tracking, and how far out the walk goes (SceneryWalk's). */
+class SplatMiddle(val centre: Vec3, val spell: Int, var rockM: Double, var ringM: Double)
+
 class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val app: String, val device: String, private var started: Double) {
     val coverage: Coverage? = plan?.let { Coverage(it, guide) }
     var orbit: Orbit? = null
         private set
     /** A gym climb's holds, found by their colour, in a capture for one (CaptureFlow's gym): each a spot of the orbit. */
     var gym: Gym? = null
+    /** A capture of the scenery alone (CaptureFlow's splat, the site owner's: mode "splat"): no photos of a rock, only the turn on the spot and the walk round. */
+    var splatOnly = false
+    /** And the middle its walk goes round, as tapped (null till then). */
+    var splatMiddle: SplatMiddle? = null
     var fit: Similarity? = null
         private set
     var refined: Registration.Refined? = null
@@ -114,7 +121,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
     /** Where that capture's visit had the mesh, in its own world: the fit it finished with; null for none. */
     val earlierFit: Similarity? get() = earlier?.fit?.let { Similarity(it.scale, Quat.of(it.rot), Vec3.of(it.shift)) }
 
-    val mode: String get() = if (plan != null) "plan" else if (gym?.all == true) "holds" else "orbit"
+    val mode: String get() = if (plan != null) "plan" else if (splatOnly) "splat" else if (gym?.all == true) "holds" else "orbit"
     val shotCount: Int get() = kept
     val currentTarget: String? get() = current
 
@@ -335,6 +342,9 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         val photos = shots.filter { it.kept && it.blob.ref == null && it.blob.ar != null }.groupingBy { spellNumber(it.blob.ar!!.s) }.eachCount()
         return scenery.count { val n = spellNumber(it.ar.s); n >= from && (photos[n] ?: 0) < TIE_SHOTS }
     }
+
+    /** A capture of the scenery alone's frames in other spells of tracking than the one with most: only that one's are fitted, as nothing ties another's to it. */
+    fun splatLeftOut(): Int = if (scenery.isEmpty()) 0 else scenery.size - scenery.groupingBy { spellNumber(it.ar.s) }.eachCount().values.max()
 
     /** Whether photos now go by a ring round the rock, rather than the mesh's targets: with no mesh, or while a ring asked for is unfinished. */
     private fun ringOn(): Boolean { val o = orbit ?: return false; return coverage == null || o.active?.let { !o.ringDone(it) } == true }
@@ -639,6 +649,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
                     sidesOut = sp.dropped.sorted().map { Coverage.SIDE_NAMES[it] }.takeIf { it.isNotEmpty() }, views = sp.views.size.takeIf { orbit?.spotsOnly == true } ?: sp.dirs.size,
                     front = sp.front?.toList(), frontFrom = sp.frontFrom, gsdMm = sp.bestGsdM?.let { it * 1000 }) } ?: h }) },
             checked = (earlier?.checked.orEmpty() + (gym?.holds?.filter { it.ok && !it.picked }?.map { it.id } ?: emptyList())).distinct(),
+            splat = splatMiddle?.let { RecordSplat(it.centre.toList(), it.rockM, it.ringM, spellName(it.spell)) },
         )
     }
 

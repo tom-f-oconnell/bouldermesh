@@ -197,8 +197,9 @@ class Api(internal val store: Store) {
     /** Tells the server this phone's account accepts the terms, as it did on the phone: nothing, for the site's own token. */
     fun acceptTerms() { runCatching { postJson("/api/account/terms", "{\"version\":${sh.boulderme.core.TERMS_VERSION}}") } }
 
-    fun createProject(name: String): String =
-        postJson("/api/projects", "{\"name\":${Json.encodeToString(kotlinx.serialization.serializer<String>(), name)}}")["id"]?.jsonPrimitive?.content
+    /** splat: the owner's capture of the scenery alone, fitted as a splat and never meshed (refused for anyone else). */
+    fun createProject(name: String, splat: Boolean = false): String =
+        postJson("/api/projects", "{\"name\":${Json.encodeToString(kotlinx.serialization.serializer<String>(), name)}${if (splat) ",\"splat\":true" else ""}}")["id"]?.jsonPrimitive?.content
             ?: throw IOException("the server made no project")
 
     /** One photo, as a form upload. */

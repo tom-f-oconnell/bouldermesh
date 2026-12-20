@@ -180,6 +180,8 @@ import sh.boulderme.core.ShotIn
 import sh.boulderme.core.Steadiness
 import sh.boulderme.core.Similarity
 import sh.boulderme.core.UploadState
+import sh.boulderme.core.SceneryWalk
+import sh.boulderme.core.Units
 import sh.boulderme.core.Vec3
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -227,6 +229,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
                         gym: Boolean = false,       // a gym climb: its holds found by their colour (CaptureFlow's gym)
                         holds: Boolean = false,     // holds for the gym's library: every colour, from every side, with no turn on the spot
                         sweep: String? = null,      // a gym capture with no tapping (CaptureFlow's sweep): gym is then true too, for the gym's settings
+                        splat: Boolean = false,     // the owner's capture of the scenery alone (CaptureFlow's splat): the turn and the walk round, no photos
                         private val done: (String?) -> Unit) : UIViewController(nibName = null, bundle = null) {
     private val plan = mesh?.let { app.store.plan(it) }?.let { p -> focus?.let { sh.boulderme.core.BetaDrafts.focused(p, it) } ?: p }
     private val guide: GuideMesh? = if (plan != null && mesh != null) app.store.guide(mesh) else null
@@ -237,7 +240,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
     private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = this@CaptureController.app.store.credit.ifBlank { null }
         steadiness = Steadiness.of(this@CaptureController.app.store.steadiness) }, set, app.store.anonFirst,
         app.store.levelLimit, app.store.levelTilts, gym = gym && mesh == null && sweep == null,
-        panorama = !(gym || plan?.gym == true) || app.store.gymPanorama, sceneryOn = !(gym || plan?.gym == true) || app.store.gymScenery, holds = holds && mesh == null, sweep = sweep).apply { onSettings = { limit, tilts -> this@CaptureController.app.store.levelLimit = limit; this@CaptureController.app.store.levelTilts = tilts }
+        panorama = !(gym || plan?.gym == true) || app.store.gymPanorama, sceneryOn = !(gym || plan?.gym == true) || app.store.gymScenery, holds = holds && mesh == null, sweep = sweep, splat = splat).apply { onSettings = { limit, tilts -> this@CaptureController.app.store.levelLimit = limit; this@CaptureController.app.store.levelTilts = tilts }
             showCameras = this@CaptureController.app.store.shotCameras; showHints = this@CaptureController.app.store.moveHints }
     private val gymOn = flow.isGym
     private val holdFinder: HoldFinder? = if (gymOn) HoldFinder.load() else null      // B, where the app has the model
@@ -893,7 +896,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         // and the points ARKit tracked, for whatever places the photos on the server: now and then, and at the end
         if (last || core.shotCount % 8 == 1) Files.write("$dir/points.bin", flow.points())
         // nothing's sent before it's finished; a capture carried on keeps what it had
-        app.store.saveUpload(id, (app.store.upload(id) ?: UploadState(name = captureName(name))).copy(mesh = plan?.mesh, photos = core.shotCount))
+        app.store.saveUpload(id, (app.store.upload(id) ?: UploadState(name = if (flow.splat) name else captureName(name))).copy(mesh = plan?.mesh, photos = core.shotCount, splat = flow.splat))
     }
 
     // ---- what's said and offered ---------------------------------------------------------------------------------------
@@ -913,7 +916,8 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         counts.hidden = !capturing && !levelling && !walking
         if (walking) {
             bar.progress = now.done.toFloat() / maxOf(1, now.total)
-            counts.text = "${now.done}/${now.total} directions round the rock · ${now.scenery} frames of the scenery (a backdrop: they needn't be perfect)"
+            counts.text = if (now.splat) "${now.done}/${now.total} directions round the middle · ${now.scenery} frames · walking ${Units.metres(now.ringM)} out"
+                else "${now.done}/${now.total} directions round the rock · ${now.scenery} frames of the scenery (a backdrop: they needn't be perfect)"
         }
         if (levelling) {
             bar.progress = now.done.toFloat() / maxOf(1, now.total)
@@ -944,7 +948,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         arrow.hidden = !turn
         flash.hidden = !now.flash
         if (turn) arrow.transform = CGAffineTransformMakeRotation(atan2(-now.turnY, now.turnX))     // the screen's y runs down
-        val want = "${now.phase}/${now.auto}/${now.steadiness}/${now.canSkip}/${now.reach}/${now.canCard}/${now.card}/${now.askMore}/${now.scenery > 0}/${now.marking}/${now.guided}/${now.pairs > 0}/${now.kept > 0}/${now.waiting}/${now.ring}/${now.canUnmark}/${now.downNote.isNotEmpty()}/${now.turnAgain}/${now.level?.canLooser}/${now.level?.canStricter}/${now.gym?.copy(holds = 0, done = 0, known = 0)}"
+        val want = "${now.phase}/${now.auto}/${now.steadiness}/${now.canSkip}/${now.reach}/${now.canCard}/${now.card}/${now.askMore}/${now.scenery > 0}/${now.marking}/${now.guided}/${now.pairs > 0}/${now.kept > 0}/${now.waiting}/${now.ring}/${now.canUnmark}/${now.downNote.isNotEmpty()}/${now.turnAgain}/${now.level?.canLooser}/${now.level?.canStricter}/${now.gym?.copy(holds = 0, done = 0, known = 0)}/${now.ringM}"
         if (want != buttonsFor) { buttonsFor = want; offer(now) }
     }
 
@@ -979,7 +983,11 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         if (now.downNote.isNotEmpty() && now.phase != Phase.LEVEL) buttons.addArrangedSubview(makeRow(*listOfNotNull(
             if (now.turnAgain) makeButton("Turn again", Look.FILLED) { flow.turnAgain() } else null,
             makeButton(if (now.turnAgain) "Not now" else "OK") { flow.dismissDownNote() }).toTypedArray()))
-        val leave = makeButton(if (now.kept > 0) "Finish" else "Leave", if (now.kept > 0) Look.FILLED else Look.PLAIN, color = if (now.kept > 0) GOOD else UIColor.whiteColor) { leave() }
+        val any = kept(now)
+        val leave = makeButton(if (any) "Finish" else "Leave", if (any) Look.FILLED else Look.PLAIN, color = if (any) GOOD else UIColor.whiteColor) { leave() }
+        // the scenery alone: how far out the walk goes, before its middle is tapped and while walking
+        val resize = if (now.splat) arrayOf<UIView>(makeButton("Wider", enabled = now.ringM < SceneryWalk.RING_MOST_M) { flow.resizeWalk(true) },
+            makeButton("Narrower", enabled = now.ringM > SceneryWalk.RING_LEAST_M) { flow.resizeWalk(false) }) else emptyArray<UIView>()
         when (now.phase) {
             Phase.LEVEL -> {
                 buttons.addArrangedSubview(makeRow(makeButton("Looser", enabled = now.level?.canLooser ?: false) { flow.looser() },
@@ -1028,24 +1036,31 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
                     if (now.gym?.all == true || now.sweep) null else makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() },
                     if (now.canUnmark) makeButton("Undo mark") { flow.unmark() } else null).takeIf { it.isNotEmpty() }?.let { buttons.addArrangedSubview(makeRow(*it.toTypedArray())) }
             }
-            Phase.SCENERY -> buttons.addArrangedSubview(makeRow(makeButton("Back to the rock", Look.FILLED) { flow.endScenery() }, leave))
+            Phase.SCENERY -> buttons.addArrangedSubview(if (now.splat) makeRow(*resize, leave) else makeRow(makeButton("Back to the rock", Look.FILLED) { flow.endScenery() }, leave))
+            Phase.CENTRE -> buttons.addArrangedSubview(makeRow(*resize, leave))
             else -> buttons.addArrangedSubview(makeRow(leave))
         }
     }
 
+    /** Whether anything's kept: photos, or for the scenery alone, its frames (the turn's panorama's too). */
+    private fun kept(now: CaptureUi) = if (now.splat) now.scenery > 0 else now.kept > 0
+
     private fun leave() {
         val kept = ui.kept
+        val any = kept(ui)
         val go = {
-            if (kept > 0) save(last = true) else app.store.deleteCapture(id)
+            if (any) save(last = true) else app.store.deleteCapture(id)
             dismissViewControllerAnimated(true) {
                 // each button holds what it does, which holds this screen, which holds the button: a ring Kotlin's memory can't
                 // see round, as part of it is Objective-C's. Taking the buttons away lets the screen, the camera and the mesh go
                 for (v in buttons.arrangedSubviews) (v as? UIView)?.removeFromSuperview()
                 buttonsFor = ""
-                done(if (kept > 0) id else null)
+                done(if (any) id else null)
             }
         }
-        if (kept == 0) go()
+        if (!any) go()
+        else if (ui.splat) confirm("Finish this capture?", "${ui.scenery} frames of the scenery kept" + (if (ui.done < ui.total) ", with ${ui.total - ui.done} of ${ui.total} directions still to do. What's there is still worth sending." else ".") +
+            ui.unplacedSaid(), "Finish", "Carry on") { go() }
         else confirm("Finish this capture?", "$kept photos kept" + (if (ui.lapLeft.isNotEmpty()) ". ${ui.lapLeft}: what's there is still worth sending." else if (ui.map == null && ui.total > 0 && ui.done < ui.total) ", with ${ui.total - ui.done} of ${ui.total} still to do. What's there is still worth sending." else ".") + ui.unplacedSaid(),
             "Finish", "Carry on") { go() }
     }

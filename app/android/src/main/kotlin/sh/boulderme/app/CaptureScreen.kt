@@ -56,6 +56,8 @@ import sh.boulderme.core.Phase
 import sh.boulderme.core.CAPTURE_SUFFIX
 import sh.boulderme.core.captureName
 import sh.boulderme.core.unplacedSaid
+import sh.boulderme.core.SceneryWalk
+import sh.boulderme.core.Units
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -209,7 +211,7 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
         }
         return
     }
-    val controller = remember { ArController(a, a.store, a.sensors, plan, guide, if (what.reopen != null) what.name else what.locateOnly?.let { what.name.removeSuffix(CAPTURE_SUFFIX) + " (line-up test: $it only)" } ?: captureName(what.name), what.set, what.reopen, locators(a, plan).filter { what.locateOnly == null || it.first == what.locateOnly }, what.gym, what.holds, what.sweep, locateTest = what.locateOnly != null) { ui = it } }
+    val controller = remember { ArController(a, a.store, a.sensors, plan, guide, if (what.reopen != null || what.splat) what.name else what.locateOnly?.let { what.name.removeSuffix(CAPTURE_SUFFIX) + " (line-up test: $it only)" } ?: captureName(what.name), what.set, what.reopen, locators(a, plan).filter { what.locateOnly == null || it.first == what.locateOnly }, what.gym, what.holds, what.sweep, locateTest = what.locateOnly != null, splat = what.splat) { ui = it } }
     val view = remember {
         GLSurfaceView(a).apply {
             preserveEGLContextOnPause = true
@@ -277,7 +279,8 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
                 }
                 if (ui.phase == Phase.SCENERY) {
                     LinearProgressIndicator(progress = { ui.done.toFloat() / ui.total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
-                    Text("${ui.done}/${ui.total} directions round the rock · ${ui.scenery} frames of the scenery (a backdrop: they needn't be perfect)",
+                    Text(if (ui.splat) "${ui.done}/${ui.total} directions round the middle · ${ui.scenery} frames · walking ${Units.metres(ui.ringM)} out"
+                        else "${ui.done}/${ui.total} directions round the rock · ${ui.scenery} frames of the scenery (a backdrop: they needn't be perfect)",
                         color = Color.White, style = MaterialTheme.typography.bodySmall)
                 }
                 // what became of the turn's down when the tracking lost its place
@@ -348,8 +351,18 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
                         Button(onClick = { leaving = true }, colors = ButtonDefaults.buttonColors(containerColor = GOOD)) { Text("Finish") }
                     }
                     Phase.SCENERY -> {
-                        FilledTonalButton(onClick = { controller.endScenery() }) { Text("Back to the rock") }
+                        if (ui.splat) {     // the scenery alone: nothing to go back to, but the walk can go further out or nearer in
+                            FilledTonalButton(onClick = { controller.resizeWalk(true) }, enabled = ui.ringM < SceneryWalk.RING_MOST_M) { Text("Wider") }
+                            FilledTonalButton(onClick = { controller.resizeWalk(false) }, enabled = ui.ringM > SceneryWalk.RING_LEAST_M) { Text("Narrower") }
+                        } else FilledTonalButton(onClick = { controller.endScenery() }) { Text("Back to the rock") }
                         Button(onClick = { leaving = true }, colors = ButtonDefaults.buttonColors(containerColor = GOOD)) { Text("Finish") }
+                    }
+                    Phase.CENTRE -> {
+                        if (ui.splat) {     // how far out the walk will go, before its middle is tapped
+                            FilledTonalButton(onClick = { controller.resizeWalk(true) }, enabled = ui.ringM < SceneryWalk.RING_MOST_M) { Text("Wider") }
+                            FilledTonalButton(onClick = { controller.resizeWalk(false) }, enabled = ui.ringM > SceneryWalk.RING_LEAST_M) { Text("Narrower") }
+                        }
+                        TextButton(onClick = { leaving = true }) { Text(if (ui.splat && ui.scenery > 0) "Finish" else "Leave") }
                     }
                     else -> TextButton(onClick = { leaving = true }) { Text("Leave") }
                 }
@@ -372,14 +385,17 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
             dismissButton = { TextButton(onClick = { skipping = null }) { Text("Do the turn") } })
     }
 
+    // what's kept: photos, or for the scenery alone, its frames (the turn's panorama's too)
+    val kept = if (ui.splat) ui.scenery > 0 else ui.kept > 0
     if (leaving) AlertDialog(onDismissRequest = { leaving = false },
-        title = { KeepDialogInTopHalf(); Text(if (ui.kept > 0) "Finish this capture?" else "Leave?") },
-        text = { Text((if (ui.kept > 0) "${ui.kept} photos kept" + (if (ui.lapLeft.isNotEmpty()) ". ${ui.lapLeft}: what's there is still worth sending." else if (ui.map == null && ui.total > 0 && ui.done < ui.total) ", with ${ui.total - ui.done} of ${ui.total} still to do. What's there is still worth sending." else ".") else "No photos have been kept.") + ui.unplacedSaid()) },
+        title = { KeepDialogInTopHalf(); Text(if (kept) "Finish this capture?" else "Leave?") },
+        text = { Text((if (ui.splat) (if (kept) "${ui.scenery} frames of the scenery kept" + (if (ui.done < ui.total) ", with ${ui.total - ui.done} of ${ui.total} directions still to do. What's there is still worth sending." else ".") else "No frames have been kept.")
+            else if (ui.kept > 0) "${ui.kept} photos kept" + (if (ui.lapLeft.isNotEmpty()) ". ${ui.lapLeft}: what's there is still worth sending." else if (ui.map == null && ui.total > 0 && ui.done < ui.total) ", with ${ui.total - ui.done} of ${ui.total} still to do. What's there is still worth sending." else ".") else "No photos have been kept.") + ui.unplacedSaid()) },
         confirmButton = { TextButton(onClick = {
             leaving = false
             if (what.locateOnly != null) { controller.finish(); a.store.keepLineupTest(controller.id); go(Screen.Settings) }     // a test of lining up: kept apart, to upload for debugging
-            else if (ui.kept > 0) { controller.finish(); go(Screen.Done(controller.id)) } else { controller.left(); a.store.deleteCapture(controller.id); go(Screen.Home) }
-        }) { Text(if (ui.kept > 0) "Finish" else "Leave") } },
+            else if (kept) { controller.finish(); go(Screen.Done(controller.id)) } else { controller.left(); a.store.deleteCapture(controller.id); go(Screen.Home) }
+        }) { Text(if (kept) "Finish" else "Leave") } },
         dismissButton = { TextButton(onClick = { leaving = false }) { Text("Carry on") } })
 }
 

@@ -117,9 +117,9 @@ fun UIViewController.choose(title: String, message: String?, options: List<Strin
     presentViewController(alert, animated = true, completion = null)
 }
 
-/** Asks for a line of text. */
-fun UIViewController.ask(title: String, placeholder: String, ok: String, then: (String) -> Unit) {
-    val alert = UIAlertController.alertControllerWithTitle(title, null, UIAlertControllerStyleAlert)
+/** Asks for a line of text, saying `message` above it if given. */
+fun UIViewController.ask(title: String, placeholder: String, ok: String, message: String? = null, then: (String) -> Unit) {
+    val alert = UIAlertController.alertControllerWithTitle(title, message, UIAlertControllerStyleAlert)
     alert.addTextFieldWithConfigurationHandler { field -> field?.placeholder = placeholder }
     alert.addAction(UIAlertAction.actionWithTitle("Cancel", UIAlertActionStyleCancel, null))
     alert.addAction(UIAlertAction.actionWithTitle(ok, UIAlertActionStyleDefault) { _ ->

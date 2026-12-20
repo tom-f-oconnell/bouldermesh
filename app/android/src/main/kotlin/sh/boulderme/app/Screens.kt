@@ -144,6 +144,7 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
     var naming by remember { mutableStateOf(false) }
     var gym by remember { mutableStateOf(false) }      // what's being named is a gym climb
     var sweep by remember { mutableStateOf<String?>(null) }     // and how: by a tapped hold's colour (null), or with no tapping (Sweep)
+    var splatNaming by remember { mutableStateOf(false) }      // the owner's Splat only, being named
     var removing by remember { mutableStateOf<String?>(null) }
     var wanted by remember { mutableStateOf<Screen.Capture?>(null) }
     var refused by remember { mutableStateOf(false) }
@@ -218,6 +219,8 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
         // holds for the gym's library, not a climb: nothing to name, and no turn on the spot
         OutlinedButton(onClick = { start(Screen.Capture(null, "Gym holds, " + java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.US).format(java.util.Date()), gym = true, holds = true)) },
             modifier = Modifier.fillMaxWidth()) { Text("Add gym holds…") }
+        // the owner's: the scenery alone, fitted as a splat and never meshed (to test the splat's fitting by itself)
+        if (a.store.owner) OutlinedButton(onClick = { splatNaming = true }, modifier = Modifier.fillMaxWidth()) { Text("Splat only…") }
 
         // the meshes kept here, newest first: folded away when pressed, Get meshes… above them either way
         TextButton(onClick = { plansFolded = !plansFolded; a.store.plansFolded = plansFolded }, contentPadding = PaddingValues(0.dp)) {
@@ -283,7 +286,7 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
                     Text("%.1f MB · ".format((sizes[id] ?: 0L) / 1e6) + status, style = MaterialTheme.typography.bodySmall, color = color)
                     if (server?.area?.ask == true) Text("Which area is it in? Open it to say", style = MaterialTheme.typography.bodySmall, color = WAIT)
                     val meshed = server?.meshed
-                    val kept = meshed != null && meshed in onPhone
+                    val kept = meshed != null && (meshed in onPhone || server?.splat == true)       // a splat alone is viewed on the site's page, with signal
                     if (meshed != null && !kept) Text(if (meshed in autoGetting) "Getting its mesh…" else VIEW_HINT, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -310,7 +313,7 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
                     val day = if (x.created > 0) android.text.format.DateUtils.formatDateTime(a, (x.created * 1000).toLong(), android.text.format.DateUtils.FORMAT_SHOW_DATE) + " · " else ""
                     Text("$day${x.photos} photo${if (x.photos == 1) "" else "s"} · $status", style = MaterialTheme.typography.bodySmall, color = toneColor(tone))
                     val meshed = server.meshed
-                    if (meshed != null && meshed in onPhone) OutlinedButton(onClick = { go(Screen.Viewer(meshed, x.title)) }) { Text("View") }
+                    if (meshed != null && (meshed in onPhone || server.splat)) OutlinedButton(onClick = { go(Screen.Viewer(meshed, x.title)) }) { Text("View") }
                     else if (meshed != null) Text(VIEW_HINT, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -355,10 +358,22 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
             confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { naming = false; start(Screen.Capture(null, name.trim(), gym = gym, sweep = sweep.takeIf { gym })) }) { Text("Start") } },
             dismissButton = { TextButton(onClick = { naming = false }) { Text("Cancel") } })
     }
+    if (splatNaming) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { splatNaming = false }, title = { KeepDialogInTopHalf(); Text("Splat only") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("The scenery alone, fitted as a splat and never meshed: turn on the spot, tap the ground in the middle of where you'll walk, " +
+                    "then walk round it twice, facing out and then in. Only you can see it, on the site.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(name, { name = it.take(60) }, label = { Text("What it's of") }, singleLine = true)
+            } },
+            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { splatNaming = false; begin(Screen.Capture(null, name.trim(), splat = true)) }) { Text("Start") } },
+            dismissButton = { TextButton(onClick = { splatNaming = false }) { Text("Cancel") } })
+    }
     removing?.let { id ->
         val u = a.store.upload(id)
         AlertDialog(onDismissRequest = { removing = null }, title = { KeepDialogInTopHalf(); Text("Delete this capture?") },
-            text = { Text(if (u?.done == true) "Its photos are on the server; this takes them off the phone." else "Its ${u?.photos ?: 0} photos haven't all been sent, and can't be got back.") },
+            text = { Text(if (u?.done == true) "Its ${if (u.splat) "frames" else "photos"} are on the server; this takes them off the phone."
+                else if (u?.splat == true) "Its frames haven't all been sent, and can't be got back." else "Its ${u?.photos ?: 0} photos haven't all been sent, and can't be got back.") },
             confirmButton = { TextButton(onClick = { a.store.deleteCapture(id); removing = null; tick++ }) { Text("Delete", color = BAD) } },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Keep") } })
     }
@@ -799,13 +814,20 @@ fun DoneScreen(a: MainActivity, id: String, go: (Screen) -> Unit) {
     Page("Captured") {
         if (u == null) { Text("This capture is gone."); Button(onClick = { go(Screen.Home) }) { Text("Home") }; return@Page }
         Text(u.name, fontWeight = FontWeight.SemiBold)
-        Text("${u.photos} photos kept, each with which way was down, where the phone was and which way it faced.")
-        if (u.photos < 3) Text("That's too few to mesh.", color = BAD)
         val scenery = (java.io.File(a.store.captureDir(id), "scenery").listFiles() ?: emptyArray()).filter { it.name.endsWith(".jpg") }
-        if (scenery.isNotEmpty()) Text("And ${scenery.size} frames of the scenery round the rock (${scenery.sumOf { it.length() } / 1_000_000} MB), sent last: Wi-Fi is best for them.")
+        val mb = scenery.sumOf { it.length() } / 1_000_000
+        if (u.splat) {      // the owner's Splat only: no photos, only the turn's and the walk's frames
+            Text("The scenery alone: ${scenery.size} frames ($mb MB), to be fitted as a splat and never meshed. Only you can see it. Wi-Fi is best for sending them.")
+            if (scenery.isEmpty()) Text("There's nothing to fit.", color = BAD)
+        } else {
+            Text("${u.photos} photos kept, each with which way was down, where the phone was and which way it faced.")
+            if (u.photos < 3) Text("That's too few to mesh.", color = BAD)
+            if (scenery.isNotEmpty()) Text("And ${scenery.size} frames of the scenery round the rock ($mb MB), sent last: Wi-Fi is best for them.")
+        }
         val status = sending[id]
         if (status != null) Text(status, color = if (u.done) GOOD else if (status.startsWith("Stopped")) BAD else if (status == Uploader.WAITING) WAIT else Color.Unspecified)
-        if (Uploader.busy(id)) LinearProgressIndicator(progress = { if (u.photos > 0) u.sent.size.toFloat() / u.photos else 0f }, modifier = Modifier.fillMaxWidth())
+        if (Uploader.busy(id)) LinearProgressIndicator(progress = { if (u.splat) u.scenerySent.size.toFloat() / scenery.size.coerceAtLeast(1) else if (u.photos > 0) u.sent.size.toFloat() / u.photos else 0f },
+            modifier = Modifier.fillMaxWidth())
         val record = remember(id, sending) { captureRecord(a, id) }
         val unchecked = if (u.recordSent || record == null) 0 else HoldReview.unchecked(record).size
         if (record != null && !u.recordSent) HoldReview.said(record)?.let { said ->
@@ -813,7 +835,7 @@ fun DoneScreen(a: MainActivity, id: String, go: (Screen) -> Unit) {
             if (unchecked > 0) Text("Check the ones the app found before uploading: they're only its guesses.", color = WARN)
             OutlinedButton(onClick = { go(Screen.Holds(id)) }) { Text(if (unchecked > 0) "Check its holds" else "Look at its holds again") }
         }
-        if (!u.done) Button(enabled = !Uploader.busy(id) && u.photos >= 3 && unchecked == 0, onClick = { if (a.store.token.isEmpty()) go(Screen.SignIn(Screen.Done(id))) else a.upload(id) }) { Text(if (u.sent.isEmpty()) "Upload now" else "Carry on uploading") }
+        if (!u.done) Button(enabled = !Uploader.busy(id) && (if (u.splat) scenery.isNotEmpty() else u.photos >= 3) && unchecked == 0, onClick = { if (a.store.token.isEmpty()) go(Screen.SignIn(Screen.Done(id))) else a.upload(id) }) { Text(if (u.sent.isEmpty()) "Upload now" else "Carry on uploading") }
         Text("Uploading publishes them under CC BY 4.0, credited to ${a.store.credit.ifBlank { "nobody by name (set one in Settings)" }}.", style = MaterialTheme.typography.bodySmall)
         if (a.store.token.isEmpty() && !u.done) {
             Text(SignInHelp.needed(a.store.server), color = WARN)

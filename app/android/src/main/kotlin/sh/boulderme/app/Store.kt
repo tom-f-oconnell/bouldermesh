@@ -249,7 +249,8 @@ class Store(context: Context) {
     data class Upload(val name: String, val mesh: String? = null, val project: String? = null, val sent: List<String> = emptyList(),
                       val recordSent: Boolean = false, val pointsSent: Boolean = false, val logSent: Boolean = false,
                       val scenerySent: List<String> = emptyList(), val sceneryDone: Boolean = false, val meshAsked: Boolean = false, val done: Boolean = false,
-                      val photos: Int = 0, val note: String = "")
+                      val photos: Int = 0, val note: String = "",
+                      val splat: Boolean = false)       // the owner's capture of the scenery alone: sent with no photos, fitted as a splat, never meshed
 
     fun upload(id: String): Upload? = runCatching { json.decodeFromString(Upload.serializer(), File(captureDir(id), "upload.json").readText()) }.getOrNull()
         ?.let { it.copy(name = oneCaptureSuffix(it.name)) }

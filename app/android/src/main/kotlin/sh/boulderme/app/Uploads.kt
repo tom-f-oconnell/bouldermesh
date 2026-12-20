@@ -134,8 +134,9 @@ private fun Thumb(file: File, sent: Boolean, modifier: Modifier, open: () -> Uni
 fun uploadSaid(u: Store.Upload, sending: String?, server: UploadStatus?): Pair<String, Color> = when {
     sending != null -> sending to if (sending == Uploader.WAITING) WAIT else Color.Unspecified
     server != null && (u.meshAsked || u.done) -> server.said().let { (text, tone) -> text to toneColor(tone) }
-    u.done -> "Sent: the server is meshing it, or has" to GOOD
+    u.done -> (if (u.splat) "Sent: the server is fitting its splat, or has" else "Sent: the server is meshing it, or has") to GOOD
     u.note.isNotEmpty() -> "Stopped: ${u.note}" to BAD
+    u.splat -> (if (u.scenerySent.isNotEmpty()) "Splat only: ${u.scenerySent.size} frames sent" else "Splat only: not sent yet") to Color.Unspecified
     u.sent.isNotEmpty() -> "${u.sent.size} of ${u.photos} photos sent" to Color.Unspecified
     else -> "${u.photos} photos, not sent yet" to Color.Unspecified
 }
@@ -163,8 +164,8 @@ fun UploadScreen(a: MainActivity, id: String, go: (Screen) -> Unit) {
                 server?.area?.let { AreaQuestion(a, u.project ?: "", it) }
                 server?.gym?.let { GymQuestion(a, u.project ?: "", it) }
                 server?.meshed?.let { mesh ->
-                    TextButton(onClick = { go(Screen.Viewer(mesh, u.name, Screen.Upload(id))) }) { Text("View its mesh") }
-                    KeepMesh(a, mesh, u.name)
+                    TextButton(onClick = { go(Screen.Viewer(mesh, u.name, Screen.Upload(id))) }) { Text(if (server.splat) "View its splat" else "View its mesh") }
+                    if (!server.splat) KeepMesh(a, mesh, u.name)      // a splat alone isn't kept for no signal: there's no mesh
                 }
             }
             for (g in groups) {

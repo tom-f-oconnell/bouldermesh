@@ -44,6 +44,8 @@ data class CaptureUi(
     val stops: Int = 0,             // and how many it has
     val lapLeft: String = "",       // what's left of it, for Finish to say ("" if it's round)
     val canUnmark: Boolean = false, // a hold was just marked: Undo mark takes it back
+    val splat: Boolean = false,     // a capture of the scenery alone (the owner's Splat only): what's kept is its frames, not photos
+    val ringM: Double = 0.0,        // and how far out its walk goes, once its middle is tapped (CaptureFlow.resizeWalk())
 )
 
 /**
@@ -226,17 +228,25 @@ class FlowOut(var ui: CaptureUi, val guide: Similarity?, val solid: Boolean, val
  * @param sweep a gym capture with no tapping (Sweep.CLIMB, Sweep.WALL), with no mesh: after the turn on the spot, the
  *   climb or section of wall framed in the picture, held still, is what's photographed (Sweep), each part of it from a
  *   few directions; nothing is found on the phone.
+ * @param splat the scenery alone, with no mesh (the site owner's Splat only, to fit as a splat by itself): the turn on
+ *   the spot, with its panorama's frames, then the middle of what's walked round is tapped (CENTRE) and the walk round
+ *   for the scenery starts at once (SCENERY), as far out as resizeWalk() makes it. No photos are taken, and the walk
+ *   is never left for them; a blink of the tracking starts no new spell, as nothing could tie one spell's frames to another's.
  */
 class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFromStart: Boolean = false,
                   levelLimit: Double = LEVEL_SPREAD_MOST, ownTilts: List<Double> = emptyList(), gym: Boolean = false,
-                  private val panorama: Boolean = true, sceneryOn: Boolean = true, holds: Boolean = false, sweep: String? = null) {
+                  panorama: Boolean = true, sceneryOn: Boolean = true, holds: Boolean = false, sweep: String? = null, splat: Boolean = false) {
+    /** A capture of the scenery alone (`splat`): only with no mesh, outdoors. */
+    val splat: Boolean = splat && session.plan == null && !gym && !holds && sweep == null
+    init { session.splatOnly = this.splat }
+    private val panorama = panorama || this.splat
     /** A gym capture with no tapping: what of the wall it's of (Sweep.CLIMB, Sweep.WALL); null for any other. */
     val sweep: String? = sweep?.takeIf { session.plan == null }
     private var framed: Sweep.Section? = null      // the section the picture frames now, while it's being framed
     private var framedT = -1e9
     private var stillSince: Double? = null
     /** Whether the walk round for the scenery can be started. */
-    val sceneryOn: Boolean = sceneryOn && !(holds && session.plan == null)
+    val sceneryOn: Boolean = (sceneryOn || this.splat) && !(holds && session.plan == null)
     /** Degrees the turn on the spot's directions must agree within, for it to be believed (looser(), stricter()). */
     var levelLimit = LEVEL_LIMITS.minByOrNull { kotlin.math.abs(it - levelLimit) }!!
         private set
@@ -250,7 +260,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     private val plan = session.plan
     private val guide = session.guide
     /** A rock with no mesh, outdoors: a lap of stops round it (Lap), started as soon as down is found, with nothing to tap. */
-    val lapped: Boolean = session.plan == null && !gym && !holds && sweep == null
+    val lapped: Boolean = session.plan == null && !gym && !holds && sweep == null && !this.splat
     private val afterLevel = if (plan != null && guide != null) Phase.GHOST else if (lapped) Phase.CAPTURE else Phase.CENTRE
     init { if (lapped) session.startLap() }
     var phase = if (holds && session.plan == null) afterLevel else Phase.LEVEL      // holds for the library: no turn on the spot
@@ -451,8 +461,25 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         return null
     }
 
-    /** Back to taking photos of the rock. */
-    fun endScenery() { if (phase == Phase.SCENERY) { event("scenery_end", "frames" to walk?.frames, "done" to walk?.done); phase = Phase.CAPTURE; levelsDirty = true } }
+    /** Back to taking photos of the rock (never for the scenery alone, which has none to take). */
+    fun endScenery() { if (phase == Phase.SCENERY && !splat) { event("scenery_end", "frames" to walk?.frames, "done" to walk?.done); phase = Phase.CAPTURE; levelsDirty = true } }
+
+    /**
+     * The scenery alone's walk taken further out (wider) or nearer in, by WALK_RESIZE, before its middle is tapped or
+     * while it's walked: its frames so far stay counted, as its sectors go by bearing from the middle. Whether it changed
+     * (not nearer than SceneryWalk.RING_LEAST_M, nor further than RING_MOST_M).
+     */
+    fun resizeWalk(wider: Boolean): Boolean {
+        if (!splat || (phase != Phase.CENTRE && phase != Phase.SCENERY)) return false
+        val next = (splatRockM * if (wider) WALK_RESIZE else 1 / WALK_RESIZE)
+            .coerceIn(SceneryWalk.RING_LEAST_M / 2.5, SceneryWalk.RING_MOST_M / 2.5)
+        if (kotlin.math.abs(next - splatRockM) < 1e-9) return false
+        splatRockM = next
+        walk?.let { w -> w.resize(next); session.splatMiddle?.let { it.rockM = w.rockM; it.ringM = w.ringM } }
+        event("walk_resize", "wider" to wider, "rock_m" to next, "ring_m" to SceneryWalk.ringFor(next))
+        return true
+    }
+    private var splatRockM = ORBIT_ROCK_M       // how far the scenery alone's middle is taken to reach: its walk goes a few times that out
 
     /**
      * The frame FlowOut.grab asked for, as stored (`pose` turned by `turnedDeg`, as a photo's is). Returns its record,
@@ -895,6 +922,12 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                         else "The climb's holds are ${gym.colour!!.name}: those of its colour are found in each photo, then asked for close up. " +
                         "Other climbs' holds of this colour nearby are found too: Not part of it, then tap one, leaves it out."
                 }
+                else if (splat) {      // the scenery alone: its walk round, at once, as far out as it was if this is a tap again
+                    val w = SceneryWalk(world, splatRockM, SPLAT_MIDDLE)
+                    walk = w; session.splatMiddle = SplatMiddle(world, block, w.rockM, w.ringM)
+                    phase = Phase.SCENERY; note = ""; levelsDirty = true
+                    event("scenery_start", "ring_m" to w.ringM, "rock_m" to w.rockM, "frames" to w.frames, "splat" to true, "spell" to block)
+                }
                 else { session.startOrbit(world); phase = Phase.CAPTURE; note = ""; levelsDirty = true }
             }
             Phase.CAPTURE -> if (gym != null && gymTap == "add") {
@@ -1007,6 +1040,14 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         if (phase == Phase.LEVEL) {
             turn = LevelTurn(); turnSpell = block; levelChecked = -1; agree = null
             note = "The phone lost its place, so the turn starts again: its world may have moved."
+            return
+        }
+        if (splat) {    // no photos for a down to hold for; and the middle tapped is somewhere else in the new world: tapped again
+            if (phase == Phase.SCENERY) {
+                phase = Phase.CENTRE
+                note = "The phone lost its place, so its world may have moved: tap the middle again, and walk round afresh. " +
+                    "Only the stretch of tracking with the most frames is fitted."
+            }
             return
         }
         if (lvl == null) return
@@ -1135,7 +1176,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                 past += cloud.values.map { it to block }; cloud.clear(); block++
                 session.orbit?.lap?.newSpell()
                 newSpell(t - lostAt!!)
-            } else if (lostAt != null && (phase == Phase.CAPTURE || phase == Phase.SCENERY) && gym == null && sweep == null) {
+            } else if (lostAt != null && (phase == Phase.CAPTURE || phase == Phase.SCENERY) && gym == null && sweep == null && !splat) {
                 // a blink: its world kept, but places in it may have jumped (The Crack V4's by 47 cm, over 0.07 s), so a new
                 // spell for them, whose down is the last one's: which way is up doesn't jump. Not in a gym, whose holds
                 // are found in one spell's world, nor during the turn on the spot, which a new spell would start again
@@ -1149,7 +1190,9 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         }
         val base = ui.copy(phase = phase, kept = session.shotCount, scenery = session.sceneryCount, rejected = rejected, note = note, sensors = sensorNote, auto = session.auto, steadiness = session.steadiness, wide = wide, marking = marking,
             reach = when (reach) { 1 -> "whole rock"; 2 -> "its climbs"; else -> "only the holds of $setName" }, card = cardNext, target = "", canCard = false, askMore = 0,
-            pairs = session.taps.size, tracking = tracking, level = null, tieLeft = tieLeft, unplaced = session.unplacedScenery(firstSpell),
+            pairs = session.taps.size, tracking = tracking, level = null, tieLeft = tieLeft,
+            unplaced = if (splat) session.splatLeftOut() else session.unplacedScenery(firstSpell), splat = splat,
+            ringM = if (splat) SceneryWalk.ringFor(splatRockM) else 0.0,
             downNote = downNote, turnAgain = turnAgainAsked, gym = gymUi(), locate = locateUi(), sweep = sweep != null,
             canUnmark = lastMark != null && t - lastMarkT < UNDO_MARK_S,
             map = session.orbit?.lap?.map(pose), stops = session.orbit?.lap?.stopCount ?: 0, lapLeft = session.orbit?.lap?.unfinished() ?: "")
@@ -1250,7 +1293,9 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                 return framing(pose, gyroRadS, t, base)
             } else {
                 ui = base.copy(text = if (gym?.all == true) "Tap a hold to add to the gym's library, from wherever you see it whole. Then walk up to it: it's asked for from each side in turn"
-                    else if (gym != null) "Tap a hold of the climb you're capturing: its colour picks out the rest of its holds" else "Tap the middle of the rock")     // a capture of a mesh with no guide
+                    else if (gym != null) "Tap a hold of the climb you're capturing: its colour picks out the rest of its holds"
+                    else if (splat) "Tap the ground in the middle of what you'll walk round: the walk keeps ${Units.metres(kotlin.math.round(SceneryWalk.ringFor(splatRockM) * 2) / 2)} or so out from it (Wider and Narrower change that)"
+                    else "Tap the middle of the rock")     // a capture of a mesh with no guide
                 return FlowOut(ui, null, false, 0f, null, emptyList(), false)
             }
             Phase.CAPTURE -> {
@@ -1463,6 +1508,8 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         const val SEEN_DEPTH_LEAST = 8      // (fewer than this many of its points in the frame)
         const val SEEN_LINES_WITHIN = 0.1   // seenLinesWithin, unless the app says: a tenth of the picture's shorter side
         const val SEEN_LINES_LEAST = 4      // with fewer matches agreeing than this, how near the mesh is goes by all the matches
+        const val WALK_RESIZE = 1.4         // how much further out (or nearer in) each Wider (or Narrower) takes the scenery alone's walk
+        const val SPLAT_MIDDLE = "the middle"   // what the scenery alone's walk hints call what it goes round
         const val ORBIT_ROCK_M = 2.0        // how far a rock with no mesh is taken to reach from its middle, for the walk round it,
                                             // when its photos don't say (Orbit.rockM())
         const val SPAN_S = 5.0              // how often how frames are coming is logged

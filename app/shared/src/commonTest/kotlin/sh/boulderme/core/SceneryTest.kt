@@ -45,6 +45,60 @@ class SceneryTest {
         assertTrue("Lap 2 of 2" in w.hint(back, 90).text)
     }
 
+    @Test fun aWalkResized() {
+        val w = SceneryWalk(rock, 2.0, "the middle")
+        w.add(facing(Vec3(0.0, 1.5, 5.0), Vec3(0.0, 0.0, 1.0)), 1.0)
+        w.resize(4.0)
+        assertTrue(w.ringM == 10.0 && w.nearestM == 4.8 && w.done == 1, "further out, the sector done still done")
+        assertTrue("further from the middle" in w.hint(facing(Vec3(0.0, 1.5, 4.0), Vec3(0.0, 0.0, 1.0)), 90).text)
+        w.resize(100.0)
+        assertTrue(w.ringM == SceneryWalk.RING_MOST_M && SceneryWalk.ringFor(0.1) == SceneryWalk.RING_LEAST_M)
+    }
+
+    @Test fun theSceneryAlone() {
+        // the owner's Splat only: the turn's panorama and the walk round, whatever the settings say of them, and no photos
+        val flow = CaptureFlow(CaptureSession(null, null, "f7", "test", "a phone", 0.0), panorama = false, sceneryOn = false, splat = true)
+        assertTrue(flow.splat && !flow.lapped && flow.session.mode == "splat")
+        assertEquals("pano", flow.frame(facing(Vec3(0.0, 1.5, 0.0), Vec3(0.0, 0.0, 1.0)), true, 0.0, 0.004, 0.0, 90, Vec3(0.0, 9.81, 0.0)).grab)
+        flow.scenery("pano", facing(Vec3(0.0, 1.5, 0.0), Vec3(0.0, 0.0, 1.0)), 0.0, "a", 90, null, 0.0, 0.004)
+        flow.skipLevel()
+        assertEquals(Phase.CENTRE, flow.phase)
+        val at = TestWorld.look(Vec3(0.0, 1.5, 4.0), rock)
+        val asked = flow.frame(at, true, 0.0, 0.004, 1.0, 90).ui
+        assertTrue("middle of what you'll walk round" in asked.text && "keeps 5 m" in asked.text && asked.splat && asked.ringM == 5.0, asked.text)
+        // further out, before the tap and while walking; the tap starts the walk at once
+        assertTrue(flow.resizeWalk(true))
+        flow.tap(at.centre, at.forward) { rock }
+        assertEquals(Phase.SCENERY, flow.phase)
+        val out = flow.frame(facing(Vec3(0.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), true, 0.0, 0.004, 2.0, 90)
+        assertTrue(out.grab == "walk" && !out.shoot && kotlin.math.abs(out.ui.ringM - 7.0) < 1e-9 && "rock" !in out.ui.text, "${out.ui}")
+        flow.scenery("walk", facing(Vec3(0.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), 2.0, "a", 90, null, 0.0, 0.004)
+        assertTrue(flow.resizeWalk(false))
+        repeat(10) { flow.resizeWalk(false) }
+        assertTrue(!flow.resizeWalk(false), "no nearer than the least ring")
+        // never back to photos of a rock; a blink of the tracking starts no new spell, as nothing would tie it
+        flow.endScenery()
+        assertEquals(Phase.SCENERY, flow.phase)
+        flow.frame(facing(Vec3(0.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), false, 0.0, 0.004, 3.0, 90)
+        flow.frame(facing(Vec3(1.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), true, 0.0, 0.004, 3.2, 90)
+        val after = flow.scenery("walk", facing(Vec3(1.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), 3.3, "a", 90, null, 0.0, 0.004)
+        assertEquals("a", after.ar.s)
+        val record = flow.session.record(9.0)
+        assertTrue(record.mode == "splat" && record.shots.isEmpty() && record.scenery.size == 3 && "\"mode\":\"splat\"" in record.json())
+        val said = record.splat!!
+        assertTrue(said.centre == rock.toList() && kotlin.math.abs(said.rockM - 1.6) < 1e-9 && kotlin.math.abs(said.ringM - SceneryWalk.RING_LEAST_M) < 1e-9 && said.s == "a", "$said")
+        assertEquals(0, flow.frame(facing(Vec3(1.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), true, 0.0, 0.004, 4.0, 90).ui.unplaced)
+        // a real loss: its world may have moved, so the middle is tapped again, and frames after it are another spell's
+        flow.frame(facing(Vec3(1.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), false, 0.0, 0.004, 5.0, 90)
+        val back = flow.frame(facing(Vec3(1.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), true, 0.0, 0.004, 7.0, 90)
+        assertTrue(flow.phase == Phase.CENTRE && "tap the middle again" in back.ui.note, back.ui.note)
+        flow.tap(at.centre, at.forward) { rock }
+        val later = flow.scenery("walk", facing(Vec3(0.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), 7.5, "a", 90, null, 0.0, 0.004)
+        assertTrue(later.ar.s == "a.2" && flow.session.record(9.0).splat?.s == "a.2")
+        val left = flow.frame(facing(Vec3(0.0, 1.5, 8.0), Vec3(0.0, 0.0, 1.0)), true, 0.0, 0.004, 8.0, 90).ui
+        assertTrue(left.unplaced == 1 && "only the stretch with the most frames" in left.unplacedSaid(), left.unplacedSaid())
+    }
+
     @Test fun aPanoramaFromTheTurn() {
         val p = PanoTurn()
         val north = facing(Vec3(0.0, 1.5, 0.0), Vec3(0.0, 0.0, 1.0))
@@ -96,7 +150,7 @@ class SceneryTest {
         assertEquals(Phase.CAPTURE, flow.phase)
         // kept in the record, apart from the photos, each with where the tracking had it
         val record = flow.session.record(9.0)
-        assertTrue(record.v == 11 && record.scenery.map { it.name } == listOf("pano_f5_01.jpg", "scn_f5_001.jpg") && record.shots.isEmpty())
+        assertTrue(record.v == 12 && record.scenery.map { it.name } == listOf("pano_f5_01.jpg", "scn_f5_001.jpg") && record.shots.isEmpty())
         assertTrue(record.scenery.all { it.downSrc == "ar" && it.down != null }, "with no turn, the tracking's own down")
         assertTrue(record.scenery[1].ar.p == listOf(0.0, 1.5, 6.0) && record.scenery[1].kind == "walk" && record.scenery[1].sharp == 1.0 && "\"scenery\":[" in record.json())
         assertTrue(listOf("scenery_start", "scenery", "scenery_end").all { "\"e\":\"$it\"" in flow.logText() })

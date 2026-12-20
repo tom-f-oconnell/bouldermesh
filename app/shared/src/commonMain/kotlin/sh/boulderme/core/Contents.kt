@@ -151,18 +151,29 @@ data class UploadGym(val id: String = "", val name: String = "", val ask: Boolea
 /** What the server says of one of this phone's uploads (its /api/capture/status). */
 @Serializable
 data class UploadStatus(val status: String = "", val mesh: String? = null, val approved: Boolean = false, val left: List<String> = emptyList(),
-                        val failure: String? = null, @SerialName("mesh_gone") val meshGone: Boolean = false, val area: UploadArea? = null, val gym: UploadGym? = null) {
+                        val failure: String? = null, @SerialName("mesh_gone") val meshGone: Boolean = false, val area: UploadArea? = null, val gym: UploadGym? = null,
+                        val splat: Boolean = false) {   // a capture of the scenery alone (the owner's Splat only): its mesh is its splat, fitted
     /** Its mesh, to view, if it has one still there: while it's being made again too. */
     val meshed: String? get() = mesh?.takeIf { !meshGone }
 
     /** How it stands, in words, and how it's coloured: "good", "bad", "warn" or "wait". */
-    fun said(): Pair<String, String> = when {
+    fun said(): Pair<String, String> = if (splat) splatSaid() else when {
         status == "done" -> if (meshed != null) ("Meshed" + (if (left.isNotEmpty()) "; ${left.joinToString(", ")}" else "") +
             if (approved) "" else ". Only you can see it until it's approved") to "good"
             else "Finished, but no mesh came of it" to "bad"
         meshed != null && status in WAITING -> "Meshed; waiting its turn to be made again" to "good"
         meshed != null && status in RUNNING -> "Meshed; being made again now" to "good"
         else -> notMeshed()
+    }
+
+    private fun splatSaid(): Pair<String, String> = when {
+        meshed != null && status in RUNNING -> "Splat fitted; being fitted again now" to "good"
+        meshed != null -> "Splat fitted: only you can see it" to "good"
+        status in RUNNING -> "Its splat is being fitted now" to "wait"
+        status == "failed" -> ("Fitting its splat failed" + (failure?.let { ": $it" } ?: "")) to "bad"
+        status == "gone" -> "It isn't on the server any more" to "bad"
+        status == "done" -> "Finished, but no splat came of it" to "bad"
+        else -> "Waiting its turn to fit its splat" to "wait"
     }
 
     private fun notMeshed(): Pair<String, String> = when (status) {

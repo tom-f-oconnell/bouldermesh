@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""A capture of the scenery alone (the apps' Splat only, the site's owner's): its frames placed where the phone's tracking
+had them (splat.splat_only_task()), fitted with nothing left out as a rock's, and listed as a mesh of its own that only
+the owner sees. Offline: the fit and the machines are stubbed."""
+from __future__ import annotations
+
+import contextlib
+import json
+import math
+import os
+import pathlib
+import struct
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import numpy as np
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+tmp = pathlib.Path(tempfile.mkdtemp(prefix="bouldermesh-splatonly-"))
+os.environ["DATA_DIR"] = str(tmp)
+for name in ("EDIT_TOKEN", "READ_ONLY"):
+    os.environ.pop(name, None)
+
+import accounts  # noqa: E402
+import server  # noqa: E402
+import splat  # noqa: E402
+
+server.init_db()
+with server._db_lock, server.db() as con:
+    server.links_mod.init(con)
+server.EDIT_TOKEN = "s3cret"
+
+
+def account(name: str, role: str) -> tuple[str, dict]:
+    got = server.ACCOUNTS.join(server.ACCOUNTS.invite(role)["code"], name)
+    server.ACCOUNTS.accept(got["user"]["id"], accounts.TERMS_VERSION)
+    return got["user"]["id"], {"Authorization": f"Bearer {got['token']}"}
+
+
+_, SAM = account("Sam", "user")
+_, EDITOR = account("Ed", "editor")
+OWNER = {"Authorization": "Bearer s3cret"}
+NOBODY: dict = {}
+
+httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+threading.Thread(target=httpd.serve_forever, daemon=True).start()
+B = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+
+def req(path: str, headers: dict, body: dict | None = None):
+    r = urllib.request.Request(B + path, headers={**headers, **({"Content-Type": "application/json"} if body is not None else {})},
+                               data=json.dumps(body).encode() if body is not None else None)
+    try:
+        with urllib.request.urlopen(r) as resp:
+            got = resp.read()
+            return resp.status, json.loads(got) if "json" in resp.headers["Content-Type"] else got
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
+# ---- only the owner may start one
+for who in (SAM, EDITOR):
+    assert req("/api/projects", who, {"name": "Garden", "splat": True})[0] == 403
+    assert req("/api/projects", who, {"name": "A rock"})[0] == 201, "but any other capture"
+status, made = req("/api/projects", OWNER, {"name": "Garden", "splat": True})
+assert status == 201 and made["splat"] is True and not made["into_climb"], made
+PID = made["id"]
+assert server.q("SELECT kind FROM projects WHERE id=?", PID, one=True)["kind"] == server.SPLAT_KIND
+
+# ---- its record: the turn on the spot (down tilted 2° about x in the tracking's world), the middle tapped at (3, 0.1, -2),
+# and the walk round it, 6 frames in the first spell of tracking and 2 in another after it lost its place
+TILT = math.radians(2.0)
+DOWN = [0.0, -math.cos(TILT), math.sin(TILT)]
+MIDDLE = np.array([3.0, 0.1, -2.0])
+
+
+def frame(name: str, kind: str, spell: str, at, look) -> dict:
+    """A frame at `at` looking along `look` (horizontally), its pose as the apps record it: ar.q camera to world, the
+    camera's axes as OpenCV's (+Z ahead, +Y down)."""
+    yaw = math.atan2(look[0], look[2])     # camera to world: a turn about +Y from looking along +Z, and +Y down for the camera
+    turn = [math.cos(yaw / 2), 0.0, math.sin(yaw / 2), 0.0]
+    flip = [0.0, 0.0, 0.0, 1.0]     # half a turn about +Z: the camera's +Y down, +X still right of +Z
+    q = [turn[0] * flip[0] - turn[2] * flip[2], turn[0] * flip[1] + turn[2] * flip[3], turn[0] * flip[2] + turn[2] * flip[0],
+         turn[0] * flip[3] - turn[2] * flip[1]]
+    return {"name": name, "kind": kind, "t": 1.0, "ar": {"s": spell, "p": list(map(float, at)), "q": q},
+            "k": {"fx": 1000.0, "fy": 1000.0, "cx": 640.0, "cy": 360.0, "w": 1280, "h": 720}}
+
+
+scenery = [frame("pano_c_01.jpg", "pano", "ab", MIDDLE + [0, 1.5, 0], [0, 0, 1])]
+for k in range(6):
+    a = k * math.pi / 3
+    at = MIDDLE + [5 * math.sin(a), 1.5, 5 * math.cos(a)]
+    scenery.append(frame(f"scn_c_{k:03}.jpg", "walk", "ab", at, [math.sin(a), 0, math.cos(a)]))
+scenery += [frame(f"scn_c_{k:03}.jpg", "walk", "ab.2", [40.0 + k, 1.5, 0.0], [0, 0, 1]) for k in (6, 7)]
+record = {"v": 12, "mode": "splat", "shots": [], "scenery": scenery, "place": {"lat": 34.2, "lng": -118.1},
+          "levels": [{"s": "ab", "down": DOWN, "tilt_deg": 2.0}], "splat": {"centre": MIDDLE.tolist(), "rock_m": 2.8, "ring_m": 7.0, "s": "ab"}}
+assert req(f"/api/projects/{PID}/capture", OWNER, record)[0] == 200
+(server.PROJECTS / PID / "scenery").mkdir()
+for f in scenery:
+    (server.PROJECTS / PID / "scenery" / f["name"]).write_bytes(b"\xff\xd8 a frame")
+# tracked points: the ground round the middle (level, 0.1 m below where it was tapped), in the first spell, and a few in
+# the second far off
+L = np.asarray(splat._levelling(DOWN))
+level_mid = L @ MIDDLE
+pts = [(*(L.T @ [level_mid[0] + x, level_mid[1] - 0.1, level_mid[2] + z]), 1) for x in np.linspace(-6, 6, 13) for z in np.linspace(-6, 6, 13)]
+pts += [(40.0, 0.0, 3.0, 2)] * 5
+(server.PROJECTS / PID / "capture-points.bin").write_bytes(b"BMP1" + struct.pack("<I", len(pts)) + b"".join(struct.pack("<fffH", *p) for p in pts))
+
+# ---- where its frames are placed
+task = splat.splat_only_task(server.PROJECTS / PID)
+assert task["splat_only"] and task["box"] is None and task["spell"] == "ab" and task["placed"] == 7 and task["frames"] == 9, task["ties"]
+assert task["ties"]["ab.2"]["status"] == "left out" and task["ties"]["ab"]["status"] == "tracked"
+assert abs(task["level"]["tilt_deg"] - 2.0) < 1e-3, task["level"]
+assert np.allclose(L @ DOWN, [0, -1, 0]) and np.allclose(L @ L.T, np.eye(3))
+for v in task["views"]:
+    vm = np.asarray(v["viewmat"])
+    centre = -vm[:3, :3].T @ vm[:3, 3]
+    f = next(x for x in scenery if x["name"] == v["name"])
+    want = L @ np.asarray(f["ar"]["p"]) - (L @ MIDDLE) * [1, 0, 1]
+    assert np.allclose(centre[[0, 2]], want[[0, 2]], atol=1e-6), (centre, want)
+    assert np.allclose(vm[:3, :3] @ vm[:3, :3].T, np.eye(3)) and abs(np.linalg.det(vm[:3, :3]) - 1) < 1e-9
+    # 5 m out from the middle, now at x = z = 0, about 1.5 m above the ground, now about y = 0 (the walk tilts 2° once
+    # levelled), looking out level, its +Y down
+    if v["kind"] == "walk":
+        assert abs(math.hypot(centre[0], centre[2]) - 5) < 0.1 and abs(centre[1] - 1.5) < 0.5, centre
+        ahead, down = vm[2, :3], vm[1, :3]
+        assert ahead @ (np.array([centre[0], 0, centre[2]]) / math.hypot(centre[0], centre[2])) > 0.99 and abs(ahead[1]) < 0.04 and down[1] < -0.99, (v["name"], centre, ahead, down)
+ground = [p[1] for p in task["points"]]
+assert len(task["points"]) == 169 and np.allclose(ground, 0, atol=1e-5), "the ground at y = 0"
+assert task["subject"] == {"rock_m": 2.8, "ring_m": 7.0, "tapped": True, "box": [[-2.8, 0.0, -2.8], [2.8, 2.8, 2.8]]}, task["subject"]
+
+# ---- fitted once its frames have all come: at once, ahead of the scenery queue, as nothing is meshed first
+server.queue_scenery("p0000000000b")
+got, code = server.scenery_done(PID)
+assert code == 200 and got["queued"], got
+first = server._sceneries.get()
+assert first[0] == 0 and first[2] == PID, first
+server._sceneries.get()
+assert req(f"/api/capture/status?ids={PID}", OWNER)[1][PID]["status"] == "queued"
+asked = {}
+
+
+@contextlib.contextmanager
+def priority(p):
+    asked["prio"] = p
+    yield
+
+
+server.pullwork.priority = priority
+back = tmp / "back"
+
+
+def machine(kind, files, args, label, log, **kw):
+    asked.update(kind=kind, files=sorted(files), label=label, box=args["box"])
+    (back / "out").mkdir(parents=True, exist_ok=True)
+    (back / "out" / splat.FILE).write_bytes(b"\0" * 320)
+    (back / "out" / splat.RECORD).write_text(json.dumps({"sources": "capture", "fit_version": splat.FIT_VERSION, "splat_only": True,
+                                                          "subject": args["subject"], "quality": {"psnr": 12.0}}))
+    return None, back
+
+
+server.MACHINES.task = machine
+assert server.run_scenery(PID) is False
+server._scenery_busy.clear()       # as the worker's thread does once it's done
+assert asked == {"prio": server.pullwork.PRIO_OWNER, "kind": "splat", "files": sorted(f"scenery/{f['name']}" for f in scenery[:7]),
+                 "label": PID, "box": None}, asked
+proj = server.q("SELECT status, mesh_id FROM projects WHERE id=?", PID, one=True)
+MID = proj["mesh_id"]
+assert proj["status"] == "done" and MID and json.loads((server.MESHES / MID / splat.RECORD).read_text())["splat_only"], proj
+row = server.q("SELECT * FROM meshes WHERE id=?", MID, one=True)
+assert row["source"] == f"splat:{PID}" and row["filename"] == splat.FILE and row["name"] == "Garden" and row["lat"] == 34.2, row
+status = req(f"/api/capture/status?ids={PID}", OWNER)[1][PID]
+assert status["splat"] and status["status"] == "done" and status["mesh"] == MID, status
+assert "FAILED" not in (server.PROJECTS / PID / "job.log").read_text()
+
+# ---- the owner's alone: in their list, tagged so, its splat shown whatever its score; nowhere for anyone else. Its files
+# go by their address alone, as a withheld mesh's own do (the viewer's splat loader sends no token)
+for who, headers in {"nobody": NOBODY, "sam": SAM, "editor": EDITOR, "owner": OWNER}.items():
+    with server._mesh_list_lock:
+        server._mesh_lists_kept.clear()
+    listed = {m["id"]: m for m in req("/api/meshes", headers)[1]}
+    assert (MID in listed) == (who == "owner"), who
+    assert MID not in {m["id"] for m in req("/api/capture/meshes", headers)[1]}, (who, "nothing for the apps to add to")
+    assert req(f"/meshes/{MID}/{splat.FILE}", headers)[0] == 200, (who, "its splat")
+    geo = {f["properties"]["id"] for f in req("/api/geojson", headers)[1]["features"]}
+    assert (MID in geo) == (who == "owner"), (who, "the map")
+m = listed[MID]
+assert m["kept_to"] == "owner" and m["splat"] is True and m["splat_only"]["box"] == task["subject"]["box"] and m["splat_only"]["psnr"] == 12.0, m
+assert not m["old"] and m["pack"] is None and m["thumb"] is None and m["texture"] == "full", m
+assert MID not in {x["id"] for x in server.labels_view()["meshes"]}
+
+# ---- a restart: fitted as fit_views() fits now, so not again; one fitted under an older FIT_VERSION, again
+server._scenery_busy.clear()
+assert server.sceneries_left() == 0
+rec = json.loads((server.MESHES / MID / splat.RECORD).read_text())
+(server.MESHES / MID / splat.RECORD).write_text(json.dumps({**rec, "fit_version": splat.FIT_VERSION - 1}))
+assert server.sceneries_left() == 1 and server._sceneries.get()[2] == PID
+(server.MESHES / MID / splat.RECORD).write_text(json.dumps(rec))
+server._scenery_busy.clear()
+
+# ---- one with no frames that can be placed: failed, said so to the app, and not tried again at the next start
+status, made = req("/api/projects", OWNER, {"name": "Nothing", "splat": True})
+BAD = made["id"]
+assert req(f"/api/projects/{BAD}/capture", OWNER, {**record, "scenery": []})[0] == 200
+(server.PROJECTS / BAD / "scenery").mkdir()
+(server.PROJECTS / BAD / "scenery" / "scn_x_000.jpg").write_bytes(b"\xff\xd8")
+assert server.scenery_done(BAD)[1] == 200
+server._sceneries.get()
+assert server.run_scenery(BAD) is False
+server._scenery_busy.clear()
+status = req(f"/api/capture/status?ids={BAD}", OWNER)[1][BAD]
+assert status["status"] == "failed" and "no frames" in status["failure"], status
+assert server.sceneries_left() == 0
+print("ok")

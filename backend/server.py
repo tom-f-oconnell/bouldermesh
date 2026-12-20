@@ -3812,7 +3812,7 @@ def capture_status(ids: list[str], me: dict | None) -> dict[str, dict]:
     out: dict[str, dict] = {}
     left = steps_left()
     for pid in ids[:200]:
-        proj = q("SELECT id, status, mesh_id, user_id, approved, deleted_at, area FROM projects WHERE id=?", pid, one=True)
+        proj = q("SELECT id, kind, status, mesh_id, user_id, approved, deleted_at, area FROM projects WHERE id=?", pid, one=True)
         seen = proj and not proj["deleted_at"] and (not proj["user_id"] or proj["approved"] == 1 or
                                                     (me and (accounts_mod.is_editor(me) or proj["user_id"] == me["id"])))
         if not seen:
@@ -3825,6 +3825,9 @@ def capture_status(ids: list[str], me: dict | None) -> dict[str, dict]:
         out[pid] = {"status": proj["status"], "mesh": mid, "approved": not proj["user_id"] or proj["approved"] == 1,
                     "left": left.get(pid, []), "failure": failure, "mesh_gone": bool(mid) and not (MESHES / mid).is_dir(),
                     "area": area_view(proj["area"]), "gym": gym_ask(pid)}
+        if proj["kind"] == SPLAT_KIND:      # the scenery alone: its splat fitted, being fitted, or waiting its turn
+            busy = "running" if _scenery_now.get("pid") == pid else "queued" if pid in _scenery_busy else None
+            out[pid].update(splat=True, approved=True, status=busy or proj["status"], area=None, gym=None)
     return out
 
 
@@ -10881,7 +10884,25 @@ def timings_existing_meshes() -> None:
 _mesh_rows: dict[str, tuple] = {}
 MESH_ROW_TTL = 600
 MESH_ROW_FIELDS = ("texture", "cleanup", "orientation", "sources", "uploads", "beta", "beta_public", "marked", "beta_sets", "scale", "tie", "cameras_kept", "timings",
-                   "metrics", "check", "splat", "splat_poor", "splat_rock", "pano", "bowl", "ground", "scene_has", "scene_hidden", "pack", "v", "thumb", "view")
+                   "metrics", "check", "splat", "splat_poor", "splat_rock", "pano", "bowl", "ground", "scene_has", "scene_hidden", "pack", "v", "thumb", "view",
+                   "splat_only")
+
+
+def splat_only_fields(r: dict) -> None:
+    """mesh_files_fields() of a splat alone (is_splat_only()): none of a mesh's, only its splat, shown whatever its score
+    (the owner's alone, to judge by eye), its panorama if it has one, and splat_only: how far the walk round its middle
+    reached ({rock_m, ring_m, box}, in its own metres, ground at y = 0), for the viewer to frame it by."""
+    r.update({k: None for k in MESH_ROW_FIELDS}, uploads=[])
+    d = MESHES / r["id"]
+    r["texture"] = texture_mode(r["id"], r["source"])
+    r["scene_hidden"] = hidden_scene(r["id"])
+    has = (d / splat_mod.FILE).is_file()
+    r["scene_has"] = {"splat": has, "panorama": (d / splat_mod.PANO_FILE).is_file()}
+    r["splat"] = has and not r["scene_hidden"]["splat"]
+    r["pano"] = r["scene_has"]["panorama"] and not r["scene_hidden"]["panorama"]
+    rec = splat_mod.quality(d)
+    r["splat_only"] = {**(rec["subject"] or {}), "psnr": rec["psnr"]}
+    r["v"] = mesh_version(r["id"], r["texture"], r["filename"])
 
 
 def _mesh_stamp(mid: str) -> tuple:
@@ -10989,6 +11010,10 @@ def mesh_files_fields(r: dict, fresh: bool = False) -> None:
                         _refreshing.append(threading.Thread(target=refresh_rows, name="mesh-rows", daemon=True))
                         _refreshing[0].start()
         r.update(got[2])
+        return
+    if is_splat_only(r.get("source")):
+        splat_only_fields(r)
+        _mesh_rows[r["id"]] = (key, time.time(), {k: r.get(k) for k in MESH_ROW_FIELDS})
         return
     r["texture"] = texture_mode(r["id"], r["source"])
     try:    # one mesh's unreadable file shouldn't empty the whole list
@@ -16654,12 +16679,22 @@ _sceneries: "queue.PriorityQueue[tuple[int, int, str]]" = queue.PriorityQueue() 
 _scenery_order = itertools.count()
 _scenery_busy: set[str] = set()
 _scenery_now: dict = {}     # {pid} while one is fitted, or waits for a machine
+# A capture of the scenery alone (the apps' Splat only, the owner's): a project of this kind, never meshed, its frames
+# fitted as a splat by themselves (splat.splat_only_task()) into a mesh's folder of its own with no mesh in it, listed
+# as a mesh whose source is SPLAT_SOURCE and its project, and seen by the owner alone (withheld_projects())
+SPLAT_KIND = "splat"
+SPLAT_SOURCE = "splat:"
+
+
+def is_splat_only(source: str | None) -> bool:
+    """Whether a mesh (by its source) is a splat alone, from a capture of the scenery alone: nothing to mesh or draw."""
+    return (source or "").startswith(SPLAT_SOURCE)
 
 
 def scenery_done(pid: str) -> tuple[dict, int]:
     """A capture's app has sent its scenery: noted, and its backdrop queued if the capture's mesh is made."""
     pdir = PROJECTS / pid
-    proj = q("SELECT status, mesh_id FROM projects WHERE id=?", pid, one=True)
+    proj = q("SELECT status, mesh_id, kind FROM projects WHERE id=?", pid, one=True)
     if not proj:
         return {"error": "not found"}, 404
     frames = sorted(f.name for f in (pdir / "scenery").glob("*.jpg")) if (pdir / "scenery").is_dir() else []
@@ -16667,6 +16702,10 @@ def scenery_done(pid: str) -> tuple[dict, int]:
         return {"error": "no frames of its scenery have come"}, 400
     (pdir / "scenery" / SCENERY_DONE).write_text(json.dumps({"at": time.time(), "frames": len(frames)}))
     append_log(pid, f"the scenery's {plural(len(frames), 'frame')} are here")
+    if proj["kind"] == SPLAT_KIND:      # the scenery alone: no mesh to wait for, and its owner waiting to see it
+        (pdir / "scenery" / SCENERY_TRIED).unlink(missing_ok=True)
+        queue_scenery(pid, prio=pullwork.PRIO_OWNER)
+        return {"queued": True, "frames": len(frames)}, 200
     ready = proj["status"] == "done" and proj["mesh_id"] and (MESHES / proj["mesh_id"] / "cameras.json").exists()
     if ready:
         queue_scenery(pid)
@@ -16687,7 +16726,14 @@ def sceneries_left() -> int:
             queue_scenery(pid, *asked)
             n += 1
             continue
-        proj = q("SELECT status, mesh_id FROM projects WHERE id=?", pid, one=True)
+        proj = q("SELECT status, mesh_id, kind FROM projects WHERE id=?", pid, one=True)
+        if proj and proj["kind"] == SPLAT_KIND:     # the scenery alone: until it's fitted, or found unfit; then as fit_views() fits now
+            mid = proj["mesh_id"]
+            if (splat_mod.outdated(MESHES / mid) if mid and (MESHES / mid / splat_mod.RECORD).exists()
+                    else not (done.parent / SCENERY_TRIED).exists()):
+                queue_scenery(pid)
+                n += 1
+            continue
         mid = proj and proj["status"] == "done" and proj["mesh_id"]
         if not mid or not (MESHES / mid / "cameras.json").exists():
             continue
@@ -16756,6 +16802,8 @@ def run_scenery(pid: str) -> bool:
     machine). Returns whether to try again later (no machine could take it)."""
     import remote_job
     proj = q("SELECT * FROM projects WHERE id=?", pid, one=True)
+    if proj and proj["kind"] == SPLAT_KIND:
+        return run_splat_only(proj)
     mid, asked = scenery_asked(pid) or (proj and proj.get("mesh_id"), None)
     if not proj or not mid or not (MESHES / mid / "cameras.json").exists():
         return False
@@ -16794,6 +16842,76 @@ def run_scenery(pid: str) -> bool:
     finally:
         shutil.rmtree(stage, ignore_errors=True)
     return False
+
+
+def run_splat_only(proj: dict) -> bool:
+    """Fit a capture of the scenery alone (splat.splat_only_task(), then remote_job.py --task splat on a machine), the
+    owner's turn in the machines' queue, into the folder of its project's mesh: one of its own, made as the first fit
+    comes back and listed as a mesh (SPLAT_SOURCE) the owner alone sees. Its project is then done, with that mesh; or
+    failed, if it had none and none came. Returns whether to try again later (no machine could take it)."""
+    pid = proj["id"]
+    mid = proj["mesh_id"] if proj["mesh_id"] and (MESHES / proj["mesh_id"]).is_dir() else None
+
+    def failed(why: str) -> bool:
+        append_log(pid, f"FAILED: the splat: {why}")
+        (PROJECTS / pid / "scenery" / SCENERY_TRIED).write_text(json.dumps({"mesh": mid, "at": time.time(), "what": why}))
+        if not mid:     # one fitted before stays as it was
+            q("UPDATE projects SET status='failed' WHERE id=?", pid, write=True)
+        return False
+    try:
+        return _run_splat_only(proj, mid, failed)
+    except Exception as e:  # noqa: BLE001 - said as its failure, for the app to show
+        return failed(f"{type(e).__name__}: {e}")
+
+
+def _run_splat_only(proj: dict, mid: str | None, failed) -> bool:
+    pid = proj["id"]
+    log = lambda s: append_log(pid, "the splat: " + s)  # noqa: E731
+    try:
+        task = splat_mod.splat_only_task(PROJECTS / pid)
+    except (ValueError, OSError) as e:
+        return failed(f"not fitted: {e}")
+    left = {s: t for s, t in task["ties"].items() if t["status"] != "tracked"}
+    log(f"{task['placed']} of its {task['frames']} frames, where spell {task['spell']} of its tracking had them"
+        + (f"; {plural(sum(t['frames'] for t in left.values()), 'frame')} of {plural(len(left), 'other spell')} left out, as nothing ties them to it" if left else "")
+        + ("" if task["subject"]["tapped"] else "; no middle was tapped: the walk's own taken"))
+    files = {f"scenery/{v['name']}": PROJECTS / pid / "scenery" / v["name"] for v in task["views"]}
+    try:
+        with pullwork.priority(contribution_prio(proj)):     # the owner's, waiting to see it
+            _, back = MACHINES.task("splat", files, task, pid, log, version=SCENERY_VERSION,
+                                    same=machine_identity("splat", files, task, SCENERY_VERSION))
+    except compute.ComputeUnavailable as e:
+        log(f"waiting for a machine with a GPU: {e}")
+        return True
+    try:
+        made = sorted(f.name for f in (back / "out").iterdir() if f.is_file()) if (back / "out").is_dir() else []
+        if splat_mod.FILE not in made:
+            return failed(f"nothing fitted came back ({', '.join(made) or 'nothing at all'})")
+        mid = mid or new_id()
+        (MESHES / mid).mkdir(parents=True, exist_ok=True)
+        moved = take_made(back, mid, "splat")
+        splat_only_mesh(proj, mid)
+        log(f"fitted: {', '.join(moved)}; seen by the owner alone, at " + (f"{SITE_URL.rstrip('/')}/m/{mid}" if SITE_URL else f"mesh {mid}"))
+        (PROJECTS / pid / "scenery" / SCENERY_TRIED).write_text(json.dumps({"mesh": mid, "at": time.time(), "what": f"fitted: {', '.join(moved)}"}))
+    finally:
+        shutil.rmtree(back, ignore_errors=True)
+    return False
+
+
+def splat_only_mesh(proj: dict, mid: str) -> None:
+    """List a capture of the scenery alone's fitted splat as a mesh (its row, if it hasn't one: SPLAT_SOURCE, its file
+    the splat), where its record says it was taken, and its project done with it."""
+    rec = _read_json(PROJECTS / proj["id"] / CAPTURE_FILE)
+    fix = gyms_mod.fix_of(rec) if isinstance(rec, dict) else None
+    size = (MESHES / mid / splat_mod.FILE).stat().st_size
+    if q("SELECT 1 FROM meshes WHERE id=?", mid, one=True):
+        q("UPDATE meshes SET size=? WHERE id=?", size, mid, write=True)
+    else:
+        q("INSERT INTO meshes(id,name,filename,source,created,size,demo,lat,lng) VALUES(?,?,?,?,?,?,?,?,?)", mid,
+          mesh_name(one_capture_suffix(proj["name"] or "")).strip() or f"splat {mid}", splat_mod.FILE, SPLAT_SOURCE + proj["id"],
+          time.time(), size, 0, *(fix[:2] if fix else (None, None)), write=True)
+    q("UPDATE projects SET status='done', mesh_id=? WHERE id=?", mid, proj["id"], write=True)
+    forget_mesh_list()
 
 
 # ---- a mesh's textures packed tighter (texrepack.py), on machines that connect here (never on this server) ----------
@@ -19251,8 +19369,9 @@ def texture_mode(mid: str, source: str | None = None) -> str:
         row = q("SELECT source FROM meshes WHERE id=?", mid, one=True)
         source = row["source"] if row else ""
     setting = settings().get("site.textures")
-    if setting in ("none", "all") or source == "upload":       # what the mesh's photos are doesn't matter
-        return policy.texture_mode(setting, source == "upload", None, False)
+    own = source == "upload" or is_splat_only(source)      # the uploader's own, or the owner's frames of the scenery alone
+    if setting in ("none", "all") or own:       # what the mesh's photos are doesn't matter
+        return policy.texture_mode(setting, own, None, False)
     return policy.texture_mode(setting, False, mesh_record(MESHES / mid, copied=False), retexture.has_variant(MESHES / mid))
 
 
@@ -22504,7 +22623,7 @@ def labels_view() -> dict:
     junk, then those not measured yet."""
     labels = {r["mesh_id"]: r["label"] for r in q("SELECT mesh_id, label FROM mesh_labels")}
     out = []
-    for r in q("SELECT id, name, created, hidden FROM meshes WHERE replaced_by IS NULL AND COALESCE(demo, 0)=0"):
+    for r in q("SELECT id, name, created, hidden FROM meshes WHERE replaced_by IS NULL AND COALESCE(demo, 0)=0 AND source NOT LIKE ?", SPLAT_SOURCE + "%"):
         out.append({**r, "label": labels.get(r["id"]), "shape": meshmetrics.shape(MESHES / r["id"], compute=False)})
     out.sort(key=lambda m: (m["shape"] is None or m["shape"].get("sheet") is None, (m["shape"] or {}).get("sheet") or 0))
     return {"labels": MESH_LABELS, "meshes": out, "sheet_below": meshmetrics.SHEET_BELOW, "flat_below": meshmetrics.FLAT_BELOW}
@@ -22514,7 +22633,8 @@ def shape_existing_meshes() -> None:
     """At startup: each current mesh's shape measures (meshmetrics.shape()), worked out once and kept beside it, for the
     labelling page, at the lowest CPU priority. A mesh made since is measured as the page asks, or at the next start."""
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
-    for r in background.each("Meshes' shapes", q("SELECT id FROM meshes WHERE replaced_by IS NULL AND COALESCE(demo, 0)=0 ORDER BY created DESC")):
+    for r in background.each("Meshes' shapes", q("SELECT id FROM meshes WHERE replaced_by IS NULL AND COALESCE(demo, 0)=0 AND source NOT LIKE ? "
+                                                  "ORDER BY created DESC", SPLAT_SOURCE + "%")):
         try:
             meshmetrics.shape(MESHES / r["id"])
         except Exception as e:  # noqa: BLE001 - only the measures are lost
@@ -22678,8 +22798,9 @@ def withheld_projects() -> dict[str, tuple[str | None, str, str]]:
     project)}.
 
     One taken within the gyms' radius of a gym the owner keeps to themselves (gyms.seen_by(): a wall at home), or of that
-    gym, is the owner's alone. Otherwise one awaiting approval, or in no climbing area (no climb, boulder or area of its
-    own, nor of the mesh it adds to), is editors'; but a gym's, approved, is anyone's once that gym is.
+    gym, is the owner's alone, as is a capture of the scenery alone (SPLAT_KIND). Otherwise one awaiting approval, or in
+    no climbing area (no climb, boulder or area of its own, nor of the mesh it adds to), is editors'; but a gym's,
+    approved, is anyone's once that gym is.
     """
     all_gyms = gyms_mod.load(GYMS)
     of_gym = {c["project"]: g for g in all_gyms for c in g.get("captures") or []}
@@ -22687,7 +22808,8 @@ def withheld_projects() -> dict[str, tuple[str | None, str, str]]:
     radius = float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M)
     out: dict[str, tuple[str | None, str, str]] = {}
     placed: dict[str, bool] = {}
-    rows = q("SELECT id, user_id, approved, climb_id, boulder, area, mesh_id FROM projects WHERE kind='user' OR user_id IS NOT NULL ORDER BY created")
+    rows = q("SELECT id, kind, user_id, approved, climb_id, boulder, area, mesh_id FROM projects WHERE kind IN ('user', ?) OR user_id IS NOT NULL ORDER BY created",
+             SPLAT_KIND)
     if not rows:
         return out
     marks, sources = ",".join("?" * len(rows)), [f"project:{r['id']}" for r in rows]
@@ -22701,7 +22823,7 @@ def withheld_projects() -> dict[str, tuple[str | None, str, str]]:
         placed[r["id"]] = bool(r["climb_id"] or r["boulder"] or src in linked or (view and view["name"]) or
                                (base and (placed.get(base) if base in ids else True)))
         fix = capture_fix(r["id"]) if private else None
-        if (gym and gyms_mod.seen_by(gym) == "owner") or (out.get(base) or ("", ""))[1] == "owner" or \
+        if r["kind"] == SPLAT_KIND or (gym and gyms_mod.seen_by(gym) == "owner") or (out.get(base) or ("", ""))[1] == "owner" or \
                 (fix and any(gyms_mod.metres(*fix, g["lat"], g["lng"]) <= radius for g in private)):
             out[r["id"]] = (r["user_id"], "owner", r["id"])
         elif (r["user_id"] and r["approved"] != 1) or not (placed[r["id"]] or (gym and gyms_mod.seen_by(gym) == "all")):
@@ -26229,14 +26351,17 @@ class Handler(BaseHTTPRequestHandler):
                 name = one_capture_suffix((body.get("name") or f"project {pid}").strip())[:80]
                 if limited(me) and user_used(me["id"]) >= user_quota(me):
                     return self.send_json({"error": "you're at your storage limit: export and delete something you added, or wait for it to be approved"}, 413)
+                splat = bool(body.get("splat"))     # a capture of the scenery alone (the apps' Splat only): fitted, never meshed
+                if splat and not self.is_owner():
+                    return self.send_json({"error": "a capture of the scenery alone is the site's owner's"}, 403)
                 (PROJECTS / pid / "photos").mkdir(parents=True)
                 pre = me["id"] is not None and me["role"] in accounts_mod.PRE_APPROVED
                 # into_climb: photos added to its climb, meshed with that climb's own and not by themselves (add_to_climb())
-                into = bool(body.get("into_climb")) and bool(body.get("climb_id")) and climb_row(str(body["climb_id"])) is not None
+                into = not splat and bool(body.get("into_climb")) and bool(body.get("climb_id")) and climb_row(str(body["climb_id"])) is not None
                 q("INSERT INTO projects(id,name,created,kind,climb_id,user_id,approved,approved_by,approved_at,adding) VALUES(?,?,?,?,?,?,?,?,?,?)", pid, name,
-                  time.time(), "user", body.get("climb_id"), me["id"], None if me["id"] is None else int(pre), "pre-approved" if pre else None,
+                  time.time(), SPLAT_KIND if splat else "user", None if splat else body.get("climb_id"), me["id"], None if me["id"] is None else int(pre), "pre-approved" if pre else None,
                   time.time() if pre else None, json.dumps({"climb": str(body["climb_id"])}) if into else None, write=True)
-                return self.send_json({"id": pid, "name": name, "into_climb": into}, 201)
+                return self.send_json({"id": pid, "name": name, "into_climb": into, **({"splat": True} if splat else {})}, 201)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/described", p)
             if m:   # {set | video, hold, given, try?}: what one of a climb's holds is, by someone who knows it
                 if not (MESHES / m[1]).is_dir():
@@ -29257,7 +29382,7 @@ def policy_counts() -> dict:
     """How many current meshes each texture setting would affect, and how many could be textured again from photos
     free to copy: for the admin page, counted in the background (SLOW), as each mesh's record and photos are read."""
     counts = dict.fromkeys(("meshes", "all_permitted", "variant", "hidden_if_permitted", "can_retexture", "need_rebuild"), 0)
-    for m in q("SELECT id, source FROM meshes WHERE replaced_by IS NULL"):
+    for m in q("SELECT id, source FROM meshes WHERE replaced_by IS NULL AND source NOT LIKE ?", SPLAT_SOURCE + "%"):
         d, upload = MESHES / m["id"], m["source"] == "upload"
         ok, variant = upload or bool(policy.mesh_permitted(mesh_record(d, copied=False))), retexture.has_variant(d)
         counts["meshes"] += 1

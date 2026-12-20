@@ -165,7 +165,12 @@ class Home(private val app: App) : Form("boulderme.sh") {
      * do that first (`compass`); then says how its kind goes (`guide`), unless that was said not to be shown again.
      */
     fun capture(mesh: String?, name: String, set: String? = null, guide: Boolean = true, gym: Boolean = false, compass: Boolean = true,
-                focus: sh.boulderme.core.Focus? = null, holds: Boolean = false, sweep: String? = null) {
+                focus: sh.boulderme.core.Focus? = null, holds: Boolean = false, sweep: String? = null, splat: Boolean = false) {
+        if (splat) {    // the owner's: straight to it, with no compass question or guide
+            val c = CaptureController(app, null, name, splat = true) { id -> if (id != null) push(Done(app, id)) }
+            c.modalPresentationStyle = UIModalPresentationFullScreen
+            return screen.presentViewController(c, animated = true, completion = null)
+        }
         if (compass && !gym && !app.store.compassAsked && app.store.magNote.isEmpty()) {
             app.store.compassAsked = true
             return screen.confirm(CaptureGuide.COMPASS_TITLE, CaptureGuide.COMPASS_TEXT, "Calibrate first", "Not now", then = { push(Calibrate(app)) },
@@ -240,6 +245,11 @@ class Home(private val app: App) : Form("boulderme.sh") {
             val day = platform.Foundation.NSDateFormatter().apply { dateFormat = "d MMM HH:mm"; locale = platform.Foundation.NSLocale("en_US_POSIX") }.stringFromDate(platform.Foundation.NSDate())
             capture(null, "Gym holds, $day", gym = true, holds = true)
         }
+        // the owner's: the scenery alone, fitted as a splat and never meshed (to test the splat's fitting by itself)
+        if (app.store.owner) button("Splat only…") {
+            screen.ask("Splat only", "What it's of", "Start", message = "The scenery alone, fitted as a splat and never meshed: turn on the spot, tap the ground in the " +
+                "middle of where you'll walk, then walk round it twice, facing out and then in. Only you can see it, on the site.") { capture(null, it.take(60), splat = true) }
+        }
 
         // the meshes kept here, newest first: folded away when pressed, Get meshes… above them either way
         val plans = sh.boulderme.core.newestFirst(app.store.downloaded(), { it.finished }, { it.name })
@@ -295,10 +305,12 @@ class Home(private val app: App) : Form("boulderme.sh") {
             text("$mb MB · $status", color, small = true)
             if (server?.area?.ask == true) text("Which area is it in? Open it to say", WAIT, small = true)
             val meshed = server?.meshed
-            if (meshed != null && meshed !in onPhone) text(if (meshed in app.autoGets.progress) "Getting its mesh…" else VIEW_HINT, UIColor.secondaryLabelColor, small = true)
-            val view = if (meshed != null && meshed in onPhone) makeButton("View") { push(ViewerController(app, meshed, u.name)) } else null
+            val viewable = meshed != null && (meshed in onPhone || server?.splat == true)     // a splat alone is viewed on the site's page, with signal
+            if (meshed != null && !viewable) text(if (meshed in app.autoGets.progress) "Getting its mesh…" else VIEW_HINT, UIColor.secondaryLabelColor, small = true)
+            val view = if (meshed != null && viewable) makeButton("View") { push(ViewerController(app, meshed, u.name)) } else null
             val delete = makeButton("Delete", Look.PLAIN, !busy) {
-                screen.confirm("Delete this capture?", if (u.done) "Its photos are on the server; this takes them off the phone." else "Its ${u.photos} photos haven't all been sent, and can't be got back.",
+                screen.confirm("Delete this capture?", if (u.done) "Its ${if (u.splat) "frames" else "photos"} are on the server; this takes them off the phone."
+                    else if (u.splat) "Its frames haven't all been sent, and can't be got back." else "Its ${u.photos} photos haven't all been sent, and can't be got back.",
                     "Delete", "Keep", danger = true) { app.store.deleteCapture(id); rebuild() }
             }
             val unchecked = !u.done && !u.recordSent && captureRecord(app, id)?.let { HoldReview.unchecked(it).isNotEmpty() } == true
@@ -320,7 +332,7 @@ class Home(private val app: App) : Form("boulderme.sh") {
             val (status, tone) = server.said()
             text((if (x.created > 0) ago(x.created) + " · " else "") + "${x.photos} photo${if (x.photos == 1) "" else "s"} · $status", toneColor(tone), small = true)
             val meshed = server.meshed
-            if (meshed != null && meshed in onPhone) button("View") { push(ViewerController(app, meshed, x.title)) }
+            if (meshed != null && (meshed in onPhone || server.splat)) button("View") { push(ViewerController(app, meshed, x.title)) }
             else if (meshed != null) text(VIEW_HINT, UIColor.secondaryLabelColor, small = true)
         }
     }
@@ -600,11 +612,17 @@ class Done(private val app: App, private val id: String) : Form("Captured") {
         if (u == null) { text("This capture is gone."); return }
         val busy = app.uploader.busy(id)
         text(u.name, bold = true)
-        text("${u.photos} photos kept, each with which way was down, where the phone was and which way it faced.")
-        app.store.scenery(id).size.takeIf { it > 0 }?.let { text("And $it frames of the scenery round the rock, sent last: Wi-Fi is best for them.") }
-        if (u.photos < 3) text("That's too few to mesh.", BAD)
+        val frames = app.store.scenery(id).size
+        if (u.splat) {      // the owner's Splat only: no photos, only the turn's and the walk's frames
+            text("The scenery alone: $frames frames, to be fitted as a splat and never meshed. Only you can see it. Wi-Fi is best for sending them.")
+            if (frames == 0) text("There's nothing to fit.", BAD)
+        } else {
+            text("${u.photos} photos kept, each with which way was down, where the phone was and which way it faced.")
+            frames.takeIf { it > 0 }?.let { text("And $it frames of the scenery round the rock, sent last: Wi-Fi is best for them.") }
+            if (u.photos < 3) text("That's too few to mesh.", BAD)
+        }
         app.uploader.state[id]?.let { text(it, if (u.done) GOOD else if (it.startsWith("Stopped")) BAD else if (it == Uploader.WAITING) WAIT else null) }
-        if (busy) progress(if (u.photos > 0) u.sent.size.toDouble() / u.photos else 0.0)
+        if (busy) progress(if (u.splat) u.scenerySent.size.toDouble() / maxOf(1, frames) else if (u.photos > 0) u.sent.size.toDouble() / u.photos else 0.0)
         val record = if (u.recordSent) null else captureRecord(app, id)
         val unchecked = record?.let { HoldReview.unchecked(it).size } ?: 0
         record?.let { HoldReview.said(it) }?.let { said ->
@@ -612,7 +630,7 @@ class Done(private val app: App, private val id: String) : Form("Captured") {
             if (unchecked > 0) text("Check the ones the app found before uploading: they're only its guesses.", WARN)
             button(if (unchecked > 0) "Check its holds" else "Look at its holds again", if (unchecked > 0) Look.FILLED else Look.TINTED) { push(HoldsForm(app, id)) }
         }
-        if (!u.done) button(if (u.sent.isEmpty()) "Upload now" else "Carry on uploading", Look.FILLED, !busy && u.photos >= 3 && unchecked == 0) {
+        if (!u.done) button(if (u.sent.isEmpty() && u.scenerySent.isEmpty()) "Upload now" else "Carry on uploading", Look.FILLED, !busy && (if (u.splat) frames > 0 else u.photos >= 3) && unchecked == 0) {
             if (app.store.token.isEmpty()) push(SignInForm(app)) else { app.uploader.start(id); rebuild() }
         }
         text("Uploading publishes them under CC BY 4.0, credited to ${app.store.credit.ifBlank { "nobody by name (set one in Settings)" }}.")

@@ -215,8 +215,9 @@ class AutoGets(private val store: IosStore, private val api: IosApi, private val
 fun uploadSaid(u: UploadState, sending: String?, server: UploadStatus?): Pair<String, UIColor?> = when {
     sending != null -> sending to if (sending == Uploader.WAITING) WAIT else null
     server != null && (u.meshAsked || u.done) -> server.said().let { (text, tone) -> text to toneColor(tone) }
-    u.done -> "Sent: the server is meshing it, or has" to GOOD
+    u.done -> (if (u.splat) "Sent: the server is fitting its splat, or has" else "Sent: the server is meshing it, or has") to GOOD
     u.note.isNotEmpty() -> "Stopped: ${u.note}" to BAD
+    u.splat -> (if (u.scenerySent.isNotEmpty()) "Splat only: ${u.scenerySent.size} frames sent" else "Splat only: not sent yet") to null
     u.sent.isNotEmpty() -> "${u.sent.size} of ${u.photos} photos sent" to null
     else -> "${u.photos} photos, not sent yet" to null
 }
@@ -321,7 +322,8 @@ class UploadForm(private val app: App, private val id: String) : Form("What's in
             }
         }
         server?.meshed?.let { mesh ->
-            button("View its mesh", Look.FILLED) { push(ViewerController(app, mesh, u.name)) }
+            button(if (server.splat) "View its splat" else "View its mesh", Look.FILLED) { push(ViewerController(app, mesh, u.name)) }
+            if (server.splat) return@let      // a splat alone isn't kept for no signal: there's no mesh
             val kept = app.store.offline.index(mesh)
             if (kept != null) text(if (kept.textures) "Kept on this phone, for viewing with no signal" else "Kept on this phone without its textures, for viewing with no signal", GOOD, small = true)
             else if (keeping == "Keeping…") keepBar = text("Keeping… ${(keepPart * 100).toInt()}%", small = true) to progress(keepPart)
