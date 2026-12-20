@@ -167,9 +167,9 @@ uniform float sunCell; uniform vec3 sunDir; uniform float sunPower; uniform floa
     float direct = light.r * max(dot(facing, sunDir), 0.0);
     // the sun's warm light, the sky's cooler one (and a little from all round, so that shade keeps its shape), and
     // some thrown back up by the ground. Shade is a third as dark as a camera would have it, to be read on a screen
-    vec3 lit = vec3(1.0, 0.94, 0.84) * (1.75 * sunPower * direct) + vec3(0.66, 0.76, 0.9) * (sunSky * (0.8 * light.g + 0.14))
+    vec3 lit = vec3(1.0, 0.94, 0.84) * (1.6 * sunPower * direct) + vec3(0.66, 0.76, 0.9) * (sunSky * (0.8 * light.g + 0.14))
       + vec3(0.55, 0.48, 0.4) * (0.24 * sunSky * (0.5 - 0.5 * facing.y));
-    vec3 rock = mix(vec3(0.42, 0.4, 0.37), diffuseColor.rgb * 0.62, sunPhoto);
+    vec3 rock = mix(vec3(0.37, 0.35, 0.325), diffuseColor.rgb * 0.62, sunPhoto);
     diffuseColor.rgb = rock * lit;
   }`);
   };
