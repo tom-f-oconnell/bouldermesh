@@ -1110,7 +1110,23 @@ So `heading.json` keeps each way of telling, and the viewer uses the best:
 4. Mountain Project's text (`text`).
 
 One photo's compass is often 20-30° off, so the compass comes before the skyline only when three or more photos'
-agree within 15°. The text is the climb's description and location, then the last area
+agree within 15°.
+
+Some cameras keep that reading from magnetic north (GPSImgDirectionRef "M": Pixels and other Android cameras, some
+iPhones' photos), which is where a needle points, not where the map's north is: 11-12° east of it in California, 12.5°
+west at the Gunks, 2° east at Fontainebleau. `backend/declination.py` works that out from the World Magnetic Model
+(WMM2025, NOAA's and the BGS's, public domain; its 90 coefficients are in the file, and it gives all 100 of NOAA's test
+values to 0.005°), and each such reading is turned by it: at the photo's own GPS fix and date if it kept them, else at
+the mesh's coordinates, today. The model is for 2025-2030 and is carried back in a straight line for older photos:
+against the models before it, that's within 0.35° back to 2010 at ten areas tried, and 1° back to 2015 (1.9° to 2010) at
+Rocklands, where the field changes fastest. A new model comes out every five years; tests/test_declination.py fails
+in 2035, the last year this one is carried to. Of 1,311 meshes' headings on Dec 20, 2026, 15 had a magnetic reading in them (452
+photos: 442 of them one Pixel 6's of Vanishing Point, whose readings are all over the compass, so no correction helps
+those). A reading of exactly 0 is left out: phones that don't know write it (five photos of L'Entre Toit, all 0, had
+passed as a compass agreeing within 3°). And where a mesh's photos are away (offloaded), working its heading out again
+keeps the compass heading it had.
+
+The text is the climb's description and location, then the last area
 it's in, which Mountain Project often names by a face ("Manx Boulders - Southeast Face"): the first face named outside
 sentences about getting there or off. A climb's face, so named, points where its photos were taken from: on a
 boulder's mesh, its view (views.json); on its own mesh, the side all the photos look from (from the point nearest all

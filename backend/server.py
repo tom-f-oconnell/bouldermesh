@@ -3420,12 +3420,13 @@ gyms_mod.tnuts_mod.SPOTS_CACHE = DATA / "cache" / "tnut-spots"     # each gym ph
 NEARBY_RADIUS = (5.0, 1000.0)     # the radius it may be asked for, in metres
 
 
-def heading_inputs(mid: str) -> tuple[Path | None, list[dict]]:
-    """What a mesh's heading is worked out from: its project's photos, and its climbs with their text, each with
-    whether the mesh is that climb's own (made from its photos alone, as a climb's harvest's mesh is)."""
-    m = q("SELECT source, boulder FROM meshes WHERE id=?", mid, one=True)
+def heading_inputs(mid: str) -> tuple[Path | None, list[dict], tuple[float, float] | None]:
+    """What a mesh's heading is worked out from: its project's photos, its climbs with their text, each with
+    whether the mesh is that climb's own (made from its photos alone, as a climb's harvest's mesh is), and where it
+    is (lat, lng; None if not known), for the declination of compass readings from magnetic north."""
+    m = q("SELECT source, boulder, lat, lng FROM meshes WHERE id=?", mid, one=True)
     if not m:
-        return None, []
+        return None, [], None
     photos = PROJECTS / m["source"].split(":", 1)[1] / "photos" if m["source"].startswith("project:") else None
     if m["boulder"]:
         rows, own = boulder_climbs(m["boulder"]), False
@@ -3443,15 +3444,15 @@ def heading_inputs(mid: str) -> tuple[Path | None, list[dict]]:
         area = (data.get("area_path") or [""])[-1] if isinstance(data.get("area_path"), list) else ""
         parts = [str(data[k]) for k in ("description", "location") if data.get(k) not in (None, "", "None")]
         climbs.append({"id": r["id"], "name": r["name"], "text": "\n".join(parts + ([f"In {area}."] if area else [])), "own": own})
-    return photos, climbs
+    return photos, climbs, (m["lat"], m["lng"]) if m["lat"] is not None and m["lng"] is not None else None
 
 
 def keep_heading(mid: str, log=None) -> dict | None:
     """Work out which way a mesh faces (heading.py), keeping any edit by hand; the best of it. Only costs that if
     it fails."""
     try:
-        photos, climbs = heading_inputs(mid)
-        found = heading_mod.best(heading_mod.compute(MESHES / mid, photos, climbs))
+        photos, climbs, place = heading_inputs(mid)
+        found = heading_mod.best(heading_mod.compute(MESHES / mid, photos, climbs, place))
         if log and found:
             log(f"facing: its -Z axis {found['deg']:.0f}° from north, from {found['detail']}")
         return found

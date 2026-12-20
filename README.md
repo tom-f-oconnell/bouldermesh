@@ -3346,6 +3346,7 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
     python3 tests/test_background.py             # offline: the Status tab's bars, and that every thread has one or a reason not to
     python3 tests/test_worker_setup.py # offline: the worker's --setup, Docker check and offer to start by itself, on machines described
     python3 tests/test_heading.py     # offline: which way a mesh faces, from photos' compasses and Mountain Project's text, and which wins
+    python3 tests/test_declination.py # offline: magnetic declination (compasses kept from magnetic north), against NOAA's test values
     python3 tests/test_terrain.py     # offline: elevation squares, with stand-ins for USGS's and IGN's services
     python3 tests/test_skyline.py     # offline: facing from a made-up skyline, and each way it gives up early
     python3 tests/test_incremental.py # offline: adding photos to a kept model: the re-solve gates, the pipeline's side

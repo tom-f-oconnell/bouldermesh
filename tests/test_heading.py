@@ -75,6 +75,59 @@ with tempfile.TemporaryDirectory() as td:
     assert heading.from_text(mesh, [{**climbs[0], "own": False}]) is None, "a pooled mesh needs where that climb's seen from"
     print("compass and text OK")
 
+    # a reading from magnetic north is turned to true north by the declination where the mesh is, or where the photo's
+    # own fix says it was; without either it's used as it is, and said so. In the Buttermilks a needle points 12° east
+    def tagged(direction, ref="M", fix=None, taken=None):
+        gps = {heading.IMG_DIRECTION_REF: ref, heading.IMG_DIRECTION: direction}
+        if fix:
+            gps.update({heading.GPS_LAT_REF: "N" if fix[0] >= 0 else "S", heading.GPS_LAT: (abs(fix[0]), 0.0, 0.0),
+                        heading.GPS_LNG_REF: "E" if fix[1] >= 0 else "W", heading.GPS_LNG: (abs(fix[1]), 0.0, 0.0)})
+        e = Image.Exif()
+        e[heading.GPS_IFD] = gps
+        if taken:
+            e[heading.CHANGED] = taken
+        Image.new("RGB", (32, 24), (90, 90, 90)).save(photos / "p1.jpg", exif=e.tobytes())
+
+    buttermilks, gunks = (37.33, -118.58), (41.74, -74.19)
+    tagged(168.0)       # magnetic: 180 from true north there
+    plain = heading.from_compass(mesh, photos)
+    assert plain["magnetic"] and plain["corrected"] == 0 and plain["declination_deg"] is None and near(plain["deg"], 78, 6), plain
+    assert plain["detail"] == "the compass readings of 1 of its photo (from magnetic north, as where it is isn't known)", plain["detail"]
+    turned = heading.from_compass(mesh, photos, buttermilks)
+    assert not turned["magnetic"] and turned["corrected"] == 1 and near(turned["declination_deg"], 12, 0.5), turned
+    assert near((turned["deg"] - plain["deg"]) % 360, turned["declination_deg"], 0.1) and near(turned["deg"], 90, 6), turned
+    assert turned["detail"] == "the compass readings of 1 of its photo (read from magnetic north, 12° east of true north there)", turned["detail"]
+    tagged(168.0, fix=gunks, taken="2019:06:01 10:00:00")       # its own fix comes before the mesh's place
+    there = heading.from_compass(mesh, photos, buttermilks)
+    assert near(there["declination_deg"], -12.7, 0.6) and "13° west of true north" in there["detail"], there
+    tagged(180.0, ref="T", fix=gunks)
+    true = heading.from_compass(mesh, photos, buttermilks)
+    assert true["corrected"] == 0 and not true["magnetic"] and near(true["deg"], compass["deg"], 0.01), true
+    assert true["detail"] == "the compass readings of 1 of its photo", true["detail"]
+    tagged(0.0)         # what a phone that doesn't know writes: not a reading
+    assert heading.from_compass(mesh, photos, buttermilks) is None
+    # its photos away (offloaded): the compass heading from before is kept, one photo's magnetic reading turned to true
+    tagged(168.0)
+    heading.compute(mesh, photos, [])
+    record = json.loads((mesh / heading.FILE).read_text())
+    record["compass"] = {k: v for k, v in plain.items() if k not in ("corrected", "declination_deg")}      # as before this was kept
+    (mesh / heading.FILE).write_text(json.dumps(record))
+    away = d / "away"
+    away.mkdir()
+    kept = heading.compute(mesh, away, [], buttermilks)["compass"]
+    assert kept["corrected"] == 1 and not kept["magnetic"] and near(kept["deg"], turned["deg"], 0.3), kept
+    assert heading.compute(mesh, away, [], buttermilks)["compass"] == kept, "not turned twice"
+    several = {**record["compass"], "photos": 2}
+    (mesh / heading.FILE).write_text(json.dumps({**record, "compass": several}))
+    kept = heading.compute(mesh, away, [], buttermilks)["compass"]
+    assert kept["magnetic"] and kept["corrected"] == 0 and kept["deg"] == several["deg"], kept
+    assert heading.compute(mesh, None, [])["compass"] == kept and heading.compute(mesh, photos, [])["compass"]["photos"] == 1
+    Image.new("RGB", (32, 24), (90, 90, 90)).save(photos / "p1.jpg")
+    assert heading.compute(mesh, photos, [])["compass"] is None, "its photos are there, and none has a reading now"
+    Image.new("RGB", (32, 24), (90, 90, 90)).save(photos / "p1.jpg", exif=exif.tobytes())
+    (mesh / heading.FILE).unlink()
+    print("magnetic north OK")
+
     # a boulder's mesh: each climb by where it's seen from (views.json); two climbs on two faces agree
     (mesh / "views.json").write_text(json.dumps({"climbs": {"a": {"eye": [-5, 1, 0], "target": [0, 1, 0]},
                                                             "b": {"eye": [0, 1, -5], "target": [0, 1, 0]}}}))
