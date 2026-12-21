@@ -2696,6 +2696,9 @@ assert current() == m10
 # against it by its faces alone, however many photos it places
 (server.MESHES / m10 / pipeline.MAPPER_FILE).write_text(json.dumps({"mapper": "global", "why": "MAPPER is 'global'"}))
 assert server.unchecked_global(m10) and m10 in server.mesh_tiers(fresh=True)["ids"]["global"]
+server.q("UPDATE meshes SET old_data=? WHERE id=?", "a newer one covers it", m10, write=True)
+assert m10 not in server.mesh_tiers(fresh=True)["ids"]["global"], "old by data: hidden already, not placed again"
+server.q("UPDATE meshes SET old_data=NULL WHERE id=?", m10, write=True)
 placing[:] = "a"
 faces_made["n"] = 250
 m11 = server.run_reconstruct(kept, keep_better=True)

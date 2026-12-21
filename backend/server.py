@@ -9379,7 +9379,7 @@ def mesh_tiers(fresh: bool = False) -> dict:
     rules, unkept, why, photos, clip_waits = 0, 0, collections.Counter(), 0, 0
     cropped: list[tuple[str, float | None]] = []
     replace: list[str] = []     # cropped, but not to be made from their cameras as they were (run_kept())
-    rows = q("SELECT id, source, rules, created FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created")
+    rows = q("SELECT id, source, rules, created, old_data FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created")
     for m in rows:
         rec = meshinputs.load(MESHES / m["id"]) or {}
         made, tex = rec.get("pipeline") or {}, rec.get("texture") or {}
@@ -9406,7 +9406,9 @@ def mesh_tiers(fresh: bool = False) -> dict:
         if out:
             ids["clip"].append(m["id"])
         clip_waits += waits
-        if unchecked_global(m["id"]):   # placed again from scratch, and judged against by its faces alone (run_reconstruct())
+        # placed again from scratch, and judged against by its faces alone (run_reconstruct()); not one old by data, as a
+        # newer one covers it: that's of a project whose rebuild replaced another mesh of it (Tahquitz's, Dec 21, 2026)
+        if unchecked_global(m["id"]) and not m["old_data"]:
             ids["global"].append(m["id"])
         roi = rec.get("roi") or {}
         if (rec.get("collapsed") or {}).get("n"):     # placed again from scratch: not from its cameras, whatever else
