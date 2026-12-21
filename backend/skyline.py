@@ -149,14 +149,17 @@ def model_path(models: Path) -> Path:
 
 
 class Segmenter:
-    """ADE20K classes over a 512 x 512 grid laid over a photo, on as many threads as the calling thread may use."""
+    """ADE20K classes over a 512 x 512 grid laid over a photo, on as many threads as the process's cores allow
+    (cores.cpu_budget(): a container's CPU quota counts, as all the machine's cores, 48 threads under a quota of 6, took
+    1.75 s a photo against 0.12 s on 6 on hal, Dec 21, 2026)."""
 
     def __init__(self, models: Path):
         import numpy as np
         import onnxruntime as ort
+
+        import cores
         opts = ort.SessionOptions()
-        cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-        opts.intra_op_num_threads, opts.inter_op_num_threads = cores, 1
+        opts.intra_op_num_threads, opts.inter_op_num_threads = cores.cpu_budget(), 1
         self.sess = ort.InferenceSession(str(model_path(models)), opts, providers=["CPUExecutionProvider"])
         self.mean, self.std = np.array([0.485, 0.456, 0.406]), np.array([0.229, 0.224, 0.225])
 
