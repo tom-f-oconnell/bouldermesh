@@ -174,6 +174,35 @@ assert sorted(g["t0"] for g in rec["goes"].values()) == [1.25, 20.25] and rec["e
 assert server.body_wanted(MID) == []
 print("every go OK")
 
+# a version of a mesh taking over from one whose every go was asked for: asked of it too, and queued; its bodies are
+# made again against its own rock, not carried
+OLD, NEW, PLAIN = "0ld0ld0ld0ld", "n3wn3wn3wn3w", "p1a1np1a1np1"
+for m in (OLD, NEW, PLAIN):
+    q("INSERT INTO meshes(id,name,filename,source,created,rules) VALUES(?,?,?,?,?,?)", m, "Mesh", "mesh.glb", f"project:{PID}", 2.0,
+      server.MESH_RULES, write=True)
+    (server.MESHES / m).mkdir()
+    for f in ("mesh.glb", "scale.json", "beta.json", "lines.json"):
+        (server.MESHES / m / f).write_bytes((d / f).read_bytes())
+body.write_json(server.MESHES / OLD / body.FILE, rec)
+server.supersede(OLD, NEW)
+got = body.load(server.MESHES / NEW)
+assert got["every"] is True and got["goes"] == {} and got["version"] == body.VERSION, got
+assert NEW in server._body_busy and server._bodies.get_nowait()[2] == NEW, "its bodies queued"
+assert len(server.body_wanted(NEW)) == 3, "every shown go's"
+server._body_busy.discard(NEW)
+assert not server.carry_body_every(OLD, NEW), "asked already"
+server.supersede(NEW, PLAIN)
+assert body.load(server.MESHES / PLAIN)["every"] is True and server._bodies.get_nowait()[2] == PLAIN, "carried on"
+server._body_busy.discard(PLAIN)
+server.supersede(PLAIN, OLD)
+assert server._bodies.empty()
+assert body.load(server.MESHES / OLD) == rec, "its own record kept as it is"
+body.write_json(server.MESHES / PLAIN / body.FILE, {"version": body.VERSION, "goes": {}})
+(server.MESHES / NEW / body.FILE).unlink()
+assert not server.carry_body_every(PLAIN, NEW) and not (server.MESHES / NEW / body.FILE).exists(), "not asked of the one before: not of it"
+q("DELETE FROM meshes WHERE id IN (?,?,?)", OLD, NEW, PLAIN, write=True)
+print("every go carried to a new version OK")
+
 # beta being found again: its lines can't say which goes are wanted, so no body is let go of meanwhile (until Dec 4,
 # 2026 all were deleted, as each mesh's lines were made again)
 had = body.load(d)["goes"]

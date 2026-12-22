@@ -2144,6 +2144,11 @@ def supersede(old: str, new: str) -> None:
         carry_edits_between(old, new)
     except Exception as e:
         print(f"carrying editors' changes to beta and lines from mesh {old} to {new} failed ({type(e).__name__}: {e})", flush=True)
+    try:
+        if carry_body_every(old, new):
+            queue_body(new)
+    except Exception as e:
+        print(f"carrying bodies of every go from mesh {old} to {new} failed ({type(e).__name__}: {e})", flush=True)
     for r in q("SELECT id, boulder, replaced_by FROM meshes WHERE boulder LIKE ?", f"%{REST_MARK}%"):
         if not is_rest(r["boulder"]) or r["id"] in (old, new):
             continue
@@ -4265,6 +4270,19 @@ def carry_edits_between(old: str, new: str) -> list[str]:
         want_lines(new)
         meshes_changed()
     return out
+
+
+def carry_body_every(old: str, new: str) -> bool:
+    """Bodies of every shown go, where they were asked for of a mesh (an editor opened it, or the admin page's every
+    go), asked for of the version of it that takes over (supersede()), not only its climbs' one each. The bodies aren't
+    carried: they're made again against its own rock. Johnny can't lead's remake from its cameras (Dec 17, 2026) had
+    only Taylor's furthest go's until the owner opened it 5 days later, George's goes' bodies all gone meanwhile.
+    Whether it was asked."""
+    mine = body_mod.load(MESHES / new) or {}
+    if mine.get("every") or not (body_mod.load(MESHES / old) or {}).get("every") or not (MESHES / new).is_dir():
+        return False
+    body_mod.write_json(MESHES / new / body_mod.FILE, {**(mine or {"version": body_mod.VERSION, "goes": {}}), "every": True})
+    return True
 
 
 def carry_sets_existing() -> int:
