@@ -11,6 +11,8 @@ kept beside the new mesh (ADD_FILE), with the measure it was taken on, for the a
 The full solve then stands only if it places nine in ten of the photos the mesh placed; else the add does, with the
 mesh's cameras as they were (pipeline._resolve_or_add(); not where the add's model failed its check): a solve of
 everything keeps its largest model whatever is in it, and has left a mesh's own photos out of one made again with more.
+An add that keeps its model and places none of its photos makes nothing (NothingPlaced): the mesh it would make is
+the one it added to.
 
     add(kept, images, masks, work, log)      the add, into work/ as the pipeline would have left its placing; or Resolve
 """
@@ -26,6 +28,7 @@ from typing import Callable
 
 Log = Callable[[str], None]
 ADD_FILE = "add.json"       # beside a mesh: whether it was made by adding photos to its former version's model, or not
+UNPLACED_FILE = "add-unplaced.json"     # beside a mesh: its latest adds that placed none of their photos (NothingPlaced)
 MAX_IMAGE_ID = 2147483647
 MIN_MATCHES, MIN_INLIERS = 20, 12
 REST = (15, 0.15)       # the rest step's terms: a photo may be placed on this few inliers, and this share of its matches
@@ -49,6 +52,17 @@ class Resolve(RuntimeError):
     def __init__(self, info: dict):
         super().__init__(info["why"])
         self.info = info
+
+
+class NothingPlaced(RuntimeError):
+    """None of the photos added to the mesh's model were placed, and that model is the one kept (no gate asked for a
+    full solve, or the full solve one asked for didn't keep the mesh's cameras): what would be made of it is the mesh
+    as it was, so nothing is made (pipeline.reconstruct_colmap_openmvs()'s skip_unplaced, server.unplaced_add()).
+    .record is the add's (ADD_FILE's)."""
+
+    def __init__(self, record: dict):
+        super().__init__(f"none of the {record.get('added')} photo(s) added to the mesh's model could be placed")
+        self.record = record
 
 
 def available() -> str | None:

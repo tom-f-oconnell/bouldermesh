@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """One reconstruction on a compute node (compute.py, pullwork.py): a job directory's photos/ and masks/ in, and its
 task.json's {mapper} if an area sent one (meshopts.py), its out/ (the mesh, its textures, cameras.json, orientation.json)
-and new masks out. Or, with --task, another job on a
+and new masks out; with kept/ and task.json's unplaced_ok, an add that places none of its photos sends back the masks
+alone, and its result says so ("unplaced": the add's record). Or, with --task, another job on a
 mesh/ (its files) and the photos placed in it: finding its beta (beta.py), from videos/ (its videos, as youtube's
 cache keeps them), or its size (scale.py), with task.json's {climbs, videos, known}; what that makes goes in out/.
 Or filtering a harvest's photos/ for those of other rocks (relevance.py): with more/ (anchors from its boulder's other
@@ -778,7 +779,11 @@ def main() -> int:
                 mesh, demo = pipeline.reconstruct(a.job / "photos", a.job / "work", a.job / "out", log, a.gpu, internet=a.internet,
                                                   tracker=PrintedTracker(pipeline.steps()),
                                                   add_to=kept if kept.is_dir() and not cameras else None, kept=kept if cameras else None,
-                                                  carry=given.get("carry") if isinstance(given.get("carry"), list) else None)
+                                                  carry=given.get("carry") if isinstance(given.get("carry"), list) else None,
+                                                  skip_unplaced=given.get("unplaced_ok") is True)
+            except pipeline.incremental.NothingPlaced as e:    # nothing made: the mesh added to is what it would be
+                print("@@result " + json.dumps({"mesh": "", "unplaced": e.record}), flush=True)    # the new photos' masks go back
+                return 0
             except Exception as e:  # killed for memory: for a machine with more, with what's done, where one's been about
                 other = isinstance(e, pipeline.NeedsAnotherMachine)     # or a step that may work on another machine
                 need = e.need_gb if isinstance(e, pipeline.NeedsMoreMemory) else None if other else pipeline.bigger_elsewhere(e)

@@ -9328,8 +9328,10 @@ def _new_photos(rec: dict, mesh_made: float) -> int | None:
     """How many photos a mesh's project, or for a boulder's or a pool's mesh its climbs' harvests, has that it wasn't
     made from: a climb's own photos it wasn't made from; for a boulder's or a pool's, the photos of harvests it didn't
     pool (a climb's newer harvest, or a climb on the boulder it didn't pool), and photos written since it was made into
-    those it did (new videos' frames, say); None where that can't be told (photos offloaded, or not recorded)."""
+    those it did (new videos' frames, say); None where that can't be told (photos offloaded, or not recorded). Where an
+    add has since placed none of its photos (unplaced_add()), it's as of then, and of what that was tried with."""
     pid, kind = rec.get("project"), rec.get("kind")
+    mesh_made = max(mesh_made, (rec.get("unplaced") or {}).get("at") or 0)
     if kind in ("climb", "other"):
         files = (rec.get("photos") or {}).get("files")
         if files is None or not pid or photos_away(pid):
@@ -9540,10 +9542,16 @@ def grouping_tier() -> list[str]:
 def adds_summary() -> dict:
     """How adding photos to meshes' models has gone, from each mesh's incremental.ADD_FILE: how many were added to, how
     many gave way to a full re-solve and by which gate (with what each measured), how many couldn't be added to here or
-    failed, and the median seconds of an add's own part against a full solve's whole tools' time."""
-    out = {"add": 0, "resolve": {}, "unavailable": 0, "failed": 0, "resolves": [], "add_seconds": None, "resolve_seconds": None}
+    failed, and the median seconds of an add's own part against a full solve's whole tools' time; and from
+    incremental.UNPLACED_FILE, how many adds placed none of their photos, so made nothing, and of how many photos."""
+    out = {"add": 0, "resolve": {}, "unavailable": 0, "failed": 0, "resolves": [], "add_seconds": None, "resolve_seconds": None,
+           "unplaced": 0, "unplaced_photos": 0}
     add_s, solve_s = [], []
     for d in MESHES.iterdir() if MESHES.exists() else []:
+        tries = _read_json(d / incremental_mod.UNPLACED_FILE)
+        if isinstance(tries, list):     # adds that placed none of their photos, so made nothing (unplaced_add())
+            out["unplaced"] += len(tries)
+            out["unplaced_photos"] += sum(t.get("added") or 0 for t in tries if isinstance(t, dict))
         rec = _read_json(d / incremental_mod.ADD_FILE)
         if not rec:
             continue
@@ -10730,8 +10738,10 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
             try:
                 try:
                     mesh_path, demo = build(pdir / "photos", work, MESHES / mid, log, USE_GPU, internet=internet, tracker=tracker, **same,
-                                            **({"kept": kept} if kept and from_kept else {"add_to": kept} if kept else {}),
+                                            **({"kept": kept} if kept and from_kept else {"add_to": kept, "skip_unplaced": True} if kept else {}),
                                             **(more if more.get("carry") else {}))
+                except incremental_mod.NothingPlaced as e:     # what it would make is the mesh added to, as it is
+                    return unplaced_add(pid, add_to, inputs, e.record, tracker, log)
                 finally:
                     if kept is not None and kept.parent == pdir:
                         shutil.rmtree(kept, ignore_errors=True)
@@ -10870,6 +10880,66 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
         diagnostics.log_failure(log, e, DATA)
         tracker.finish("failed")
         q("UPDATE projects SET status='failed' WHERE id=?", pid, write=True)
+
+
+UNPLACED_NOTE = "none of its new photos could be added to its mesh's model: that stays as it was, as made again from the same cameras it would be the same"
+
+
+def unplaced_add(pid: str, mid: str, inputs: dict | None, record: dict, tracker: Tracker, log) -> str | None:
+    """None of the photos added to mesh mid's model could be placed (incremental.NothingPlaced): what would be made is
+    mid as it was, from the same cameras, so nothing is. Where mid is the project's own, it stays its mesh, and what
+    it was tried with (inputs, inputs_record()'s) becomes what it was made from (its inputs.json, as the mesh made would
+    have had it, with what's of mid itself kept, and "unplaced": when, and how many photos it didn't have), so that the
+    photos tried don't count as new to it (_new_photos(), add_default()) until more come; each try is kept beside it
+    (incremental.UNPLACED_FILE), for the admin page to count (adds_summary()). Where it's another project's (the mesh a
+    capture adds to, merge_capture()), the capture added nothing to it: its project keeps the mesh it has, or fails,
+    saying why. Returns the project's mesh, if it has one."""
+    rec = meshinputs.load(MESHES / mid) or {}
+    was = set((rec.get("photos") or {}).get("files") or {})
+    tried = sorted(set(((inputs or {}).get("photos") or {}).get("files") or {}) - was)
+    n = record.get("added") or len(tried)
+    lost = record.get("old_lost") or []
+    log(f"none of the {plural(n, 'photo')} added to mesh {mid}'s model could be placed" +
+        (f" (and {plural(len(lost), 'photo')} it placed would be left out)" if lost else "") +
+        (f", nor did the full solve a gate asked for keep its cameras ({record['resolved'].get('placed_before')} of "
+         f"{record['resolved'].get('of')})" if isinstance(record.get("resolved"), dict) else ""))
+    proj = q("SELECT mesh_id FROM projects WHERE id=?", pid, one=True) or {}
+    has = proj.get("mesh_id") if proj.get("mesh_id") and q("SELECT 1 FROM meshes WHERE id=?", proj["mesh_id"], one=True) else None
+    if rec.get("project") == pid:
+        now = time.time()
+        try:
+            if inputs:
+                meshinputs.save(MESHES / mid, {**rec, **inputs, "unplaced": {"at": now, "photos": len(tried)}})
+            else:
+                log(f"what it was tried with wasn't read: its new photos count as new to mesh {mid} still")
+            tries = _read_json(MESHES / mid / incremental_mod.UNPLACED_FILE)
+            keep = ("added", "placed", "placed_now", "left", "old_lost", "decision", "resolved", "seconds")
+            entry = {"at": now, "project": pid, "photos": tried, **{k: record[k] for k in keep if k in record}}
+            (MESHES / mid / incremental_mod.UNPLACED_FILE).write_text(json.dumps((tries if isinstance(tries, list) else [])[-19:] + [entry]))
+        except OSError as e:
+            log(f"keeping what it was tried with failed ({e})")
+        tiers_changed()
+        log(f"mesh {mid} stays as it was: made again from the cameras it has, it would be the same mesh")
+        tracker.skip_rest()
+        tracker.finish()
+        log("done")
+        current = has or mid
+        q("UPDATE projects SET status='done', mesh_id=? WHERE id=?", current, pid, write=True)
+        (PROJECTS / pid / MADE_FILE).unlink(missing_ok=True)
+        q("UPDATE campaign_items SET status='done', mesh_id=?, retry=0, note=NULL, updated=? WHERE project_id=? AND status IN ('failed','hidden')",
+          current, now, pid, write=True)
+        return current
+    tracker.skip_rest()
+    if has:
+        tracker.finish()
+        log(f"nothing of it is added to mesh {mid}, which stays as it is; mesh {has} stays its own")
+        q("UPDATE projects SET status='done' WHERE id=?", pid, write=True)
+        return has
+    tracker.finish("failed")
+    log(f"FAILED: none of its {plural(n, 'photo')} could be placed with mesh {mid}'s, which it adds to: there's nothing of "
+        f"it to make a mesh of, and mesh {mid} stays as it is")
+    q("UPDATE projects SET status='failed' WHERE id=?", pid, write=True)
+    return None
 
 
 def keep_timings(mid: str, pid: str, started: float, log_from: int, tracker: Tracker, remote: bool) -> None:
@@ -15250,8 +15320,12 @@ def _rebuild(cid: str, row: dict, log) -> dict:
     append_log(pid, "-- carrying on rebuilding" if resume else "-- rebuilding")
     camp = q("SELECT keep_better FROM campaigns WHERE id=?", cid, one=True) or {}
     add_to = row["mesh_id"] if row.get("redo") == "add" and row["mesh_id"] else None     # its new photos added to its mesh's model
+    had = (q("SELECT mesh_id FROM projects WHERE id=?", pid, one=True) or {}).get("mesh_id")
     made = run_reconstruct(pid, internet=True, resume=resume, keep_better=camp.get("keep_better", 1) != 0, add_to=add_to)
     p = q("SELECT status,mesh_id FROM projects WHERE id=?", pid, one=True)
+    if made and p["status"] == "done" and p["mesh_id"] == made == (add_to or had):     # unplaced_add(): nothing made
+        shutil.rmtree(PROJECTS / pid / "work", ignore_errors=True)
+        return {"status": "done", "mesh_id": made, "changed": 0, "note": UNPLACED_NOTE}
     if made and p["status"] == "done" and row["mesh_id"] and p["mesh_id"] == row["mesh_id"] != made:
         shutil.rmtree(PROJECTS / pid / "work", ignore_errors=True)
         return {"status": "done", "mesh_id": row["mesh_id"], "changed": 0, "note": "rebuilt, but that lacks too much of the mesh "
@@ -15665,9 +15739,12 @@ def _run_own_redo(camp: dict, row: dict) -> None:
                    "-- meshing it on its own: its boulder's photos, and any its photos match, couldn't be meshed together" if alone else
                    "-- meshing it on its own: its boulder's mesh hardly placed its own photos")
         had = (q("SELECT mesh_id FROM projects WHERE id=?", pid, one=True) or {}).get("mesh_id")
-        run_reconstruct(pid, internet=True, resume=resume)
+        made = run_reconstruct(pid, internet=True, resume=resume)
         p = q("SELECT status, mesh_id FROM projects WHERE id=?", pid, one=True)
-        if p["status"] == "done" and p["mesh_id"] and p["mesh_id"] != (had if alone else pooled_mesh):
+        if alone and made and p["status"] == "done" and p["mesh_id"] == had == made:     # unplaced_add(): its own mesh stays
+            shutil.rmtree(PROJECTS / pid / "work", ignore_errors=True)
+            end = {"status": "done", "mesh_id": made, "note": UNPLACED_NOTE}
+        elif p["status"] == "done" and p["mesh_id"] and p["mesh_id"] != (had if alone else pooled_mesh):
             shutil.rmtree(PROJECTS / pid / "work", ignore_errors=True)
             end = {"status": "done", "mesh_id": p["mesh_id"], "note": "meshed on its own, as its boulder's photos weren't enough to mesh together"
                    if alone else "meshed on its own too, as its boulder's mesh hardly placed its photos"}

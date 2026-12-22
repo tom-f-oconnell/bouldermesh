@@ -1395,7 +1395,7 @@ class Board:
     # -- the climb's side: what compute.RemoteExecutor does, for these machines ---------------------------------------
     def reconstruct(self, images: Path, work: Path, out_dir: Path, log, use_gpu: bool = True, internet: bool = False,
                     tracker=None, same: dict | None = None, add_to: Path | None = None, kept: Path | None = None,
-                    hold: bool = False, carry: list[str] | None = None) -> tuple[Path, bool]:
+                    hold: bool = False, carry: list[str] | None = None, skip_unplaced: bool = False) -> tuple[Path, bool]:
         """Reconstruct a project's photos on a machine that connects here: what pipeline.reconstruct does, there.
 
         Args:
@@ -1406,6 +1406,9 @@ class Board:
                 are taken as they were there (pipeline.reconstruct()'s kept), likewise.
             carry: the photos an older version of kept's mesh was made from, sent in task.json: densified alone there,
                 and what that gives carried over (pipeline.reconstruct()'s carry), by a machine whose image has it.
+            skip_unplaced: with add_to, sent as task.json's unplaced_ok: an add there that places none of its photos
+                makes nothing (pipeline.reconstruct()'s skip_unplaced), and incremental.NothingPlaced is raised here, its
+                masks taken. A machine whose image hasn't it makes the mesh again, as before.
             hold: as task()'s: its results stay kept, the job done over a restart, until let_go(out_dir), which the
                 caller calls once it has noted the mesh made (a restart before then takes the job up again).
             same: {"rules": MESH_RULES, "fingerprint": its inputs' fingerprint (meshinputs.py), or None if unknown}: the
@@ -1417,6 +1420,7 @@ class Board:
 
         Raises:
             compute.ComputeUnavailable: no machine has been in touch lately, or the one doing it went quiet.
+            incremental.NothingPlaced: as above.
         """
         project = images.parent
         files = {part: project / part for part in ("photos", "masks") if (project / part).is_dir()}
@@ -1437,7 +1441,8 @@ class Board:
             return mesh, bool(result.get("demo"))
         mapper = meshopts.given()     # an area's settings for COLMAP's mapper, sent as task.json
         args = {"internet": internet, **({"mapper": mapper} if mapper else {}), **({"kept_cameras": True} if "kept" in files and kept else {}),
-                **({"carry": list(carry)} if carry else {})}
+                **({"carry": list(carry)} if carry else {}),
+                **({"unplaced_ok": True} if skip_unplaced and "kept" in files and not kept else {})}
         most = self.most_memory()
         if most:    # for its machine to tell whether it's the biggest, before it makes the mesh coarser to fit (pipeline.py)
             args["most_memory_gb"] = round(most, 1)

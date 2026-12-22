@@ -1564,6 +1564,16 @@ def _was_added(work: Path) -> bool:
         return False
 
 
+def _placed_none(work: Path) -> dict | None:
+    """The add's record (incremental.ADD_FILE) where this placing is a mesh's model that photos were added to and none
+    of them placed (directly, or after a full solve that didn't keep its cameras: _resolve_or_add()); else None."""
+    try:
+        rec = json.loads((work / incremental.ADD_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+    return rec if isinstance(rec, dict) and rec.get("kind") == "add" and rec.get("added") and not rec.get("placed") else None
+
+
 KEPT_STEPS = ("features", "matching", "mapper", "rest", "sift-judged", "consistent", "level")   # what _use_kept() leaves done
 
 
@@ -2686,7 +2696,8 @@ def _hold_lenses(work: Path, db: Path, sparse: Path, model: Path, registered: in
 
 def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log, use_gpu: bool,
                                internet: bool = False, min_registered: int = MIN_REGISTERED, tracker: Tracker | None = None,
-                               add_to: Path | None = None, kept: Path | None = None, carry: list[str] | None = None) -> Path:
+                               add_to: Path | None = None, kept: Path | None = None, carry: list[str] | None = None,
+                               skip_unplaced: bool = False) -> Path:
     """internet=True tunes COLMAP for unordered photos from many cameras (per-image intrinsics,
     affine-shape SIFT, domain-size pooling, guided matching) - slower but far more tolerant.
 
@@ -2695,6 +2706,9 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
 
     add_to: a mesh's folder (or its kept reconstruction and features alone) to add the photos it lacks to its model,
     rather than place every photo again (_add_photos()); placed from scratch where it can't be, or a gate says so.
+    skip_unplaced: with add_to, raise incremental.NothingPlaced where its model is kept with none of the photos added
+        to it placed (_placed_none()), rather than make that mesh again from the same cameras: its caller keeps the
+        mesh it added to (server.unplaced_add()).
     kept: a mesh's folder (or its kept reconstruction alone) whose cameras are taken as they are (_use_kept()): only
     the steps from undistorting the photos on run again, and nothing of its placing is written beside the new mesh,
     which the server carries over from that mesh (server.carry_kept()).
@@ -2863,6 +2877,10 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
         _finish(work, "lenses")
     if (work / ADD_ASIDE).is_dir():     # all placed again as an add's growth asked: that, or the add, by the cameras it keeps
         model, registered = _resolve_or_add(work, sparse, model, registered, log)
+    if skip_unplaced and add_to is not None and (none := _placed_none(work)):
+        log(f"none of the {none['added']} photo(s) added to its model could be placed: what would be made is the mesh it was "
+            "added to, from the same cameras, so nothing is made")
+        raise incremental.NothingPlaced(none)
     if not _finished(work, "consistent") and model is not None:
         model, registered = _keep_consistent(db, images, sparse, work, log, tracker, model, registered, n_images,
                                              min_registered, internet)
@@ -3194,14 +3212,14 @@ def demo_relief(images: Path, out_dir: Path, log: Log, grid: int = 96) -> Path:
 # --------------------------------------------------------------------------
 def reconstruct(images: Path, work: Path, out_dir: Path, log: Log, use_gpu: bool = False,
                 internet: bool = False, tracker: Tracker | None = None, add_to: Path | None = None,
-                kept: Path | None = None, carry: list[str] | None = None) -> tuple[Path, bool]:
-    """Returns (mesh_path, is_demo). internet=True for harvested web photo collections; add_to, kept and carry as
-    reconstruct_colmap_openmvs() has them."""
+                kept: Path | None = None, carry: list[str] | None = None, skip_unplaced: bool = False) -> tuple[Path, bool]:
+    """Returns (mesh_path, is_demo). internet=True for harvested web photo collections; add_to, kept, carry and
+    skip_unplaced as reconstruct_colmap_openmvs() has them."""
     n = len([p for p in images.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png")])
     log(f"{n} photo(s) in {images}")
     if real_pipeline_ready():
         return reconstruct_colmap_openmvs(images, work, out_dir, log, use_gpu, internet=internet, tracker=tracker, add_to=add_to,
-                                          kept=kept, carry=carry), False
+                                          kept=kept, carry=carry, skip_unplaced=skip_unplaced), False
     missing = [k for k, v in tools_available().items() if not v and k != "TextureMesh"]
     log(f"COLMAP/OpenMVS not found ({', '.join(missing)} missing) - falling back to DEMO mode. "
         "Install them (see Dockerfile) for real photogrammetry.")

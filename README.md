@@ -1533,6 +1533,14 @@ model failed its check), the solve set aside. Each new mesh keeps `add.json` say
 page counts them, with the latest re-solves. In a job's timings, an add is the step *Add photos to its model*, and the
 features-to-rest steps have no time; a re-solve has both. Machines take adds from script version 29 on.
 
+An add that places none of its new photos, its model kept (no gate asked for a full solve, or the full solve didn't keep
+the mesh's cameras), makes nothing, since the mesh it would make is the one it added to (since Dec 22, 2026; before,
+the whole mesh was made again from the same cameras). That mesh stays its project's, and its `inputs.json` takes in the
+photos tried, as a mesh made of them would have, so that they don't count as new photos until more come; then all are
+tried again. `add-unplaced.json` beside it keeps its latest such tries, which the admin page counts. A capture taken to
+add to another project's mesh that places none of its photos fails, saying so. Machines on an older image make the
+mesh again, as before.
+
 A mesh is *old by data* when a newer one, made under the same rules, is of every climb it's of, and was made from photos
 it lacked (by what each was made from, `inputs.json`; where that wasn't kept, when its photos are some of the newer
 one's). It stays current, and isn't deleted, but visitors' lists of a boulder's meshes leave it out too, and editors see

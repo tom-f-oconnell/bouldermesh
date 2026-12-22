@@ -190,19 +190,31 @@ def take_results(back: Path, out_dir: Path, project: Path, result: dict) -> Path
 
     Returns:
         The mesh file its result named.
+
+    Raises:
+        incremental.NothingPlaced: an add placed none of its photos (its result's "unplaced"), so made nothing: its masks
+            are taken, and out_dir isn't made.
     """
+    if isinstance(result.get("unplaced"), dict):
+        import incremental
+        _take_masks(back, project)
+        raise incremental.NothingPlaced(result["unplaced"])
     mesh = Path(result["mesh"]).name
     if not (back / "out" / mesh).is_file():
         raise RuntimeError(f"the remote job named a mesh it didn't send back: {mesh!r}")
     out_dir.mkdir(parents=True, exist_ok=True)
     for f in (back / "out").iterdir():
         shutil.move(str(f), out_dir / f.name)
+    _take_masks(back, project)
+    return out_dir / mesh
+
+
+def _take_masks(back: Path, project: Path) -> None:
     if (back / "masks").is_dir():
         (project / "masks").mkdir(exist_ok=True)
         for f in (back / "masks").iterdir():
             if f.is_file():
                 shutil.move(str(f), project / "masks" / f.name)
-    return out_dir / mesh
 
 
 def _pipe(source: list[str], sink: list[str], jobctl) -> None:
@@ -514,9 +526,10 @@ class RemoteExecutor:
         self.pool, self.image, self.command, self.jobctl = pool, image, command, jobctl
 
     def reconstruct(self, images: Path, work: Path, out_dir: Path, log: Log, use_gpu: bool = True, internet: bool = False,
-                    tracker=None, add_to: Path | None = None, kept: Path | None = None, carry: list[str] | None = None) -> tuple[Path, bool]:
-        # add_to: nodes over SSH are sent only photos and masks, so every photo is placed there; kept, which can't be
-        # done without the mesh's cameras, isn't taken (nor carry, which goes with it)
+                    tracker=None, add_to: Path | None = None, kept: Path | None = None, carry: list[str] | None = None,
+                    skip_unplaced: bool = False) -> tuple[Path, bool]:
+        # add_to: nodes over SSH are sent only photos and masks, so every photo is placed there (and skip_unplaced never
+        # comes into it); kept, which can't be done without the mesh's cameras, isn't taken (nor carry, which goes with it)
         if kept is not None:
             raise RuntimeError("a node over SSH can't make a mesh again from its cameras as they were: it's sent only photos")
         from progress import Tracker

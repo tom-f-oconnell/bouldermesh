@@ -1685,6 +1685,24 @@ with tarfile.open(cams.input) as tar:
     assert "kept/reconstruction.tar.gz" in tar.getnames() and json.load(tar.extractfile("task.json"))["kept_cameras"] is True
 assert cams.version == 29
 board._drop(cams)
+# an add whose caller takes nothing made where none of its photos is placed: task.json says so (not for kept cameras)
+sent: list[dict] = []
+real_run = board._run
+
+
+def sent_only(kind, files, args, *a, **kw):
+    sent.append(args)
+    raise compute.ComputeUnavailable("not sent anywhere")
+
+
+board._run = sent_only
+for how, skip in (({"add_to": k / "kept"}, True), ({"add_to": k / "kept"}, False), ({"kept": k / "kept"}, True)):
+    try:
+        board.reconstruct(k / "photos", k / "work", TMP / "out-unplaced", print, skip_unplaced=skip, **how)
+    except compute.ComputeUnavailable:
+        pass
+board._run = real_run
+assert [a.get("unplaced_ok") for a in sent] == [True, None, None] and sent[2].get("kept_cameras"), sent
 print("kept cameras sent OK")
 # --- a big answer (a part of a job's input) goes a little at a time: the socket's timeout is for each write whole, and
 # 64 MB at once timed out on a link to hal's machines at 260 kB/s (Dec 3, 2026)
