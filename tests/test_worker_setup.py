@@ -359,7 +359,7 @@ fit = worker.Worker.fit_gpu
 gpu, tasks, small, said = fit(GPU, "auto", "NVIDIA GeForce GTX 1060 3GB", 3072, ())
 assert gpu == [] and tasks == worker.CPU_TASKS and small == "NVIDIA GeForce GTX 1060 3GB (3.0 GB)" and "on the CPU" in said[0], "Gerty"
 gpu, tasks, small, said = fit(GPU, "auto", "NVIDIA GeForce RTX 2060", 6144, ())
-assert gpu == GPU and tasks == ("beta", "scale", "filter", "repack", "pack", "thumb", "bowl", "texture", "texturetest", "makers", "bake", "clean", "tiles", "detail", "gymlook") and small is None, tasks
+assert gpu == GPU and tasks == ("beta", "scale", "filter", "repack", "pack", "thumb", "bowl", "texture", "texturetest", "makers", "bake", "clean", "tiles", "detail", "gymlook", "delight") and small is None, tasks
 assert said == ["NVIDIA GeForce RTX 2060 (6.0 GB in all) can't hold reconstruct (7.4 GB), splat (7.8 GB), abtest (7.4 GB), body (6.8 GB): "
                 "not taking those"], said
 gpu, tasks, _, said = fit(GPU, "auto", "NVIDIA GeForce RTX 2070", 8192, ())
@@ -378,6 +378,59 @@ assert fit(GPU, "all", None, None, ()) == (GPU, worker.TASKS, None, []), "--gpu 
 assert fit([], "auto", None, None, ()) == ([], worker.CPU_TASKS, None, []), "no GPU"
 assert fit([], "none", None, None, ("filter",)) == ([], ("filter",), None, [])
 print("fitting the GPU OK")
+
+# --- room for the model that takes the photos' light out of textures is asked of that kind of job alone: a machine
+# without it goes on with all else, as it did before that kind was, and takes that kind once there's room, or the model's there
+assert worker.MODELS_GB == 8.3 and worker.LIGHT_MODEL_GB == 1.9, "no more room asked of a machine for its other jobs than before"
+with tempfile.TemporaryDirectory() as tmp:
+    class Roomy(worker.Worker):
+        def __init__(self, tasks, need_gb=None):
+            self.home, self.tasks, self.native, self.meshes = pathlib.Path(tmp), tasks, None, "reconstruct" in tasks
+            self.args = argparse.Namespace(need_gb=need_gb, data=None)
+
+    real = worker.free_gb, worker.tree_size
+    free, models = [0.0], [0]
+    worker.free_gb, worker.tree_size = (lambda path: free[0]), (lambda path: models[0])
+    try:
+        r, less = Roomy(worker.TASKS), tuple(t for t in worker.TASKS if t != "delight")
+        free[0] = 14.3 + 1.9
+        assert r.data_need() == (6 + 8.3, 0.0) and r.data_room() is None and r.light_short() is None and r.tasks_now() == worker.TASKS
+        free[0] = 14.3 + 1.8        # room for all else, and not for its model as well
+        assert r.data_room() is None and "its model needs 1.9 GB there beyond the 14.3 GB kept for other jobs" in r.light_short(), r.light_short()
+        assert r.tasks_now() == less, "that kind alone isn't taken"
+        free[0] = 14.0
+        assert "jobs need about 14.3 GB" in r.data_room() and "8.3 GB of models" in r.data_room(), r.data_room()
+        models[0], free[0] = int(8.4 * worker.GB), 6.0      # its other models here: 6 GB for two climbs, as before
+        assert r.data_room() is None and r.tasks_now() == less
+        free[0] = 7.9
+        assert r.light_short() is None and r.tasks_now() == worker.TASKS, "room for it now: taken from its next ask"
+        # the model downloaded: taken whatever room is left, and its size isn't counted as the other models'
+        unet = pathlib.Path(tmp, "data", "cache", "models", *worker.LIGHT_MODEL, "08c3930b", "unet")
+        assert not r.light_here()
+        unet.mkdir(parents=True)
+        assert not r.light_here(), "not while its download hasn't finished"
+        (unet / "diffusion_pytorch_model.fp16.safetensors").write_bytes(b"")
+        models[0], free[0] = int(10.3 * worker.GB), 6.0
+        assert r.light_here() and r.light_short() is None and r.tasks_now() == worker.TASKS
+        need, have = r.data_need()
+        assert need == 6.0 and abs(have - 8.4) < 1e-6 and r.data_room() is None, (need, have)
+        models[0] = int(1.9 * worker.GB)        # only it here: the others are still to come
+        assert abs(r.data_need()[0] - 14.3) < 1e-6, r.data_need()
+        shutil.rmtree(pathlib.Path(tmp, "data"))
+        # one that meshes nothing; one given its room by hand; one that never takes that kind
+        models[0], free[0], light = 0, 3.8, Roomy(("beta", "delight"))
+        assert light.data_need()[0] == worker.LIGHT_GB and light.data_room() is None and light.tasks_now() == ("beta",)
+        free[0] = 3.9
+        assert light.tasks_now() == ("beta", "delight")
+        free[0], given = 21.0, Roomy(worker.TASKS, need_gb=20.0)
+        assert given.data_room() is None and given.tasks_now() == less
+        free[0] = 21.9
+        assert given.tasks_now() == worker.TASKS
+        free[0], cpu = 2.0, Roomy(worker.CPU_TASKS)
+        assert cpu.light_short() is None and cpu.tasks_now() == worker.CPU_TASKS and cpu.data_room() is None
+    finally:
+        worker.free_gb, worker.tree_size = real
+print("room for the light model OK")
 
 # --- at boot, a driver that doesn't answer yet is waited for; long after, or with no NVIDIA GPU there, it isn't
 real = (worker.quiet, worker.since_boot, worker.nvidia_hardware, worker.shutil.which, worker.log)

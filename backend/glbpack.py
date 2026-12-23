@@ -372,20 +372,22 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def decoded(copy: Path, timeout: float = 600):
+def decoded(copy: Path, timeout: float = 600, uvs: bool = False):
     """A packed copy's vertices and triangles (numpy float32 (n, 3), uint32 (m, 3)), as one mesh in its primitives'
-    order: face k is the k-th of its faces.bin. Python can't read their meshopt compression; glbpack.mjs --decode can."""
+    order: face k is the k-th of its faces.bin. Python can't read their meshopt compression; glbpack.mjs --decode can.
+    With uvs, its vertices' texture coordinates too (float32 (n, 2); zeros for a primitive with none)."""
     import numpy as np
     import tempfile
     cmd = runtime()
     if not cmd:
         raise RuntimeError("reading packed copies needs node or deno")
     with tempfile.TemporaryDirectory(prefix="glbdecode-") as tmp:
-        vf, ff = Path(tmp) / "p.f32", Path(tmp) / "f.u32"
-        r = _run([*cmd, "--decode", str(copy), str(vf), str(ff)], timeout)
+        vf, ff, uf = Path(tmp) / "p.f32", Path(tmp) / "f.u32", Path(tmp) / "uv.f32"
+        r = _run([*cmd, "--decode", str(copy), str(vf), str(ff), *([str(uf)] if uvs else [])], timeout)
         if r.returncode:
             raise RuntimeError((r.stderr.strip().splitlines() or [f"exit status {r.returncode}"])[-1])
-        return np.fromfile(vf, "<f4").reshape(-1, 3), np.fromfile(ff, "<u4").reshape(-1, 3)
+        got = np.fromfile(vf, "<f4").reshape(-1, 3), np.fromfile(ff, "<u4").reshape(-1, 3)
+        return (*got, np.fromfile(uf, "<f4").reshape(-1, 2)) if uvs else got
 
 
 def simplified(src: Path, dst: Path, faces: int, timeout: float = 900) -> dict:

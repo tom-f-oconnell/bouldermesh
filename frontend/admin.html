@@ -619,6 +619,9 @@
       <div><label>Splats drawing their held-back frames worse than this many dB are shown to you alone <small>(0: all shown)</small></label><input type="number" id="splat-psnr" min="0" max="50" step="0.5"></div></div>
     <label class="choice"><input type="checkbox" id="splats-no-walk"> Show splats made without a scenery walk too <small>(panoramas and backdrops show either way)</small></label>
     <div class="note" id="splats-note"></div>
+    <label>The 3D view's Sun offers "Relit" to <small>(a mesh's photos' colours with their own sun and shade taken out, lit by the sun set there instead; no texture is changed, and it's made on a machine with a GPU the first time someone picks it for a mesh)</small></label>
+    <select id="relit-to" style="width:auto"><option value="off">Nobody</option><option value="editors">Editors</option><option value="all">Everybody</option></select>
+    <div class="note" id="relit-note"></div>
     <label>The iPhone app's TestFlight public link <small>(https://testflight.apple.com/join/…; shown only to accounts, and to whoever opens an invite; empty: none)</small></label><input type="text" id="testflight-url" maxlength="100" placeholder="https://testflight.apple.com/join/…">
     <label>The "?" tab's Donate button goes to <small>(an https:// address; empty: no button)</small></label><input type="text" id="donate-url" maxlength="300" placeholder="https://…">
     <div class="note">Then the rest of it comes, with a sharper texture. A copy is made only for a mesh with at least twice as
@@ -1128,6 +1131,8 @@ function render(s){
   if (document.activeElement !== $('#repack-faces')) $('#repack-faces').value = v['viewer.repack_faces'];
   $('#pack-note').textContent = packNote(s.packing);
   $('#skyline-auto').checked = v['facing.skyline']; $('#skyline-note').textContent = skylineNote(s.skyline);
+  if (document.activeElement !== $('#relit-to')) $('#relit-to').value = v['viewer.relit'];
+  $('#relit-note').textContent = relitNote(s.relit);
   $('#rest-note').textContent = s.rest_waiting ? `${s.rest_waiting} boulder${s.rest_waiting === 1 ? "'s mesh has" : "s' meshes have"} some to mesh` : 'none waiting';
   $('#rest-all').disabled = !s.rest_waiting;
   $('#remesh-note').textContent = s.untied_meshes ? `${s.untied_meshes} boulder${s.untied_meshes === 1 ? "'s mesh" : "s' meshes"}` : 'none';
@@ -1441,6 +1446,13 @@ function betaAgainNote(a) {
   const waiting = a.queued ? `${a.queued} mesh${a.queued === 1 ? '' : 'es'} queued or waiting for videos from the backup` : 'none queued now';
   const left = a.left ? `${a.left} of the ${a.total} videos there were when the server started are in ${a.meshes} mesh${a.meshes === 1 ? '' : 'es'} still to queue` : `all ${a.total} videos there were when the server started are queued or done`;
   return `${left}; ${waiting}. They go behind every mesh that has no beta yet. Most are in the backup: they're asked back as the disk has room above its floor, and go back once looked at, so this takes as many nights as the room is small.` + (a.on ? '' : ' Off now: none is queued or asked back.');
+}
+function relitNote(k){
+  if (!k) return '';
+  let text = k.able ? `${k.able} machine${k.able === 1 ? '' : 's'} connected now can make them.` : 'No machine connected now can make them: it takes a GPU of 6 GB or more, 1.9 GB of room for the model beyond what the machine keeps for its other jobs, and the machines\' script and image from this version on.';
+  if (k.now) text += ` Making ${k.now.name || 'a mesh'}'s (${k.now.frac != null ? `${Math.round(100 * k.now.frac)}%, ` : ''}${k.now.seconds} s so far)${k.waiting ? `, ${k.waiting} more waiting` : ''}.`;
+  else if (k.waiting) text += ` ${k.waiting} waiting.`;
+  return text + ' About a minute or two of a GPU each, and a few MB kept beside its copies; the model (Marigold-IID-Lighting, 1.9 GB) comes to each machine from Hugging Face the first time.';
 }
 function skylineNote(k){
   if (!k || !k.total) return '';
@@ -2021,6 +2033,7 @@ $('#yt-research').onclick = async () => { try { msg((await call('/api/admin/acti
 $('#wide-retry').onchange = () => save({ 'youtube.wide_retry': $('#wide-retry').checked });
 $('#rest-all').onclick = async () => { try { msg((await call('/api/admin/actions/rest', {})).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); } };
 $('#splats-no-walk').onchange = () => save({ 'viewer.splats_no_walk': $('#splats-no-walk').checked });
+$('#relit-to').onchange = () => save({ 'viewer.relit': $('#relit-to').value });
 $('#splat-clear').onchange = () => save({ 'viewer.splat_clear_ground': +$('#splat-clear').value });
 $('#splat-psnr').onchange = () => save({ 'viewer.splat_min_psnr': +$('#splat-psnr').value });
 $('#map-km').onchange = () => save({ 'site.map_km': +$('#map-km').value });

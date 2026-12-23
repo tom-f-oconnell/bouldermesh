@@ -83,6 +83,9 @@ DEFAULTS = {
     # who asks for it in the viewer; 0: all shown. The Crack's best re-fit drew 19-21 dB, soft and still shards past the rock
     "viewer.splat_min_psnr": 20.0,
     "viewer.splats_no_walk": True,         # show splats fitted with no frames of a capture's scenery walk too
+    # whom the 3D view's Sun mode offers "Relit" to: its photos' colours with their own sun and shade taken out
+    # (delight.py), made on a machine with a GPU the first time it's picked for a mesh: off | editors | all
+    "viewer.relit": "off",
     # each new mesh made here with at least this many faces has its textures packed tighter (texrepack.py), on machines
     # that connect here: about a quarter less of a phone's graphics memory on the biggest, and grouped by place, which
     # tiles need (tiles.py: phones load every face of what's in view); 0: none. 300k since Dec 5, 2026 (was 2M)
@@ -199,7 +202,7 @@ CHOICES = {"compute.provider": ("none", "ssh", "aws", "pull"), "site.textures": 
            "site.sources": ("all", "link", "permitted"), "youtube.via": ("here", "volunteers_when_refused", "volunteers"),
            "volunteers.yt_dlp": ("nightly", "stable"),
            "areas.meshes": ("boulders", "climbs"), "mesh.mapper": ("global", "incremental"), "relevance.matcher": ("brute", "flann"), "leaderboard.names": ("new", "all", "none"),
-           "beta.names": ("uploader", "title")}
+           "beta.names": ("uploader", "title"), "viewer.relit": ("off", "editors", "all")}
 LIMITS = {"users.quota_mb": (0, 1_000_000), "site.map_km": (0.05, 2000), "gyms.radius_m": (20, 5000), "boulders.placed_percent": (0, 100), "beta.parallel": (1, 16), "beta.minutes": (1, 600), "viewer.preview_faces": (0, 5_000_000), "viewer.splat_clear_ground": (0, 10), "viewer.splat_min_psnr": (0, 50), "viewer.repack_faces": (0, 100_000_000), "storage.cap_gb": (0, 100000), "storage.warn_percent": (0, 50), "storage.warn_gb": (0, 100000), "storage.system_cap_gb": (0, 100000), "storage.system_warn_gb": (0, 100000), "storage.system_floor_gb": (1, 100000), "storage.offload_percent": (0, 100), "storage.stopped_days": (0, 365), "compute.local_workers": (0, 4), "compute.processing_cores": (1, os.cpu_count() or 1), "compute.remote_workers": (0, 16), "compute.idle_minutes": (1, 240),
           "compute.aws.volume_gb": (30, 2000), "compute.aws.max_machines": (1, 64), "compute.aws.quota_standard_spot": (0, 100_000),
           "compute.aws.quota_standard_ondemand": (0, 100_000), "compute.aws.quota_g_spot": (0, 100_000), "compute.vast.max_price": (0.01, 20), "compute.vast.min_gpu_gb": (8, 200),

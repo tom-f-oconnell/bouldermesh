@@ -30,9 +30,11 @@ identical runs, so anything from one or two seeds is only suggestive.
 - [Texture tests and machines kept for them](#texture-tests-and-machines-kept-for-them)
 - [Restarting without refusing visitors](#restarting-without-refusing-visitors)
 - [What a restart does to machines' jobs](#what-a-restart-does-to-machines-jobs)
+- [Machines that can't run their jobs (`pullwork.Board._gave_back()`, `_trouble()`; Dec 23, 2026)](#machines-that-cant-run-their-jobs-pullworkboard_gave_back-_trouble-dec-23-2026)
 - [Work in the background (`backend/background.py`)](#work-in-the-background-backendbackgroundpy)
 - [Placing meshes together (`backend/heading.py`, the viewer's Nearby)](#placing-meshes-together-backendheadingpy-the-viewers-nearby)
 - [Where the sun reaches (`backend/sunbake.py`, the viewer's Sun)](#where-the-sun-reaches-backendsunbakepy-the-viewers-sun)
+- [The photos' light taken out (`backend/delight.py`, the viewer's Relit)](#the-photos-light-taken-out-backenddelightpy-the-viewers-relit)
 - [Which way is down (`backend/orientation.py`)](#which-way-is-down-backendorientationpy)
 - [Depth maps on the GPU (not the default yet)](#depth-maps-on-the-gpu-not-the-default-yet)
 - [The global mapper (`backend/pipeline.py`, `MAPPER`)](#the-global-mapper-backendpipelinepy-mapper)
@@ -1322,8 +1324,8 @@ time, and again when the copy or the cleanup changes. Uploads (no known up) and 
 mesh that its surface looks itself up in, as Coverage does, so whichever copy or tiles are drawn are lit the same.
 Each point's light now (the share of the sun reaching it, and how much open sky it sees) is a small texture written
 again as the time moves. The rock is drawn plain, lit by that sun and sky alone, because its photos' own sun and
-shadows are in its texture; *Photo* puts the texture under the same light, shadows and all. Taking the photos' light
-out of the texture is not done: for a capture, whose photos have times, this same bake says where their shadows fell.
+shadows are in its texture; *Photo* puts the texture under the same light, shadows and all. *Relit*, where it's
+offered, draws the texture with the photos' own light taken out (the next section).
 
 **How sure.** The sun's bearing moves 8-17° an hour for most of the day here, so a facing 5° off is 20-40 minutes
 off for when a wall gains or loses the sun. `heading.sd()` gives a rough figure for each source (5° for a skyline,
@@ -1331,6 +1333,148 @@ several agreeing compasses or a facing set by hand, 25° for one photo's compass
 shadow's edge is spread over that range of bearings, so what's shown as half lit is what may or may not be. A slider
 tries other facings. Not counted at all: trees, neighbouring rocks, and the far horizon (`skyline.py` has it, for
 later), which matter most early and late.
+
+## The photos' light taken out (`backend/delight.py`, the viewer's Relit)
+
+Sun's *Photo* lights a texture twice: the sun and shade its photos were taken in are in it, and a shadow stays where
+the camera saw it while the viewer's sun moves. *Relit* draws the texture as it would be in full light instead, under
+the viewer's sun alone. No texture is changed: what's made is a second picture of each texture image the viewer
+shows, kept beside the mesh's copies (`packed/delit/`), which only Sun mode draws. The setting `viewer.relit` says
+who's offered it: nobody (the default), editors, or everybody.
+
+**What there is to take out.** Two lights, the sun's and the sky's, and what the ground throws back. How deep a
+shadow is varies a great deal: Pillbox's Joshua tree shadows are 0.32 of the lit rock beside them and a little bluer
+(blue against green 1.3 times), Unnamed V0's at golden hour 0.078 (13 times darker) and much bluer (blue 2.5 times
+against its luminance). A shadow's soft edge isn't a mix of the two in colour either: it's redder than one.
+
+**The model, and what's taken from it.** The mesh is drawn from up to 24 views (8 to 13 for the test meshes: its
+photos' cameras and rings round it, chosen for how much of its texture each adds), 1536 px each. A single-image
+model, Marigold-IID-Lighting (768 px, 4 steps), says what light each view's surface was in. Only the luminance of
+its shading is used: its levels are right, its colours aren't to be relied on, and its edges are soft.
+
+So where its shading changes fast (0.025-0.06 log a pixel: the edge of a shadow), the view's own steps are taken as
+the light's, and the whole put together again from its steps (a screened Poisson solve, held to the model's levels
+beyond 60 px). Sharpening the model's edges by a guided filter instead took the rock's contrast out with the
+shade's.
+
+**The light's colour** is read where a cast shadow crosses a flat face, the one place a step in colour is the
+light's and not the rock's. Lit pixels are pinned to no change (after an opening of 7 px, as lit specks inside a
+shadow zeroed what was round them), and the shade takes its colour against the nearest lit rock. From all views
+comes a curve of colour by how dark and which way a surface faces (down, sideways, up), which carries it to shade
+with no such edge of its own.
+
+Only light bluer than the sun's is corrected (`skyward()`). Hero Roof's shade read as warmer (red +0.25, blue -0.36,
+log), and correcting that washed its orange rock grey: shade lit off sunlit ground can't be told from warmer rock.
+So Pillbox's upper block, lit from the slab below it, keeps orange patches.
+
+**Merging.** Each view's level is shifted to agree with the rest's, a view counting less where it's far from them.
+Texels no view saw (0.2% of Unnamed V0's) take the light of the nearest seen. Full light is the level 90% of the
+surface is under, and a texel's gain what takes it there, between 0.6 and 16. Where the photos were all but black
+the gain is held down by their blurred brightness: held down texel by texel it doubled the contrast, and drew
+squiggles in Tour de France's alcove.
+
+**A second picture, not gains.** It was first built as a map of gains for each texture, at a reduced size, which the
+shader multiplied the texture by. Colour and gain each interpolated and then multiplied overshoot where a lit texel
+meets a shaded one, by up to 1.9 times, and the lit lip of a dark crack was a dotted white line in a far view.
+Tiles' and baked copies' own textures needed the gains carried over to their layouts as well, sampled a second time.
+
+Now each texture has its delit picture, half its brightness in full light (so what full light makes brighter than
+white still fits), at the texture's own size or 2048 a side where it's larger, and at each smaller size the viewer
+shows it (256, 512, 1024, sized as `texcopies.py` sizes its copies). Each picture's texels read their light from the
+views at their own place on the mesh. The graphics card filters it as one picture, and what's drawn is right at any
+distance.
+
+**Finer than the views (`finer()`).** A view's pixel is coarser than a texel, and one that mixes a crack's lit lip
+with its dark inside gives both the light between: the lip came out raised with the shade. A texel clearly brighter
+than the view made of where it is (0.25-0.6 log), within 3 view pixels of where the light steps, is counted as in
+that much more light. Of Pillbox's bright texels within two of a dark one, 14-17% were drawn brighter than white
+before, and 1.8-2.0% after.
+
+Only brighter texels: doing the same for darker ones (as in less light) raised dark pits 7 times where it had been
+2.2, turned them orange, and moved 3-7% of all texels' gains by a quarter or more. A darker texel may be dark rock
+as easily as shade. Correcting it in the texture's own layout instead (each texel's gain the mean of those near it
+and like it in brightness) changed 1% of texels by more than 0.1 log: the views' falloff across an edge is 5-10
+texels, further than it reached.
+
+**Smaller pictures under sharper textures.** Where the delit picture is the coarser (its next size hasn't come, or
+there's no room for it), the shader keeps what the texture has that its own copy at the picture's size hasn't, but
+only to a halving or so. An atlas is small pieces from all over the rock, and half of it or more (50-57% in the
+test meshes) is padding or pieces that aren't shown: a few halvings down, neighbours that have nothing to do with
+each other are mixed, and a picture at 256 under a texture at 2048 drew the rock in blotches the size of its
+pieces. Past a halving the picture is drawn alone, soft till a sharper one comes.
+
+**Faces no photo saw.** OpenMVS points them all at one grey pixel, so they have no area in the texture (1.6% of
+Unnamed V0's faces, 0.1% of Hero Roof's), and a baked copy's texels on them are that grey (2.8% of V0's preview
+atlas). Raised with the shade round them they were a pale yellow rim along the low-detail copy's edges. They're
+found from the mesh, among all its faces (a copy is baked from those the cleanup hides too: looked up among shown
+faces only, 9% of the grey was still raised), and left as they are. Telling them by their flat grey was tried and
+dropped: a gym's wall can be that.
+
+**Made on machines**, as the `delight` task (a GPU of 6 GB or more; not Macs running natively), the first time
+someone it's offered to picks Relit for a mesh, as the sun's bake is made on first use: 20 meshes wait at most. The
+machines' image has no OpenGL, so the mesh is drawn by torch. The pictures are 4-11 MB a mesh, and are made again
+when its file, its tiles, its baked copies or the pieces its cleanup hides change (the views are of what's shown).
+
+| Mesh | Faces | Textures | Views | Time | Memory |
+|---|---|---|---|---|---|
+| Unnamed V0 | 0.4M | 2 (one a baked copy's) | 13 | 80 s | 5.1 GB |
+| Behind the Boil | 0.8M | 2 | 10 | 63 s | 4.7 GB |
+| Pillbox | 1.3M | 24 (21 of them its tiles') | 8 | 102 s | 4.6 GB |
+| Hero Roof | 1.8M | 5 | 12 | 94 s | 5.2 GB |
+| Hero Roof, each face cut in four | 7.6M | 5 | 22 | 123 s | 6.2 GB |
+
+On hal's 3090 while others used it too, most of it the model (3-5 s a view, with drawing the view). torch held
+5.3 GB of the GPU at most. A machine is asked for 5.5 GB of memory free and 250 bytes a face.
+
+The model is run by its UNet and VAE alone (`diffusers`, 25 MB more in the image), with the embedding of its empty
+prompt kept in the repo, so neither `transformers` nor its text encoder is needed. Its licence is CreativeML Open
+RAIL++-M: commercial use is allowed, with restrictions on use.
+
+Each machine fetches 1.9 GB of weights once. The machines' script asks room for them of this kind of job alone: a
+machine without that much free beyond what it keeps for its other jobs doesn't take the kind, and goes on with the
+rest. Asked of every job, as the other models' room is, it would have stopped a machine short of it from meshing,
+for a look that's off until it's turned on.
+
+Not made for meshes without Sun mode (uploads, gyms), those shown with textures from only photos free to copy, nor
+those with over 120 texture images or 12M faces. What a machine sends back is checked before it's put in place: its
+files' names, that they're JPEGs, that they're of the textures asked for with each one's size, and that the mesh
+hasn't changed meanwhile.
+
+**When they can't be made.** A machine whose GPU isn't to be had, whose image hasn't the model's code, or whose GPU
+runs out of memory part-way (others use hal's) hands the job back for another machine. With none to take it, whoever
+asked is told to try again in a few minutes. Any other failure is counted as the mesh's own, though a passing one
+(the model's download, a full disk) can't be told from that: it's tried again when asked for, after 10 minutes, then
+an hour, then a day each time.
+
+What costs less than the whole: cameras kept without their lens (the first meshes', before November 2026) aren't
+looked from, and the rings round the mesh are. A tile's or a copy's texture that can't be read has no picture, nor
+has an image none of whose shown faces is drawn with; those are drawn as Photo has them.
+
+The server's thread that waits on the machine has a job control of its own (`use_control()`), as beta's threads
+have. The one that threads share unless given their own is the first worker's, and a job stopped there by hand
+raises `Cancelled` in any of them that's waiting on a machine, which no `except Exception` catches.
+
+**In the viewer** (`frontend/sun.js`). Each material follows its texture as the page swaps it for sharper or smaller
+ones, and draws with the delit picture nearest its size (`delitPlan()`). Relit about doubles what shown textures hold
+of graphics memory, so its pictures may hold a quarter of the tab's room, tiles' textures 75% of theirs while it
+does, and all of them go when the tab is hidden. Where they don't all fit at full size, only what's shown has one,
+then all halve from 1024 down. A picture nothing has wanted for 5 s goes (a minute, with another look picked), counted
+to the last frame drawn: counted by the clock, a hold's pop-up over the view cost every picture, fetched again as it
+closed.
+
+A texture shown past 2048 keeps its own detail over its picture at 2048, by the halving rule above. Of the site's 846
+meshes in December 2026, 59% have no texture image over 2048 a side, 91% none over 2896 (half a halving), and none
+over 5400, where the picture would be drawn alone. Pictures at 4096 would hold four times the graphics memory.
+
+**What's left of the shadows.** Faint outlines along some old edges, and grainier rock where a shadow was raised a
+lot: there's only noise to raise in a deep one. The inside of a deep shadow keeps some blue or green, as it's bluer
+than near its edge, where the colour is read. Warm shade stays warm, by design. Dark pits stay dark. Poor textures'
+dark recesses (Tour de France's alcove, from web video) are raised from mush and look it.
+
+**Not tried.** For a capture, whose photos have times, the sun's bake says where their shadows fell, which could
+check the model's edges or stand in for it; most meshes are from web photos and video, which have none. Other
+models that could go in its place: RGB↔X, Hunyuan3D-2's delighting, Careaga and Aksoy's Intrinsic (an academic
+licence), and Olbedo and DANTE-W, made for outdoor scenes, whose weights or licences weren't clear in December 2026.
 
 ## Which way is down (`backend/orientation.py`)
 

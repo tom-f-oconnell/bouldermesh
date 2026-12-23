@@ -434,6 +434,12 @@ RUN pip install --no-cache-dir --break-system-packages pytorch-lightning==2.6.6 
  && mv /opt/sam-3d-body-b5c765a0d89d789985e186d396315e7590887b94 /opt/sam-3d-body \
  && test -f /opt/sam-3d-body/LICENSE \
  && python3 -c "import sys; sys.path.insert(0, '/opt/sam-3d-body'); from sam_3d_body import SAM3DBodyEstimator, load_sam_3d_body; import scipy.optimize, scipy.spatial, scipy.spatial.transform"
+# diffusers: Marigold-IID-Lighting's UNet and VAE, for the photos' own light taken out of textures (backend/delight.py:
+# the viewer's Sun, "Relit"). Its weights (1.9 GB, CreativeML Open RAIL++-M) come from Hugging Face into the models cache
+# when first needed; neither transformers nor its text encoder is (delight.py has why). Of what it depends on, only
+# importlib_metadata, lazy-importer and zipp aren't here already: Ubuntu's numpy and Pillow stay, which is checked.
+RUN pip install --no-cache-dir --break-system-packages diffusers==0.43.0 \
+ && python3 -c "from diffusers import AutoencoderKL, DDIMScheduler, UNet2DConditionModel; import diffusers, numpy, PIL; ours = '/usr/lib/python3/dist-packages/'; assert numpy.__file__.startswith(ours) and PIL.__file__.startswith(ours), (numpy.__file__, PIL.__file__); print('diffusers', diffusers.__version__)"
 
 WORKDIR /app
 COPY backend ./backend

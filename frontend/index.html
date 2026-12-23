@@ -5324,15 +5324,28 @@ const coverShown = () => coverBy === 'dense' && !cover?.dense ? 'views' : coverB
 // of the sky. All of it is frontend/sun.js, fetched when the mode's first chosen (so not there in the apps' offline copy
 // of this page, where it says so); like Coverage it isn't kept for the next visit, as a mesh's first costs the server its bake.
 // Raise the ?v= below with each change to sun.js: browsers keep it an hour otherwise.
-let sunMode = null, sunAsked = false;
+// Its "Relit" draws each texture in view with a second picture of it (its photos' own light taken out), which hold
+// graphics memory as textures do: a quarter of this tab's room at most (relitRoom(); smaller pictures past that), which
+// a mesh in tiles makes room for while there are any (tileRoom()), and one that isn't has only what its own detail
+// leaves. They're counted in what the tab holds (heldNow()), and let go with its detail when it's hidden (releaseDetail()).
+let sunMode = null, sunAsked = false, relitHad = false;
+function relitRoom(){
+  const b = roomLess(Math.min(gpuBudget(), deviceMemoryRoom()));
+  return tiling ? b / 4 : Math.min(b / 4, Math.max(b - (detailLoad?.gpu || 0), 0));
+}
+function relitHeld(){       // (sun.js, as its pictures come and go)
+  sayHeld();
+  const has = !!sunMode?.held();
+  if (has !== relitHad) { relitHad = has; if (tiling) chooseTiles(); }
+}
 function wantSun(){
   const on = viewMode === 'sun' && !thumbMode && !cmp && !!shownMesh && current?.userData.meshId === shownMesh;
   if (on && !sunMode) {
     if (!sunAsked) {
       sunAsked = true;
-      import('/static/sun.js?v=1').then(m => {
+      import('/static/sun.js?v=2').then(m => {
         sunMode = m.init({ THREE, scene, el: $('#vsun'), token: () => token, woke, seeThrough, esc, meshNode, current: () => current, refresh: applyWire,
-          plainBacks: o => !seeThroughOn && backs.some(b => b.of === o),
+          plainBacks: o => !seeThroughOn && backs.some(b => b.of === o), room: relitRoom, held: relitHeld,
           mesh: () => (shownMesh && current?.userData.meshId === shownMesh ? { id: shownMesh } : null) });
         applyWire();
       }).catch(() => { sunAsked = false; toast("Sun needs the site: it couldn't be fetched"); if (viewMode === 'sun') { viewMode = 'surface'; applyWire(); } });
@@ -6262,7 +6275,17 @@ function gltfLoader(side, shapeOnly = false){
     loadingUpdate?.({ texture: true });     // its texture files follow the model's
     return withTexToken(side ? `${u}?max=${REGION_URI.test(u) ? Math.min(side, REGION_FIRST) : side}` : u);
   });
-  return new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder);    // for the copies packed for viewing
+  // (the decoder: for the copies packed for viewing.) Each texture is told the file its image is, as its glTF has it
+  // (userData.uri: its own name may be the image's, or just "texture"), which copies made of it keep (a sharper one, a
+  // tile's): what Sun mode's Relit finds a texture's delit picture by (sun.js)
+  return new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder).register(parser => ({ name: 'BM_image_uri', afterRoot(){
+    const { images = [], textures = [] } = parser.json;
+    for (const [t, at] of parser.associations) {
+      const uri = t.isTexture && images[textures[at.textures]?.source]?.uri;
+      if (uri && !uri.startsWith('data:')) t.userData.uri = uri;
+    }
+    return null;
+  } }));
 }
 const loadGltf = (url, side) => gltfLoader(side).loadAsync(url, ev => loadingUpdate?.(ev));
 // GLTFLoader only logs a texture it can't load, and leaves it off the material
@@ -6704,7 +6727,7 @@ const openTabs = () => typeof BroadcastChannel !== 'undefined' ? new BroadcastCh
 let tabsChannel = openTabs();
 const otherTabs = new Map();        // page → {tab, gpu, hidden, rel, at, lost}: as each last said (rel: let go already)
 let glLost = false, lostHeld = 0;   // this page's view was lost (with lostHeld in it): it holds nothing and learns nothing more
-const heldNow = () => glLost ? 0 : detailLoad?.gpu || 0;
+const heldNow = () => glLost ? 0 : (detailLoad?.gpu || 0) + (sunMode?.held() || 0);
 // A page in view says again every TABS_AGAIN_MS; one not heard from for three of those has gone (crashed, as one closed
 // says so). A hidden one may be frozen (Chrome freezes background tabs) and still hold what it said, so it's kept longer.
 const TABS_AGAIN_MS = 30e3, TABS_HIDDEN_MS = 30 * 60e3;
@@ -6918,6 +6941,7 @@ function releaseDetail(why){
   clearTimeout(releaseTimer); releaseTimer = 0;
   const d = detailLoad;
   if (!document.hidden || !d || d.released || glLost) return;
+  sunMode?.release();
   if (tiling?.d === d) releaseTiles(tiling);
   else if (d.firstLod && d.lod !== d.firstLod && !d.fetching && !(pieces?.id === d.id && pieces.editing)) dropToFirst(d);
   else if (regions?.d === d) { regions.away = true; sharpenRegions(); }
@@ -7844,7 +7868,8 @@ function dropTile(n){
     backs = backs.filter(b => { if (!mine.has(b.of)) return true; for (const m of b.meshes) scene.remove(m); return false; });
     for (const m of tiling?.maps.values() || []) for (const o of mine) m.users.delete(o);
     n.group.parent?.remove(n.group);
-    n.group.traverse(o => { if (o.isMesh) { o.geometry.dispose(); if (o.material?.map && !o.userData.shared) o.material.map.dispose(); o.material?.dispose();
+    n.group.traverse(o => { if (o.isMesh) { const own = (o.userData.surface || o.material)?.map;     // (its own material's, whichever view mode's is in its place)
+                                            o.geometry.dispose(); if (own && !o.userData.shared) own.dispose(); o.material?.dispose();
                                             o.userData.surface?.dispose(); o.userData.sunMat?.dispose(); o.userData.coverMat?.dispose(); }
                             if (o.isLineSegments) { o.geometry.dispose(); } });
     if (tiling) tiling.stats.dropped++;
@@ -7935,8 +7960,8 @@ function deviceMemoryRoom(){
   const gb = navigator.deviceMemory || 8;
   return gb * 1e9 * 0.25;
 }
-// (less what the site's other tabs hold: gpuRoom())
-const tileRoom = () => roomLess(Math.min(gpuBudget(), deviceMemoryRoom()));
+// (less what the site's other tabs hold: gpuRoom(); and the quarter Sun's Relit may have, while it has pictures: relitRoom())
+const tileRoom = () => roomLess(Math.min(gpuBudget(), deviceMemoryRoom())) * (sunMode?.held() ? .75 : 1);
 // Graphics memory the tiles hold now: their faces and own textures, and the leaves' shared textures
 const tileHeld = st => [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.gpu : 0), 0)
   + [...st.maps.values()].reduce((t, m) => t + (m.side ? heldAt(m, m.side) : 0), 0);
@@ -8395,6 +8420,7 @@ function leafTextures(st, cut){
 // A tile's texture's image let go in the page once it's on the graphics card (a lost view isn't restored: the page is
 // reloaded), where it took as much again as its count (an ImageBitmap's pixels)
 function keepOnCard(t, image){
+  t.userData.dims = [image.width, image.height];      // (its size, for what's drawn by it after: an image let go says 0)
   if (typeof ImageBitmap !== 'undefined' && image instanceof ImageBitmap) t.onUpdate = () => { image.close(); t.onUpdate = null; };
 }
 async function tileMapSide(st, m, side){
@@ -8411,8 +8437,8 @@ async function tileMapSide(st, m, side){
     t.addEventListener('dispose', () => { image.close?.(); if (url) URL.revokeObjectURL(url); });
     keepOnCard(t, image);
     if (tiling !== st) return t.dispose();
-    const old = m.tex;
-    for (const o of m.users) if (o.material?.map === old) o.material.map = t;
+    const old = m.tex;      // (in the mesh's own material too, while a view mode's is in its place: it came back with the one let go, and drew black)
+    for (const o of m.users) for (const x of [o.material, o.userData.surface, o.userData.sunMat]) if (x?.map === old) x.map = t;
     m.tex = t; m.side = side;
     if (Math.max(image.width, image.height) < side) {     // all it has: no bigger size asked for (known for its next map too)
       // (the least size the server has that gives all of it: at the size asked, a smaller ask was a fetch for nothing)

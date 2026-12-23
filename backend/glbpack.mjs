@@ -383,14 +383,23 @@ function openLength(parts, gap) {
   return total;
 }
 
-// A packed copy's primitives, as a viewer would decode them
-function partsOf(glb) {
+// A packed copy's primitives, as a viewer would decode them; with uvs, each one's texture coordinates too (UV: floats,
+// two a vertex, however they were packed; null for one with none)
+function partsOf(glb, uvs = false) {
   const { json, bin } = readGlb(glb), got = i => {
     const a = json.accessors[i], e = json.bufferViews[a.bufferView].extensions.EXT_meshopt_compression, out = new Uint8Array(e.count * e.byteStride);
     D.decodeGltfBuffer(out, e.count, e.byteStride, new Uint8Array(bin.buffer, bin.byteOffset + e.byteOffset, e.byteLength), e.mode, e.filter);
     return out.buffer;
   };
-  return json.meshes.flatMap(m => m.primitives.map(p => ({ P: new Float32Array(got(p.attributes.POSITION)), faces: new Uint32Array(got(p.indices)) })));
+  const uv = i => {
+    if (i == null) return null;
+    const a = json.accessors[i], raw = got(i);
+    if (a.componentType === 5126) return new Float32Array(raw);
+    const top = a.componentType === 5123 ? 65535 : 255;
+    return Float32Array.from(a.componentType === 5123 ? new Uint16Array(raw) : new Uint8Array(raw), v => a.normalized ? v / top : v);
+  };
+  return json.meshes.flatMap(m => m.primitives.map(p => ({ P: new Float32Array(got(p.attributes.POSITION)), faces: new Uint32Array(got(p.indices)),
+                                                           ...(uvs ? { UV: uv(p.attributes.TEXCOORD_0) } : {}) })));
 }
 
 // One version of the source: its faces given by make(primitive), which returns {faces, origin} in the source's numbering
@@ -684,23 +693,26 @@ async function simplifyOnly(args) {
   console.log(JSON.stringify({ faces: faces.length / 3, error: err, held: near }));
 }
 
-// glbpack.mjs --decode <copy.glb> <positions.f32> <faces.u32>: a packed copy's primitives decoded as one mesh, as the
-// viewer gets it (partsOf()): positions float32 triples, faces uint32 triples numbered over them all, in primitive order,
-// so face k is the k-th of its faces.bin. For the server, which can read a copy where it can't read the GLB (glbpack.py)
+// glbpack.mjs --decode <copy.glb> <positions.f32> <faces.u32> [<uvs.f32>]: a packed copy's primitives decoded as one
+// mesh, as the viewer gets it (partsOf()): positions float32 triples, faces uint32 triples numbered over them all, in
+// primitive order, so face k is the k-th of its faces.bin; and, asked for, texture coordinates, float32 pairs (zeros for
+// a primitive with none). For the server, which can read a copy where it can't read the GLB (glbpack.py)
 async function decodeOnly(args) {
   await D.ready;
-  const [glb, vf, ff] = args.filter(a => !a.startsWith('--'));
-  const parts = partsOf(fs.readFileSync(glb));
+  const [glb, vf, ff, uf] = args.filter(a => !a.startsWith('--'));
+  const parts = partsOf(fs.readFileSync(glb), !!uf);
   const nV = parts.reduce((n, p) => n + p.P.length, 0), nF = parts.reduce((n, p) => n + p.faces.length, 0);
-  const P = new Float32Array(nV), F = new Uint32Array(nF);
+  const P = new Float32Array(nV), F = new Uint32Array(nF), UV = uf && new Float32Array(nV / 3 * 2);
   let v = 0, f = 0;
   for (const p of parts) {
     P.set(p.P, v);
+    if (UV && p.UV) UV.set(p.UV, v / 3 * 2);
     for (let i = 0; i < p.faces.length; i++) F[f + i] = p.faces[i] + v / 3;
     v += p.P.length; f += p.faces.length;
   }
   fs.writeFileSync(vf, Buffer.from(P.buffer));
   fs.writeFileSync(ff, Buffer.from(F.buffer));
+  if (UV) fs.writeFileSync(uf, Buffer.from(UV.buffer));
   console.log(JSON.stringify({ vertices: nV / 3, faces: nF / 3 }));
 }
 

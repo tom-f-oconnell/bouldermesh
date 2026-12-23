@@ -32,8 +32,12 @@ cleanup and edit.bin, a bit for each face, or stroke.json, the line drawn on a s
 cut, hide or show}; out/ gets cleanup.json and cleanup_faces.bin. Or looking a gym capture's mesh over (gyms.look()),
 for one too big for the server's memory: mesh/ (its mesh.glb, and its cleanup; in mesh/gymlook/, prior.npz and details/,
 its holds meshed again in full detail, as PLYs) and task.json (gyms.look_task()); out/ gets look.json and look.npz.
+Or taking its photos' own light out of its textures, for the viewer's Sun mode (delight.py): mesh/ (its GLB, its
+textures' copies in smaller/, cameras.json, its cleanup, and of its tiles and baked copies that have textures of their
+own, the GLBs in tiles/ and packed/) and task.json {glb, images, atlases}; out/ gets each texture with its light taken
+out (g<n>.jpg), their smaller copies (g<n>-<side>.jpg) and delit.json.
 
-usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture|body|texturetest|makers|bake|clean|gymlook]
+usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture|body|texturetest|makers|bake|clean|gymlook|delight]
        [--internet] [--gpu]
 
 Prints the pipeline's log, with its progress as "@@progress <step> <fraction> <detail as JSON>" lines
@@ -737,11 +741,53 @@ def gymlook_task(job: Path, log) -> int:
     return 0
 
 
+def delight_task(job: Path, gpu: bool, log, model=None, dev: str | None = None) -> int:
+    """Take a mesh's photos' own light out of its textures (delight.run()), into out/: g<n>.jpg, each texture with its
+    light taken out, their smaller copies, and delit.json. On the GPU, in its turn; the model's weights come from
+    Hugging Face the first time (1.9 GB), into the models cache. model, dev: a test's stand-in for the model and
+    where it works, which needs neither the model nor a GPU."""
+    import os
+
+    import delight
+    import gputurn
+    args, mesh, out = json.loads((job / "task.json").read_text()), job / "mesh", job / "out"
+    if model is None:
+        if not delight.available():
+            print(f"FAILED: {delight.LACKED}: handed back for another machine (needs_other_machine=1)", flush=True)
+            return 1
+        import torch
+        if not (gpu and torch.cuda.is_available()):
+            print(f"FAILED: {delight.NO_GPU}: handed back for another machine (needs_other_machine=1)", flush=True)
+            return 1
+    tracker = PrintedTracker([("light", "Take the photos' light out of its textures", 1)])
+    tracker.update("light", 0.0)
+
+    def inside(rel) -> Path:    # one of the job's files, by its path in mesh/
+        return mesh.joinpath(*_names(str(rel).split("/")))
+    try:
+        images = {str(n): inside(f) for n, f in args["images"].items()}
+        atlases = [{"image": str(a["image"]), "glb": inside(a["glb"]), "picture": inside(a["picture"]), "smaller": bool(a.get("smaller"))}
+                   for a in args.get("atlases") or []]
+        cameras = json.loads((mesh / "cameras.json").read_text()) if (mesh / "cameras.json").is_file() else None
+        with gputurn.turn("taking the photos' light out of textures", log):
+            rec = delight.run(inside(args["glb"]), out, images, cameras, delight.hidden_faces(mesh), atlases,
+                              Path(os.environ.get("DATA_DIR", "/data")) / "cache" / "models" / "huggingface", log,
+                              lambda share: tracker.update("light", share), model=model, dev=dev)
+    except Exception as e:
+        if type(e).__name__ == "OutOfMemoryError" or ("CUDA" in str(e) and "out of memory" in str(e)):     # others' use of its GPU grew as it ran
+            print(f"FAILED: {delight.GPU_FULL}: handed back for another machine (needs_other_machine=1)", flush=True)
+        else:
+            print(f"FAILED: {type(e).__name__}: {e}", flush=True)
+        return 1
+    print("@@result " + json.dumps({"mesh": "", "files": sorted(f.name for f in out.iterdir()), "views": rec["views"]}), flush=True)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("job", type=Path)
     ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body",
-                                       "texturetest", "makers", "bake", "clean", "tiles", "detail", "gymlook"))
+                                       "texturetest", "makers", "bake", "clean", "tiles", "detail", "gymlook", "delight"))
     ap.add_argument("--internet", action="store_true")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
@@ -775,6 +821,8 @@ def main() -> int:
         return gymlook_task(a.job, log)
     if a.task == "detail":
         return detail_task(a.job, a.gpu, log)
+    if a.task == "delight":
+        return delight_task(a.job, a.gpu, log)
     if a.task in ("pack", "thumb"):
         return (pack_task if a.task == "pack" else thumb_task)(a.job, log)
     if a.task:

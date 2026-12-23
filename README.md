@@ -87,6 +87,7 @@ flowchart TB
     thumb["Picture"]
     bowl["Backdrop"]
     sun["Sun and shade"]
+    relit["Photos' own light taken out (Sun's Relit)"]
     splat["Scenery splats (captures' walks)"]
   end
   subgraph st_beta["Beta and climbers"]
@@ -135,6 +136,8 @@ flowchart TB
   copies --> tiles
   copies --> thumb
   copies --> lines
+  bake --> relit
+  tiles --> relit
   beta --> lines
   beta --> scale
   beta --> crop
@@ -172,6 +175,7 @@ flowchart TB
   click thumb href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Picture: its models and what starts it" _top
   click bowl href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Backdrop: its models and what starts it" _top
   click sun href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Sun and shade: its models and what starts it" _top
+  click relit href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Photos' own light taken out (Sun's Relit): its models and what starts it" _top
   click splat href "https://github.com/tom-f-oconnell/bouldermesh#stage-view" "Scenery splats (captures' walks): its models and what starts it" _top
   click beta href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Beta (who climbed, where they held): its models and what starts it" _top
   click lines href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Goes and climbs' lines: its models and what starts it" _top
@@ -503,6 +507,14 @@ _server or machine_`"]
 _server or machine_`"]
   sun["`Sun and shade
 _server_`"]
+  subgraph relit["`Photos' own light taken out (Sun's Relit)
+_machine_`"]
+    relit_m0["the mesh drawn from a few views: its photos' cameras, and rings round it (torch, no OpenGL)"]
+    relit_m1(["Marigold-IID-Lighting: the light each view's surface is in"])
+    relit_m2["shadows' edges from the views' own steps, the light's colour, and the views merged per texel"]
+    relit_m0 --> relit_m1
+    relit_m1 --> relit_m2
+  end
   subgraph splat["`Scenery splats (captures' walks)
 _machine_`"]
     splat_m0["walk frames tied to the mesh's cameras (phone tracking)"]
@@ -532,11 +544,13 @@ _machine_`"]
   copies --> tiles
   copies --> thumb
   copies --> lines
+  bake --> relit
+  tiles --> relit
   classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
   classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
   classDef away fill:none,stroke:#888,stroke-dasharray:4 3
-  class retexture_m0,retexture_m1,retexture_m2,splat_m1 ml
-  class retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,splat_m2,splat_m3 tool
+  class retexture_m0,retexture_m1,retexture_m2,relit_m1,splat_m1 ml
+  class retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,relit_m0,relit_m2,splat_m0,splat_m2,splat_m3 tool
   class cleanup,intake,lines,masks,scale,texture away
 ```
 
@@ -573,6 +587,9 @@ flowchart LR
   sun["Sun and shade"]
   sun_b0(["Sun (the viewer's Mesh setting) · site"]) --> sun
   sun_a0{{"Sun chosen for a mesh whose light copy or cleanup has changed since"}} -.->|"at once"| sun
+  relit["Photos' own light taken out (Sun's Relit)"]
+  relit_b0(["Sun offers Relit to nobody, editors or everybody · admin"]) --> relit
+  relit_a0{{"Relit chosen in the viewer's Sun for a mesh with none, or whose file, tiles, baked copies or hidden pieces have changed since"}} -.->|"at once"| relit
   splat["Scenery splats (captures' walks)"]
   splat_a0{{"a capture with a scenery walk"}} -.->|"after meshing"| splat
   splat_a1{{"asked for a mesh (admin action scenery-fit)"}} -.->|"ahead of the queue"| splat
@@ -581,10 +598,12 @@ flowchart LR
   copies ==> bake
   copies ==> tiles
   copies ==> thumb
+  bake ==> relit
+  tiles ==> relit
   classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
   classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
-  class retexture_b0,retexture_b1,retexture_b2,repack_b0,thumb_b0,sun_b0 button
-  class retexture_a0,retexture_a1,retexture_a2,retexture_a3,repack_a0,repack_a1,copies_a0,copies_a1,bake_a0,bake_a1,tiles_a0,tiles_a1,thumb_a0,thumb_a1,bowl_a0,bowl_a1,sun_a0,splat_a0,splat_a1 event
+  class retexture_b0,retexture_b1,retexture_b2,repack_b0,thumb_b0,sun_b0,relit_b0 button
+  class retexture_a0,retexture_a1,retexture_a2,retexture_a3,repack_a0,repack_a1,copies_a0,copies_a1,bake_a0,bake_a1,tiles_a0,tiles_a1,thumb_a0,thumb_a1,bowl_a0,bowl_a1,sun_a0,relit_a0,splat_a0,splat_a1 event
 ```
 
 <a name="stage-beta"></a>
@@ -924,6 +943,14 @@ _server or machine_`"]
 _server or machine_`"]
     sun["`Sun and shade
 _server_`"]
+    subgraph relit["`Photos' own light taken out (Sun's Relit)
+_machine_`"]
+      relit_m0["the mesh drawn from a few views: its photos' cameras, and rings round it (torch, no OpenGL)"]
+      relit_m1(["Marigold-IID-Lighting: the light each view's surface is in"])
+      relit_m2["shadows' edges from the views' own steps, the light's colour, and the views merged per texel"]
+      relit_m0 --> relit_m1
+      relit_m1 --> relit_m2
+    end
     subgraph splat["`Scenery splats (captures' walks)
 _machine_`"]
       splat_m0["walk frames tied to the mesh's cameras (phone tracking)"]
@@ -1036,6 +1063,8 @@ _machine_`"]
   copies --> tiles
   copies --> thumb
   copies --> lines
+  bake --> relit
+  tiles --> relit
   beta --> lines
   beta --> scale
   beta --> crop
@@ -1054,8 +1083,8 @@ _machine_`"]
   detail --> gymlook
   classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
   classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
-  class filter_m1,masks_m0,mapping_m1,join_m1,texture_m0,texture_m1,texture_m2,scale_m0,scale_m1,scale_m2,facing_m0,retexture_m0,retexture_m1,retexture_m2,splat_m1,beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1,makers_m0,detail_m0,detail_m1 ml
-  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m0,dense_m0,dense_m1,texture_m3,texture_m4,retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,splat_m2,splat_m3,beta_m3,bodies_m2,holdkit_m0,holdkit_m1,gymlook_m0,gymlook_m1,gymlook_m2,gymlook_m3,boardlook_m0,replica_m0,replica_m1,detail_m2 tool
+  class filter_m1,masks_m0,mapping_m1,join_m1,texture_m0,texture_m1,texture_m2,scale_m0,scale_m1,scale_m2,facing_m0,retexture_m0,retexture_m1,retexture_m2,relit_m1,splat_m1,beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1,makers_m0,detail_m0,detail_m1 ml
+  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m0,dense_m0,dense_m1,texture_m3,texture_m4,retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,relit_m0,relit_m2,splat_m0,splat_m2,splat_m3,beta_m3,bodies_m2,holdkit_m0,holdkit_m1,gymlook_m0,gymlook_m1,gymlook_m2,gymlook_m3,boardlook_m0,replica_m0,replica_m1,detail_m2 tool
 ```
 
 </details>
@@ -1085,6 +1114,7 @@ Where each runs (a machine: `remote_job.py --task ...`), and what it writes:
 | Picture | server or machine (`--task thumb`) | `thumb/` |
 | Backdrop | server or machine (`--task bowl`) | `scene-bowl.webp`, `bowl.json` |
 | Sun and shade | server | `packed/sun.bin.gz`, `packed/sun.json` |
+| Photos' own light taken out (Sun's Relit) | machine (`--task delight`) | `packed/delit/ (a second picture of each texture shown, its light taken out; no texture is changed)` |
 | Scenery splats (captures' walks) | machine (`--task splat`) | `scene.splat`, `scene.json` |
 | Beta (who climbed, where they held) | server or machine (`--task beta`) | `beta.json`, `beta_poses.json` |
 | Goes and climbs' lines | server | `lines.json` |
@@ -3400,6 +3430,7 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
     python3 tests/test_heading.py     # offline: which way a mesh faces, from photos' compasses and Mountain Project's text, and which wins
     python3 tests/test_declination.py # offline: magnetic declination (compasses kept from magnetic north), against NOAA's test values
     python3 tests/test_sunbake.py     # offline: where the sun reaches on a mesh (the viewer's Sun), against a scene whose shadows are known
+    ./venv/bin/python tests/test_delight.py  # offline: the photos' own light taken out of textures (Sun's Relit), on a made-up scene with a stand-in for the model
     python3 tests/test_terrain.py     # offline: elevation squares, with stand-ins for USGS's and IGN's services
     python3 tests/test_skyline.py     # offline: facing from a made-up skyline, and each way it gives up early
     python3 tests/test_incremental.py # offline: adding photos to a kept model: the re-solve gates, the pipeline's side

@@ -387,6 +387,12 @@ console.log(JSON.stringify(json.meshes[0].primitives.map(p => {{
     source = np.vstack([P[I] for P, I in parts])[np.frombuffer(glbpack.path(d / "middle" / "mesh.glb", "full", faces=True).read_bytes(), "<u4")]
     assert np.array_equal(np.sort(corners.reshape(-1, 9), axis=1), np.sort((np.floor(source / 0.125 + 0.5) * 0.125).reshape(-1, 9), axis=1)), \
         "every corner just where the grid rounds its source's"
+    # ... and with its texture coordinates, as floats however they were packed (delight.py lays a copy's texture out by them)
+    V2, F2, UV = glbpack.decoded(glbpack.path(d / "middle" / "mesh.glb", "full"), uvs=True)
+    given = np.vstack([((P[:, :2] - P[:, :2].min(0)) / np.ptp(P[:, :2], 0).max())[I] for P, I in parts])      # write_glb()'s
+    given = given[np.frombuffer(glbpack.path(d / "middle" / "mesh.glb", "full", faces=True).read_bytes(), "<u4")]
+    assert np.array_equal(V2, V) and np.array_equal(F2, F) and UV.shape == (len(V), 2) and UV.dtype == np.float32
+    assert all(np.abs(np.sort(UV[F][..., c], axis=1) - np.sort(given[..., c], axis=1)).max() < 1e-4 for c in range(2)), "each corner's, as its source's"
 
     # a mesh of one primitive has no other to part from: its copies are as they ever were, so made again only if they
     # were made the way those of several are

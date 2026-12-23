@@ -90,6 +90,7 @@ import copybake  # noqa: E402
 import heading as heading_mod  # noqa: E402
 import skyline as skyline_mod  # noqa: E402
 import sunbake  # noqa: E402
+import delight  # noqa: E402
 import terrain as terrain_mod  # noqa: E402
 import meshclean  # noqa: E402
 import lostsurface  # noqa: E402
@@ -3477,8 +3478,8 @@ _cleanup_kept: dict[str, tuple] = {}     # mesh folder: (its cleanup record's st
 
 
 def cleanup_labels_of(base: Path) -> dict | None:
-    """Of a mesh's cleanup record (meshclean.load()), what tile_labels() reads, {deleted, label_bytes}, read again only
-    when it changes: it's read for each tile's labels, and was 180 KB for The Crack (Dec 2026)."""
+    """Of a mesh's cleanup record (meshclean.load()), what tile_labels() and delit_hidden() read, {deleted, label_bytes,
+    removed}, read again only when it changes: it's read for each tile's labels, and was 180 KB for The Crack (Dec 2026)."""
     try:
         st = (base / meshclean.JSON_FILE).stat()
     except OSError:
@@ -3487,7 +3488,8 @@ def cleanup_labels_of(base: Path) -> dict | None:
     got = _cleanup_kept.get(str(base))
     if not got or got[0] != key:
         rec = meshclean.load(base)
-        got = _cleanup_kept[str(base)] = (key, rec and {"deleted": rec.get("deleted"), "label_bytes": rec.get("label_bytes")})
+        got = _cleanup_kept[str(base)] = (key, rec and {"deleted": rec.get("deleted"), "label_bytes": rec.get("label_bytes"),
+                                                        "removed": rec.get("removed")})
     return got[1]
 
 
@@ -7343,6 +7345,259 @@ def sun_worker() -> None:
             with _sun_lock:
                 _sun_now.clear()
         SUN_WORK.ended(ok)
+
+
+# Sun mode's "Relit": the photos' own sun and shade taken out of a mesh's textures (delight.py), so that the sun set in
+# the viewer is the only one lighting them. No texture is changed: what's made is a second picture of each texture the
+# viewer shows, with its light taken out, kept beside the mesh's copies, which only Sun mode draws. A machine with a GPU
+# makes them the first time someone it's offered to (the setting viewer.relit: nobody, editors or everybody) picks it
+# for a mesh: a minute or two each
+DELIGHT_SCRIPT = 64         # the oldest machines' script that does it (remote_job.py --task delight)
+DELIT_MOST_WAITING = 20     # asked for beyond this many waiting, a mesh is told to ask again later
+DELIT_TAKE_WITHIN = 900     # seconds a machine has to take one, before whoever asked is told none is free
+DELIT_RETRY = 600           # seconds before one that no machine could take, or that the one that took it couldn't do, is asked of them again
+DELIT_AGAIN = (600, 3600, 86400)    # ... and before one that failed is, by how many times running it has: the last from then on
+_delits: "queue.Queue[str]" = queue.Queue()
+_delit_lock = threading.Lock()
+_delit_queued: dict[str, int] = {}      # each mesh waiting, and whose work it counts as (pullwork's PRIO_)
+_delit_now: dict = {}
+_delit_failed: dict[str, tuple] = {}     # a mesh's that failed: what they were of, why, until when it isn't tried again, and how many times running
+
+
+def delit_offered(editor: bool) -> bool:
+    """Whether Sun mode's "Relit" is offered to whoever asks: as the setting viewer.relit says."""
+    to = settings().get("viewer.relit")
+    return to == "all" or (to == "editors" and editor)
+
+
+def delit_hidden(base: Path) -> str:
+    """Which of a mesh's faces its cleanup hides, as a token that changes when they do ("" if it hides none): its
+    delit pictures are of the rest (delight.hidden_faces()), looked at without them."""
+    c = cleanup_labels_of(base)
+    try:
+        if not c or c.get("deleted") or not c.get("removed"):
+            return ""
+        st = (base / meshclean.FACES_FILE).stat()
+        return hashlib.sha1(f"{st.st_size}.{st.st_mtime_ns}.{sorted(c['removed'])}".encode()).hexdigest()[:12]
+    except (OSError, TypeError):
+        return ""
+
+
+def delit_source(mid: str, job: bool = False) -> dict:
+    """What a mesh's delit pictures (its textures with their light taken out) are made from: {src, key (they're made
+    again when this changes: delight.py as it is, the mesh's file, its tiles and baked copies, which have textures
+    of their own, and which faces its cleanup hides)}, and with job, what a machine is sent to make them ({files, args, mem_gb}: pullwork.Board.task()'s;
+    its textures' copies as the viewer shows them are made first if they aren't). Or {why} if it's to have none: one
+    with no Sun mode (sun_source()), one whose own textures aren't what's shown, or one with more faces or texture
+    images than delight.py takes."""
+    found = sun_source(mid)
+    if "why" in found:
+        return {"why": found["why"]}
+    if texture_mode(mid) != "full":     # (they're of its own textures, not of those made from its permitted photos alone)
+        return {"why": "its photos' colours aren't shown as they are here"}
+    src = found["src"]
+    try:
+        names, faces = glbpack.image_files(src), meshclean.faces_in(src)
+    except (OSError, ValueError, KeyError) as e:
+        return {"why": f"its mesh can't be read ({type(e).__name__})"}
+    if not names:
+        return {"why": "it has no texture"}
+    if len(names) > delight.IMAGES_MOST or faces > delight.FACES_MOST:
+        return {"why": "it's too big for this yet (" + (f"{len(names)} texture images" if len(names) > delight.IMAGES_MOST else f"{faces / 1e6:.0f}M faces") + ")"}
+    rec = glbpack.record(src) or {}
+    baked = {lod: rec[lod]["baked"] for lod in copybake.SIDES if isinstance(rec.get(lod), dict) and rec[lod].get("baked") and glbpack.path(src, lod)}
+    tiled = tiles_mod.current(src)
+    try:
+        key = [delight.VERSION, *glbpack.stamp(src), *(glbpack.stamp(src.parent / tiles_mod.DIR / tiles_mod.RECORD) if tiled else [0, 0]),
+               *[x for lod in sorted(baked) for x in glbpack.stamp(glbpack.path(src, lod))], delit_hidden(src.parent)]
+    except OSError as e:
+        return {"why": f"its files can't be read ({type(e).__name__})"}
+    if not job:
+        return {"src": src, "key": key}
+    files, images, atlases = {f"mesh/{src.name}": src}, {}, []
+    for n in names:     # its textures as the viewer shows them at most: what the views are drawn from, and what the pictures are of
+        copy = shrink_texture(src.parent / n, (delight.COLOUR_SIDE,))[1][delight.COLOUR_SIDE]
+        images[n] = n if copy == src.parent / n else f"smaller/{copy.name}"
+        files[f"mesh/{images[n]}"] = copy
+    for f in ("cameras.json", meshclean.JSON_FILE, meshclean.FACES_FILE):
+        if (src.parent / f).is_file():
+            files[f"mesh/{f}"] = src.parent / f
+
+    def other(image: str, picture: str, glb: str, smaller: bool) -> None:      # a texture of its surface that isn't the mesh's own, with the copy it's laid out on
+        if (src.parent / picture).is_file() and (src.parent / glb).is_file():       # (without them it's drawn as Photo has it)
+            files[f"mesh/{picture}"], files[f"mesh/{glb}"] = src.parent / picture, src.parent / glb
+            atlases.append({"image": image, "glb": glb, "picture": picture, "smaller": smaller})
+    for n in (tiled or {}).get("nodes") or []:      # each tile above the leaves has a texture of its own, shown whole
+        if n.get("texture"):
+            other(n["texture"], f"{tiles_mod.DIR}/{n['texture']}", f"{tiles_mod.DIR}/t{n['id']}.glb", False)
+    for lod, info in baked.items():
+        other(info["texture"], info["texture"], f"{glbpack.DIR}/{glbpack.path(src, lod).name}", True)
+    return {"src": src, "key": key, "files": files, "args": {"glb": src.name, "images": images, "atlases": atlases, "mesh": mid},
+            "mem_gb": round(5.5 + faces * 250 / 2**30, 1)}     # (it held 5.1 GB for 0.4M faces, 5.2 for 1.8M and 6.2 for 7.6M)
+
+
+def delit_images(rec: dict) -> dict:
+    """A delit record's pictures as the viewer is told of them: {a texture image's name as its GLBs have it: [[the
+    longer side, the file] of each size its delit picture is kept at, smallest first]}."""
+    return {n: sorted([[int(side), f] for side, f in (i.get("smaller") or {}).items()] + [[max(i["size"]), i["file"]]])
+            for n, i in rec["images"].items()}
+
+
+def delit_state(mid: str, ask: bool = True, prio: int = pullwork.PRIO_USER) -> dict:
+    """A mesh's delit pictures for the viewer: {state: "ready", v (when they were made), images (delit_images())},
+    {state: "making", progress (None until a machine has taken it), ahead} while a machine makes them or they wait
+    their turn, {state: "none" | "failed", why (a clause, as "it's too big")}. One that failed is made again if asked
+    for once its wait is over (DELIT_RETRY, DELIT_AGAIN), or at once when what it's made from changes.
+    ask: have them made if they aren't; prio: as whose work (pullwork's)."""
+    found = delit_source(mid)
+    if "why" in found:
+        return {"state": "none", "why": found["why"]}
+    rec = delight.record(MESHES / mid)
+    if rec and rec.get("key") == found["key"]:
+        try:
+            return {"state": "ready", "v": rec["made"], "images": delit_images(rec)}
+        except (KeyError, TypeError, ValueError, AttributeError):       # (a record that doesn't say its pictures: made again)
+            pass
+    failed = _delit_failed.get(mid)
+    if failed and failed[0] == found["key"] and failed[2] > time.time():
+        return {"state": "failed", "why": failed[1]}
+    with _delit_lock:
+        if _delit_now.get("mid") == mid:
+            return {"state": "making", "progress": _delit_now.get("frac"), "ahead": 0}
+        if mid not in _delit_queued:
+            if not ask:
+                return {"state": "none", "why": "not made yet"}
+            if len(_delit_queued) >= DELIT_MOST_WAITING:
+                return {"state": "failed", "why": "too many meshes are waiting for theirs: try again in a few minutes"}
+            _delit_queued[mid] = prio
+            _delits.put(mid)
+        return {"state": "making", "progress": None, "ahead": list(_delit_queued).index(mid) + bool(_delit_now)}
+
+
+class _DelitProgress:
+    """A machine's progress taking the light out of a mesh's textures (remote_job.py's "light"), for whoever waits."""
+
+    def update(self, key: str, frac: float = 0.0, detail=None, **_) -> None:
+        if key == "light" and _delit_now:
+            _delit_now["frac"] = round(min(max(frac, 0.0), 1.0), 3)
+
+
+def run_delight(mid: str, prio: int) -> dict:
+    """Have a machine take the photos' own light out of a mesh's textures (remote_job.py --task delight), and put the
+    pictures it makes in place (take_delit()); their record.
+
+    Raises:
+        compute.ComputeUnavailable: no machine that does it is in touch, or none took it in DELIT_TAKE_WITHIN.
+        RuntimeError: it's to have none (delit_source()'s why), or what came back isn't whole.
+    """
+    found = delit_source(mid, job=True)
+    if "why" in found:
+        raise RuntimeError(found["why"])
+    if not offloading() or not MACHINES.able("delight"):
+        raise compute.ComputeUnavailable("no machine with a GPU that does this is connected")
+    log = lambda line: print(f"{mid}: {line}", flush=True) if line.startswith(("remote: ", "light: ")) else None  # noqa: E731
+    with pullwork.priority(prio):
+        _, back = MACHINES.task("delight", found["files"], found["args"], f"textures' own light: {mid}", log, tracker=_DelitProgress(),
+                                version=DELIGHT_SCRIPT, take_within=DELIT_TAKE_WITHIN, mem_gb=found["mem_gb"])
+    try:
+        return take_delit(mid, found, back / "out")
+    finally:
+        shutil.rmtree(back, ignore_errors=True)
+
+
+def take_delit(mid: str, found: dict, out: Path) -> dict:
+    """Put a machine's delit pictures of a mesh's textures (remote_job.py --task delight's out/) in place beside its
+    copies, with what they were made from (found: delit_source()'s, from before the job) in their record, which it
+    returns. Those it had go only once the new ones are whole. A tile's or a baked copy's texture the machine couldn't
+    read has none, and is drawn as Photo has it; nor has an image of its own that none of its shown faces is drawn
+    with (all hidden by its cleanup, or none ever).
+
+    Raises:
+        RuntimeError: what came back isn't whole, or isn't of this version of delight.py, or the mesh changed meanwhile.
+    """
+    made = json.loads((out / delight.RECORD).read_text())
+    got, own = set(made.get("images") or {}), set(found["args"]["images"])
+    if made.get("version") != delight.VERSION or not got & own or not got <= own | {a["image"] for a in found["args"]["atlases"]}:
+        raise RuntimeError("what came back isn't the pictures asked for, as delight.py makes them now")
+    try:    # as the viewer's told of them (delit_state()), which is asked over and over: nothing kept that it can't be
+        sound = all(isinstance(side, int) and side > 0 and isinstance(f, str) for sizes in delit_images(made).values() for side, f in sizes)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        sound = False
+    if not sound:
+        raise RuntimeError("what came back doesn't say each picture's size and file")
+    pictures = delight.files(made)
+    for f in pictures:
+        if not re.fullmatch(r"g\d{1,4}(-\d{3,4})?\.jpg", f):
+            raise RuntimeError("a picture's file isn't named as one")
+        with open(out / f, "rb") as fh:
+            if fh.read(3) != b"\xff\xd8\xff":
+                raise RuntimeError("a picture's file isn't a JPEG")
+    if delit_source(mid).get("key") != found["key"]:
+        raise RuntimeError("its mesh, tiles or copies changed meanwhile")
+    dest = found["src"].parent / glbpack.DIR / delight.DIR
+    new = dest.with_name(delight.DIR + ".new")
+    shutil.rmtree(new, ignore_errors=True)
+    new.mkdir(parents=True)
+    for f in pictures:
+        offload_mod.move_in(out / f, new / f)
+    rec = {**made, "key": found["key"], "made": round(time.time(), 3)}
+    (new / delight.RECORD).write_text(json.dumps(rec))
+    shutil.rmtree(dest, ignore_errors=True)
+    new.rename(dest)
+    return rec
+
+
+def _delit_fail(mid: str, key: list | None, why: str, wait: float | None = None) -> None:
+    """A mesh's delit pictures couldn't be made, of what key says, for now: not tried again for wait seconds, or, with
+    none given (its own trouble, or a passing one that can't be told from it: the model's download, a full disk),
+    for DELIT_AGAIN's next, by how many times running that has been so."""
+    was = _delit_failed.get(mid)
+    times = was[3] if was and was[0] == key else 0
+    if wait is None:
+        times += 1
+        wait = DELIT_AGAIN[min(times, len(DELIT_AGAIN)) - 1]
+    _delit_failed[mid] = (key, why, time.time() + wait, times)
+
+
+def delit_worker() -> None:
+    """Makes meshes' delit pictures (run_delight()), one mesh at a time, as they're asked for (delit_state()). Its job
+    control is its own, as beta's threads' are: with the one the first worker's jobs are stopped by, which threads
+    given none share, a job stopped there raises Cancelled in a thread waiting on a machine, which ends it."""
+    use_control(JobControl())
+    while True:
+        mid = _delits.get()
+        with _delit_lock:
+            prio = _delit_queued.pop(mid, pullwork.PRIO_USER)
+            _delit_now.update(mid=mid, since=time.time(), frac=None)
+        ok, key = True, None
+        try:
+            key = delit_source(mid).get("key")
+            if key:
+                rec = run_delight(mid, prio)
+                _delit_failed.pop(mid, None)
+                print(f"{mid}: light: {len(rec['images'])} textures' delit pictures are in place, from {rec.get('views')} views", flush=True)
+        except compute.ComputeUnavailable as e:     # asked of the machines again if someone asks again in a while
+            _delit_fail(mid, key, "no machine with a GPU could take it just now: try again in a few minutes", DELIT_RETRY)
+            print(f"{mid}: light: no machine to take it out of its textures ({e})", flush=True)
+        except (Exception, Cancelled) as e:  # noqa: BLE001 - never let the thread die
+            ok = False
+            if any(why in str(e) for why in (delight.LACKED, delight.NO_GPU, delight.GPU_FULL)):    # nothing wrong with the mesh: another machine, or that one later
+                _delit_fail(mid, key, "the machine that took it couldn't make them: try again in a few minutes", DELIT_RETRY)
+            else:       # again when asked for, but ever less often
+                _delit_fail(mid, key, f"they couldn't be made ({str(e)[:200] or type(e).__name__})")
+            print(f"{mid}: taking the light out of its textures failed: {type(e).__name__}: {e}", flush=True)
+        finally:
+            with _delit_lock:
+                _delit_now.clear()
+        DELIT_WORK.ended(ok)
+
+
+def delit_progress() -> dict:
+    """For the admin page: what's waiting to have its textures' light taken out, and what a machine is on now."""
+    now = dict(_delit_now)
+    name = (q("SELECT name FROM meshes WHERE id=?", now["mid"], one=True) or {}).get("name") if now.get("mid") else None
+    return {"waiting": len(_delit_queued), "able": MACHINES.able("delight") if offloading() else 0,
+            "now": {"name": name, "seconds": round(time.time() - now["since"]), "frac": now.get("frac")} if now.get("mid") else None}
 
 
 def metres_per_unit(mid: str) -> float | None:
@@ -24074,7 +24329,8 @@ ANDROID_RELEASE = "https://github.com/tom-f-oconnell/bouldermesh/releases/downlo
 JOB_KINDS = {"reconstruct": "meshing", "beta": "finding beta for", "scale": "finding the size of", "filter": "filtering photos of",
              "splat": "fitting the scenery of", "repack": "packing the textures of", "pack": "making the copies of", "thumb": "drawing the picture of",
              "bowl": "painting the backdrop of", "texture": "texturing again", "texturetest": "timing TextureMesh for",
-             "makers": "embedding hold makers'", "clean": "finding the stray pieces of", "gymlook": "looking over the gym capture"}
+             "makers": "embedding hold makers'", "clean": "finding the stray pieces of", "gymlook": "looking over the gym capture",
+             "delight": "taking the photos' own light out of the textures of"}
 
 
 def describe_job(task: str, label: str) -> dict:
@@ -24082,7 +24338,7 @@ def describe_job(task: str, label: str) -> dict:
     one}, from its label (a project's id; "beta: <mesh>", "size: <mesh>", "scenery: <mesh>", "textures: <mesh>", "texture again: <mesh>";
     "filter: <name>")."""
     kind, base = JOB_KINDS.get(task, task), SITE_URL.rstrip("/") if SITE_URL else ""
-    m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture|backdrop|texture again|gym look-over): ([0-9a-f]{12})", label or "")
+    m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture|backdrop|texture again|gym look-over|textures' own light): ([0-9a-f]{12})", label or "")
     if m:
         row = q("SELECT name FROM meshes WHERE id=?", m[1], one=True)
         return {"what": f"{kind} {row['name'] if row else m[1]}", "url": f"{base}/m/{m[1]}" if base and row else None}
@@ -26371,11 +26627,23 @@ class Handler(BaseHTTPRequestHandler):
                 if self.unseen(m[1]):
                     return self.send_json({"error": "not found"}, 404)
                 if not m[2]:
-                    return self.send_json(sun_state(m[1], ask=not self.probing))
+                    state = sun_state(m[1], ask=not self.probing)
+                    return self.send_json({**state, "relit": delit_offered(self.is_editor())} if state["state"] == "ready" else state)
                 rec = sunbake.record(MESHES / m[1])
                 same = bool(rec and qs.get("s") and qs["s"][0] == str(rec["made"]))
                 return self.send_file(MESHES / m[1] / sunbake.DIR / sunbake.FILE, headers={"Content-Encoding": "gzip"},      # kept gzipped: the browser unzips it
                                       cache=tile_cache(bool(withheld_meshes().get(m[1])), same))
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/delit(?:/(g\d{1,4}(?:-\d{3,4})?\.jpg))?", p)
+            if m:   # Sun mode's "Relit": how its delit pictures stand (made when first asked for), and each of them, named by when they were made (?v=)
+                if self.unseen(m[1]) or not delit_offered(self.is_editor()):
+                    return self.send_json({"error": "not found"}, 404)
+                if not m[2]:
+                    return self.send_json(delit_state(m[1], ask=not self.probing, prio=pullwork.PRIO_OWNER if self.is_editor() else pullwork.PRIO_USER))
+                if texture_mode(m[1]) != "full":    # (made of its own textures while those were shown: no more shown than they are)
+                    return self.send_json({"error": "not shown: its photos' colours aren't shown as they are here"}, 403)
+                rec = delight.record(MESHES / m[1])
+                same = bool(rec and qs.get("v") and qs["v"][0] == str(rec.get("made")))
+                return self.send_file(MESHES / m[1] / glbpack.DIR / delight.DIR / m[2], cache=tile_cache(bool(withheld_meshes().get(m[1])), same))
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/gymwall\.glb", p)
             if m:   # its wall without its holds (gyms.WALL_GLB), named by its time (?v=)
                 if self.unseen(m[1]):
@@ -30223,6 +30491,8 @@ HOLDKIT_WORK = background.queue("holdkits", "Holds to print or machine", lambda:
 THUMB_WORK = background.queue("thumbs", "Meshes' pictures", _thumb_left)
 SKYLINE_WORK = background.queue("skyline", "Which way meshes face, from skylines", _skyline_left)
 SUN_WORK = background.queue("sun", "Where the sun reaches, for meshes asked of", lambda: {"waiting": len(_sun_queued), "running": _work_named(_sun_now, _sun_now.get("frac", 0.0))})
+DELIT_WORK = background.queue("delit", "Textures' own light taken out, for meshes asked of, on machines",
+                              lambda: {"waiting": len(_delit_queued), "running": _work_named(_delit_now, _delit_now.get("frac") or 0.0)})
 SCENERY_WORK = background.queue("scenery", "Captures' scenery, on machines", _scenery_left, "capture")
 SPLAT_WORK = background.queue("splats", "Splats", lambda: {"waiting": _splats.qsize(), "running": _work_named(_splat_now)})
 BOWL_WORK = background.queue("bowls", "Backdrops from meshes' photos", _bowl_left)
@@ -30408,7 +30678,7 @@ def _admin_state() -> dict:
                       "system": _usage.get("system") and {**_usage["system"], "cap": system_cap() or None, **system_room()}}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
             "texture_again": texture_again_state(), "texture_again_counts": texture_again_counts(), "texture_carried": texture_carried(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
-            "packing": pack_progress(), "splats": splat_counts(), "splat_fits": splat_fits(), "splat_blur": splat_mod.BLUR, "splat_blur_walk": {**splat_mod.BLUR, **splat_mod.WALK_BLUR}, "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "texture_tests": texture_tests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": tiers_state(), "boulder_shares": SLOW["boulder_shares"].get(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
+            "packing": pack_progress(), "splats": splat_counts(), "splat_fits": splat_fits(), "splat_blur": splat_mod.BLUR, "splat_blur_walk": {**splat_mod.BLUR, **splat_mod.WALK_BLUR}, "skyline": skyline_progress(), "relit": delit_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "texture_tests": texture_tests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": tiers_state(), "boulder_shares": SLOW["boulder_shares"].get(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
             "offload": offload_mod.state(DATA, q), "backup": backup_state(), "addresses": addresses().listing(),
             "manifest": {**manifest_state(), "quiet": manifest_quiet(), "hours": MANIFEST_HOURS}, "lost_blocks": lost_blocks()}
 
@@ -31723,6 +31993,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=kit_worker, daemon=True, name="hold-kits").start()
     threading.Thread(target=skyline_worker, daemon=True).start()
     threading.Thread(target=sun_worker, daemon=True, name="sun").start()
+    threading.Thread(target=delit_worker, daemon=True, name="delit").start()
     threading.Thread(target=adopt_old_pools, daemon=True).start()
     threading.Thread(target=retire_all_covered, daemon=True, name="retire-covered").start()
     threading.Thread(target=holds_worker, daemon=True, name="video-holds").start()

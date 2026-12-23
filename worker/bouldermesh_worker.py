@@ -161,6 +161,9 @@ from pathlib import Path
 # 51: meshes a board's holds again at their photos' full size (--task detail), on machines with a GPU
 # 52: --native: jobs without Docker on an Apple Silicon Mac, from tools it fetches and the server's own job code
 # 61: looks gym captures' meshes over that are too big for the server's memory (--task gymlook), on any machine
+# 64: takes the photos' own light out of a mesh's textures, for the viewer's Sun mode (--task delight), on machines with
+#     a GPU: its model (Marigold-IID-Lighting, 1.9 GB) comes from Hugging Face the first time, into the models cache, and
+#     only a machine with room for it beyond what its other jobs are kept takes that kind
 # 63: a job that fails sends back what its failed tools were given and their logs (the job's failed/), for the server to keep
 # 62: asks for work only once awake a few minutes after sleeping, not in the minute a sleeping Mac wakes every 15; a Mac
 #     on mains power is kept from sleeping while a job runs (caffeinate -s)
@@ -171,7 +174,7 @@ from pathlib import Path
 #     forgotten; a job's Python is the tools' own, never the account's; a job that dies without saying why sends its last lines
 # 56: an Apple Silicon Mac set up anew runs jobs without Docker (--native) unasked; --setup there says there's nothing to install
 # 53: a Mac's jobs without Docker are fenced off from the account's files by macOS's sandbox, with a home of their own
-VERSION = 63
+VERSION = 64
 TOOLS_RETRY = 30 * 60       # seconds between tries to fetch tools that couldn't be fetched (not published yet)
 SLEPT_LEAST = 60            # seconds the wall clock ran on past the awake clock that say the machine slept (SleepWatch)
 AWAKE_FIRST = 180           # seconds awake after a sleep before it asks for work again
@@ -181,7 +184,7 @@ LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, d
 RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
 AGENT = "bouldermesh-worker"
 TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body",
-         "texturetest", "makers", "bake", "clean", "tiles", "detail", "gymlook")  # remote_job.py's: meshing a climb, finding
+         "texturetest", "makers", "bake", "clean", "tiles", "detail", "gymlook", "delight")  # remote_job.py's: meshing a climb, finding
                                                     # its beta, finding its size, filtering a harvest's photos, fitting a
                                                     # capture's scenery, meshing photos with two COLMAPs to compare them,
                                                     # packing a mesh's textures tighter, making its copies for viewing,
@@ -191,11 +194,13 @@ TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", 
                                                     # that stalled (47 on; it gives way to any other work),
                                                     # finding a big mesh's stray pieces (48 on), a board's
                                                     # holds in full detail (51 on), looking a big gym
-                                                    # capture's mesh over (61 on)
+                                                    # capture's mesh over (61 on), taking the photos'
+                                                    # own light out of a mesh's textures (64 on)
 # the least GPU memory the server reckons each kind of job may need (pullwork.gpu_need_mb(task, 0)), in MB: a GPU with
 # less than that in all is never given one, so it doesn't take it; with less than any, it works on the CPU instead
 GPU_LEAST_MB = {"reconstruct": 7600, "beta": 4000, "scale": 4000, "filter": 4000, "splat": 8000, "abtest": 7600, "repack": 0, "pack": 0, "thumb": 0, "bowl": 0,
-                "texture": 0, "body": 7000, "texturetest": 0, "makers": 0, "bake": 0, "clean": 0, "tiles": 0, "detail": 4000, "gymlook": 0}
+                "texture": 0, "body": 7000, "texturetest": 0, "makers": 0, "bake": 0, "clean": 0, "tiles": 0, "detail": 4000, "gymlook": 0,
+                "delight": 6000}
 SMALL_GPU_MB = min(v for v in GPU_LEAST_MB.values() if v)
 GPU_LEAST_CAP = {"splat": 7.5}     # the oldest GPUs each kind of job runs on (CUDA compute capability): gsplat is built
                                     # for 7.5 on (the Dockerfile's TORCH_CUDA_ARCH_LIST), so not a GTX 1080's 6.1
@@ -205,11 +210,11 @@ BOOT_GRACE = 300            # seconds after the computer starts in which a GPU's
 # texture test runs in the server's own image (x86-64 only), which has OpenMVS, and goes only to the machine it names
 CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "makers", "clean", "gymlook") + (("repack", "texturetest", "bake", "tiles") if platform.machine().lower() in ("x86_64", "amd64") else ())
 # what a machine that runs jobs without Docker takes (--native: an Apple Silicon Mac), unless --tasks says otherwise:
-# all but what needs CUDA (a capture's scenery, a board's holds in full detail) and the other COLMAP (meshing photos
+# all but what needs CUDA (a capture's scenery, a board's holds in full detail, textures' own light) and the other COLMAP (meshing photos
 # with two to compare them), which it never takes. Climbers' bodies (SAM 3D Body, on the Mac's own GPU) it takes from
 # the version of the tools that has SAM's code (NATIVE_FROM), with NATIVE_BODY_GB of memory in all: the model is 2.8
 # GB of weights, in memory the GPU shares with everything else
-NATIVE_NEVER = ("splat", "abtest", "detail")
+NATIVE_NEVER = ("splat", "abtest", "detail", "delight")
 NATIVE_FROM = {"body": 2}
 NATIVE_BODY_GB = 16
 NATIVE_TASKS = tuple(t for t in TASKS if t not in NATIVE_NEVER)
@@ -373,6 +378,9 @@ CLIMB_GB = 3.0              # a climb's job folder at its biggest: its photos, C
 CLIMBS_AHEAD = 2            # room for this many climbs before taking one
 MODELS_GB = 8.3             # the models jobs download the first time they need them (VGGT's weights are 4.7 GB of it, SAM
                             # 3D Body's 2.8, from the server)
+LIGHT_MODEL_GB = 1.9        # and Marigold-IID-Lighting's, which only taking the photos' light out of textures needs: room
+                            # for it is asked of that kind of job alone (light_short()), not of all as MODELS_GB is
+LIGHT_MODEL = ("huggingface", "models--prs-eth--marigold-iid-lighting-v1-1", "snapshots")   # where it is in the models cache
 IMAGE_TIMES = 4             # an image takes about this many times its download (compressed layers, kept, and unpacked)
 IMAGE_GUESS_GB = 18         # what to allow for an image whose size the registry won't say (the GPU build's is about 16)
 IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}")
@@ -1639,12 +1647,38 @@ class Worker:
         return None
 
     # -- room on disk --------------------------------------------------------------------------------------------------
+    def light_here(self) -> bool:
+        """Whether the model that takes the photos' light out of textures has been downloaded: its UNet, most of it."""
+        try:
+            return any((self.home / "data" / "cache" / "models").joinpath(*LIGHT_MODEL).glob("*/unet/*.safetensors"))
+        except OSError:
+            return False
+
+    def data_need(self) -> tuple[float, float]:
+        """The room jobs need under --data (or --home), in GB, and how much of MODELS_GB's models is there already."""
+        have = max(0.0, tree_size(self.home / "data" / "cache" / "models") / GB - (LIGHT_MODEL_GB if self.light_here() else 0.0))
+        return (self.args.need_gb if self.args.need_gb is not None else CLIMBS_AHEAD * CLIMB_GB + max(0.0, MODELS_GB - have)
+                if self.meshes else LIGHT_GB), have
+
+    def light_short(self) -> str | None:
+        """Why it doesn't take the photos' light out of textures for now, though its GPU could: that job's model isn't
+        here, and there isn't room to download it beyond what data_room() keeps for the rest. None if it does, or
+        never would. Downloaded into that room, it would leave too little for any other job."""
+        if "delight" not in self.tasks or self.light_here():
+            return None
+        try:
+            free, need = free_gb(self.home), self.data_need()[0]
+        except OSError as e:
+            return f"the room in {self.home} can't be told ({e})"
+        if free >= need + LIGHT_MODEL_GB:
+            return None
+        return (f"{self.home} has {free:.1f} GB free, and its model needs {LIGHT_MODEL_GB:g} GB there beyond the "
+                f"{need:.1f} GB kept for other jobs")
+
     def data_room(self) -> str | None:
         """Why there isn't room under --data (or --home) for CLIMBS_AHEAD climbs and the models still to download,
         or None if there is."""
-        have = tree_size(self.home / "data" / "cache" / "models") / GB
-        need = (self.args.need_gb if self.args.need_gb is not None else CLIMBS_AHEAD * CLIMB_GB + max(0.0, MODELS_GB - have)
-                if self.meshes else LIGHT_GB)
+        need, have = self.data_need()
         free = free_gb(self.home)
         if free >= need:
             return None
@@ -1753,9 +1787,10 @@ class Worker:
         (self.settings / LAYERS_FILE).write_text(json.dumps({k: v for k, v in known.items() if k in left}))
 
     def tasks_now(self) -> tuple[str, ...]:
-        """The kinds of job it takes now: without Docker, those the tools it has so far can do (native_tasks())."""
+        """The kinds of job it takes now: without Docker, those the tools it has so far can do (native_tasks()); with
+        it, all but taking the light out of textures while there's no room for that job's model (light_short())."""
         if not self.native:
-            return self.tasks
+            return tuple(t for t in self.tasks if t != "delight") if self.light_short() else self.tasks
         if self.total_gb is None:
             self.total_gb = mac_total_gb() or 0.0
         return native_tasks(self.tasks, max(self.tools, default=0), self.total_gb)
@@ -2356,6 +2391,8 @@ class Worker:
                 "Docker's images: " + (", ".join(f"{w} {free:.0f} GB free" for w, free in docker_free()) or "not known")))
             log(f"it takes {', '.join(self.tasks_now())}, " + (f"with its GPU ({self.gpu_said})" if self.gpu_said else
                                                          "with its GPU" if self.gpu else "on the CPU"))
+            if self.light_short():
+                log(f"it would take the photos' light out of textures too, with room for that job's model: {self.light_short()}")
             st = autostart_state()
             offer, note = autostart_offer(st)
             if note:
@@ -2370,6 +2407,8 @@ class Worker:
             + ("" if self.tasks_now() == TASKS else f", taking {', '.join(self.tasks_now())} only")
             + (f", at most {self.args.cpus} cores" if self.args.cpus else "")
             + (f"; it doesn't update itself ({blocked})" if blocked else "; it updates itself when the server says to"))
+        if self.light_short():
+            log(f"not taking the photos' light out of textures until there's room for that job's model: {self.light_short()}")
         updates = not blocked and not self.args.once
         usage = Usage(Path(self.args.home).expanduser())
         sleep, said_sleep = SleepWatch(), 0.0
@@ -2381,6 +2420,8 @@ class Worker:
                 time.sleep(min(wait, 15))
                 continue
             held, self.short = self.held_back(), self.memory_short()
+            if not self.native and "delight" in self.tasks:     # as its room is now: taken once there's room for its model
+                client["tasks"] = list(self.tasks_now())
             asking = {**client, **({"native": self.native_now()} if self.native else {}), "updates": updates, "held": held,     # a GPU whose memory it can't read isn't measured: --gpu all, cdi
                       **({"short": self.short[0], "short_tasks": self.short[1]} if self.short and not held else {}),
                       **({"gpu_free_mb": self.watch.free_mb(), "gpu_total_mb": self.watch.total_mb()} if self.watch else {}),

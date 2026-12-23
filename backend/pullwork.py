@@ -149,10 +149,12 @@ TASK_NAMES = {"reconstruct": "meshing", "abtest": "meshing tests", "filter": "fi
               "pack": "copies for viewing", "thumb": "pictures", "bowl": "backdrops",
               "texture": "texturing again", "body": "climbers' bodies", "texturetest": "texture tests",
               "makers": "hold makers' pictures", "bake": "baked copies", "clean": "stray pieces", "tiles": "tiles",
-              "detail": "boards' holds in full detail", "gymlook": "gym look-overs"}     # each kind of job, as said to whoever reads why a machine waits
+              "detail": "boards' holds in full detail", "gymlook": "gym look-overs",
+              "delight": "textures' own light taken out"}     # each kind of job, as said to whoever reads why a machine waits
 JOB_MODELS = {"body": ("sam-3d-body",)}     # the models (folders of the models dir) each kind of job is handed, once a machine
                                             # (worker script 40 on): SAM 3D Body's weights, which only approved machines get
 BODY_GPU_MB = 7000     # SAM 3D Body's (body.SAM_GPU_MB)
+DELIGHT_GPU_MB = 6000  # taking the photos' light out of a mesh's textures (delight.GPU_MB): no machine without a GPU does it
 DRAIN_TASKS = ("filter",)    # what machines still take while paused: short, and a running harvest waits on it, here otherwise
 # what a machine without a GPU takes by default, on x86-64 (the worker script's CPU_TASKS)
 CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "repack", "texturetest", "makers", "bake", "clean", "tiles", "gymlook")
@@ -1863,6 +1865,8 @@ def gpu_need_mb(kind: str, photos: int) -> int:
         return 0
     if kind == "body":
         return BODY_GPU_MB
+    if kind == "delight":
+        return DELIGHT_GPU_MB
     if kind not in ("reconstruct", "abtest"):
         return OTHER_GPU_MB
     return vggt_place.need_mb(photos)
