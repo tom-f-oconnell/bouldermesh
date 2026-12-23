@@ -8,6 +8,7 @@ identical runs, so anything from one or two seeds is only suggestive.
 <details open><summary>Contents</summary>
 
 - [Relevance filter (`backend/climbs/relevance.py`)](#relevance-filter-backendclimbsrelevancepy)
+- [Which rock a photo shows, by vectors: a test (Dec 23)](#which-rock-a-photo-shows-by-vectors-a-test-dec-23)
 - [Filtering again, and on machines (Nov 12)](#filtering-again-and-on-machines-nov-12)
 - [Does filtering help the mesh?](#does-filtering-help-the-mesh)
 - [The viewpoint check (`backend/climbs/diversity.py`)](#the-viewpoint-check-backendclimbsdiversitypy)
@@ -196,6 +197,28 @@ the gap (128: 7 lost, as slow as brute force; 8 trees and 256 checks: 6 lost, tw
 are the ones that add viewpoints, so brute force stays the default; the bigger saving is keeping what's matched
 (relevance.sqlite), so that a harvest again only matches what's new. A cheaper first pass on 500 features was 16 times
 as fast but missed 3 of 4 real matches among a climb's own photos.
+
+## Which rock a photo shows, by vectors: a test (Dec 23)
+
+Could image vectors shortlist the rock an unlabelled photo shows, for the same-rock check to settle? Of 685 photos from
+climbs' pages, each looked for among 10,212 photos of all 472 rocks with a mesh, less its own upload session and
+near-copies (`experiments/whichrock`, whose README has the rest):
+
+| | right rock first | in the first 10 | in the first 50 |
+|---|---|---|---|
+| CLIP ViT-B/32 (the filter's) | 10% | 32% | 57% |
+| DINOv2 ViT-B/14 | 43% | 69% | 86% |
+| MegaLoc (made for place recognition, MIT) | 72% | 87% | 93% |
+
+- **CLIP is the wrong model for telling rocks apart, not vectors as such.** `relevance.nearest()` still picks by it which
+  8 climbs a new one is compared with (`LINK_NEAREST`), so links are likely missed there; not measured.
+- **SIFT can confirm, but not decide.** On MegaLoc's first 10 rocks (3 photos of each, 30 pairs) it gave the right rock
+  for 48%, another for 4%, and nothing for 48%, over half of which MegaLoc's first rock had right.
+- **Captions match.** Of 39 photos it tied best to another rock, or as well, 16 were by eye the same rock after all or a
+  photo filed under both, and 21 wrong: 16 of those by the captions and lines one person draws on their topo photos, up
+  to 59 inliers, far over the filter's 16.
+
+Nothing in the app uses this yet.
 
 ## Filtering again, and on machines (Nov 12)
 
