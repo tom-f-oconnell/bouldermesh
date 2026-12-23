@@ -59,7 +59,7 @@ class SceneryWalk(val centre: Vec3, rockM: Double, private val subject: String =
     private var smeared = false             // the last frame taken was smeared more than LOOSEST_PX
     /** Whether a frame asked for by hand (askNow()) is still to be taken. */
     val asked: Boolean get() = askedAt != null
-    /** Whether the walk has all the frames it takes by itself: more only by hand. */
+    /** Whether the walk has all the frames it takes by itself (MOST: far more than a walk has): more only by hand. */
     val full: Boolean get() = frames - byHand >= MOST
 
     val total: Int get() = 2 * SECTORS
@@ -195,7 +195,10 @@ class SceneryWalk(val centre: Vec3, rockM: Double, private val subject: String =
         const val FIRST_PX = 1.5        // the least smear bar a frame due starts at (strict's 1 px is for the rock's photos)
         const val LOOSEST_PX = 8.0      // the most smear a frame due is taken with, after SETTLE_S, till it's overdue: at the fit's half size, 4 px
         const val SETTLE_S = 1.0
-        const val MOST = 1000           // frames a walk takes at most by itself: about 500 MB
+        // Frames a walk takes at most by itself: about 5 GB, and over three hours of walking, so only a phone left taking
+        // them by mistake gets there. It was 1,000 (500 MB) until Dec 23, 2026, which a slow walk through two rooms
+        // reached in twenty minutes; the server fits as many as come (a long walk's frames from a file, backend/splat.py)
+        const val MOST = 10_000
         const val MOST_M = 30.0         // further than this (or 4 rings) out counts for no sector
         val COS_FACING = kotlin.math.cos(55 * PI / 180)
     }

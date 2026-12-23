@@ -770,7 +770,9 @@ class ArController(
                 }
                 if (kind == "walk" && synchronized(lock) { flow.session.sceneryCount } % 20 == 1) save()
             } catch (e: Exception) {
-                synchronized(lock) { flow.noGrab("${e.javaClass.simpleName}: ${e.message}") }
+                // said, as a photo that couldn't be saved is: a walk goes on as long as its walker does, and on a phone
+                // with no room left it went on with nothing kept
+                synchronized(lock) { flow.noGrab("${e.javaClass.simpleName}: ${e.message}"); flow.say("A frame of the scenery couldn't be saved: ${e.message}") }
             }
         }
     }

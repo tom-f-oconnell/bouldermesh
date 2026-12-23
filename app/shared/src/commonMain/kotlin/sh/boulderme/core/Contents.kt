@@ -148,11 +148,24 @@ data class UploadGym(val id: String = "", val name: String = "", val ask: Boolea
     }
 }
 
+/**
+ * How far the fit of a capture of the scenery alone has got, while it's on a machine: percent of its steps (its frames
+ * placed, read, and fitted), the seconds it has left where the server can tell, and the step it's on, in the site's words.
+ */
+@Serializable
+data class FitProgress(val percent: Double = 0.0, @SerialName("left_s") val leftS: Double? = null, val step: String? = null) {
+    /** As an upload's status says it: "43%, about 12 min left". */
+    fun said(): String = "${percent.toInt()}%" + (leftS?.let { s ->
+        ", about " + (if (s < 90) "a minute" else if (s < 5400) "${((s + 30) / 60).toInt()} min" else "${((s + 900) / 1800).toInt() / 2.0} hours".replace(".0 ", " ")) + " left"
+    } ?: "")
+}
+
 /** What the server says of one of this phone's uploads (its /api/capture/status). */
 @Serializable
 data class UploadStatus(val status: String = "", val mesh: String? = null, val approved: Boolean = false, val left: List<String> = emptyList(),
                         val failure: String? = null, @SerialName("mesh_gone") val meshGone: Boolean = false, val area: UploadArea? = null, val gym: UploadGym? = null,
-                        val splat: Boolean = false) {   // a capture of the scenery alone (the owner's Splat only): its mesh is its splat, fitted
+                        val splat: Boolean = false,     // a capture of the scenery alone (the owner's Splat only): its mesh is its splat, fitted
+                        val fit: FitProgress? = null) {     // and how far its fit has got, while it's being fitted
     /** Its mesh, to view, if it has one still there: while it's being made again too. */
     val meshed: String? get() = mesh?.takeIf { !meshGone }
 
@@ -167,14 +180,17 @@ data class UploadStatus(val status: String = "", val mesh: String? = null, val a
     }
 
     private fun splatSaid(): Pair<String, String> = when {
-        meshed != null && status in RUNNING -> "Splat fitted; being fitted again now" to "good"
+        meshed != null && status in RUNNING -> ("Splat fitted; being fitted again now" + fitSaid()) to "good"
+        meshed != null && status in WAITING -> "Splat fitted; waiting its turn to be fitted again" to "good"
         meshed != null -> "Splat fitted: only you can see it" to "good"
-        status in RUNNING -> "Its splat is being fitted now" to "wait"
+        status in RUNNING -> ("Its splat is being fitted now" + fitSaid()) to "wait"
         status == "failed" -> ("Fitting its splat failed" + (failure?.let { ": $it" } ?: "")) to "bad"
         status == "gone" -> "It isn't on the server any more" to "bad"
         status == "done" -> "Finished, but no splat came of it" to "bad"
         else -> "Waiting its turn to fit its splat" to "wait"
     }
+
+    private fun fitSaid(): String = fit?.let { " (${it.said()})" } ?: ""
 
     private fun notMeshed(): Pair<String, String> = when (status) {
         in WAITING -> "Waiting its turn to be meshed" to "wait"

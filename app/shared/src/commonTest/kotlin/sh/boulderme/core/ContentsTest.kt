@@ -77,6 +77,19 @@ class ContentsTest {
         assertEquals("Waiting its turn to be meshed" to "wait", UploadStatus("queued", "m1", meshGone = true).said())
         assertEquals(null, UploadStatus("queued", "m1", meshGone = true).meshed)
         assertEquals("Meshing failed: too few photos placed" to "bad", UploadStatus("failed", failure = "too few photos placed").said())
+        // a capture of the scenery alone: its splat fitted, being fitted (how far, and its time left, where the server says), or waiting
+        assertEquals("Its splat is being fitted now" to "wait", UploadStatus("running", splat = true).said())
+        assertEquals("Its splat is being fitted now (43%, about 12 min left)" to "wait",
+            UploadStatus("running", splat = true, fit = FitProgress(43.7, 730.0, "Fit its splat")).said())
+        assertEquals("Splat fitted; being fitted again now (5%)" to "good", UploadStatus("running", "m1", splat = true, fit = FitProgress(5.0)).said())
+        assertEquals("Splat fitted; waiting its turn to be fitted again" to "good", UploadStatus("queued", "m1", splat = true).said())
+        assertEquals("Splat fitted: only you can see it" to "good", UploadStatus("done", "m1", splat = true).said())
+        assertEquals("Waiting its turn to fit its splat" to "wait", UploadStatus("queued", splat = true).said())
+        assertEquals(listOf("0%, about a minute left", "99%, about 2 min left", "50%, about 1.5 hours left", "50%, about 2 hours left"),
+            listOf(FitProgress(0.4, 40.0), FitProgress(99.9, 95.0), FitProgress(50.0, 5400.0), FitProgress(50.0, 7300.0)).map { it.said() })
+        val fitting = Plan.json.decodeFromString(kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(), UploadStatus.serializer()),
+            """{"p":{"status":"running","mesh":null,"splat":true,"fit":{"percent":12.5,"left_s":1500,"step":"Place its frames","new":1}}}""")
+        assertEquals("Its splat is being fitted now (12%, about 25 min left)", fitting["p"]?.said()?.first)
         val got = Plan.json.decodeFromString(kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(), UploadStatus.serializer()),
             """{"ab": {"status": "done", "mesh": "m1", "approved": true, "left": [], "failure": null, "mesh_gone": false}, "cd": {"status": "gone"}}""")
         assertEquals("m1", got["ab"]!!.mesh); assertEquals("gone", got["cd"]!!.status)

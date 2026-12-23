@@ -75,7 +75,7 @@ class SceneryTest {
         assertEquals(1, taken(SceneryWalk(rock, 2.0), 20.0, 1.0) { facing(away, north) }.size)
         // steady, the pace is as it was: a step apart
         assertTrue(gaps(taken(SceneryWalk(rock, 2.0), 10.0, 1.0) { facing(Vec3(it, 1.5, 5.0), north) }).all { it > 0.29 })
-        // smeared, it says so; and past the most it takes by itself, more only by hand
+        // smeared, it says so; and past the most it takes by itself (far more than a walk has), more only by hand
         val w = SceneryWalk(rock, 2.0)
         w.add(facing(away, north), 1.0, blurPx = 20.0)
         assertTrue("steadier" in w.hint(facing(away, north), 90).text)

@@ -48,6 +48,8 @@ phone yet**: see [What's been checked](#whats-been-checked).
    *Scenery*, as they place this visit's frames on the mesh.
    On *Scenery*'s walk (and the owner's *Splat only*), frames are taken as you move or turn, wherever you are: about every
    0.3 m or 8°, and within a couple of seconds however unsteady the phone. *Take* adds one of what's in view.
+   A walk goes on for as long as you walk it (about half a MB a frame, 1,000 of them in twenty minutes): the longer it
+   is, the longer its splat takes to fit.
 6. **Once it's meshed**, it's got by itself when Home next finds that out (*Settings*: *On Wi-Fi* as it comes,
    *Always* or *Never*; each once, so one removed stays removed), or get it from *Get meshes…*; then *View*, on it or
    on its capture, shows it in the site's own viewer (`/m/<id>?app=android`
