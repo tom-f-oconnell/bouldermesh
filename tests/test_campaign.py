@@ -4336,14 +4336,14 @@ server.q("INSERT INTO projects(id,name,created,kind,status,mesh_id) VALUES('bb00
          time.time(), write=True)
 server.q("INSERT INTO projects(id,name,created,kind,status) VALUES('bb0000000002','Worked Climb (harvest)',?,'harvest','harvested')",
          time.time(), write=True)
-real_state = server.MACHINES.state
-server.MACHINES.state = lambda: {"jobs": [
+real_jobs = server.MACHINES.jobs_now
+server.MACHINES.jobs_now = lambda now=None: [
     {"project": "size: aa0000000001", "task": "scale", "state": "running", "machine": "atlas", "minutes": 2.0},
     {"project": "filter: Worked Climb (harvest)", "task": "filter", "state": "queued", "machine": None, "minutes": 0.1},
     {"project": "bb0000000002", "task": "reconstruct", "state": "running", "machine": "hal-2", "minutes": 5.0},
     {"project": "beta: ffffffffffff", "task": "beta", "state": "running", "machine": "Gerty", "minutes": 1.0},
     {"project": "size: aa0000000001", "task": "scale", "state": "done", "machine": "atlas", "minutes": 9.0},
-    {"project": "bb0000000001", "task": "reconstruct", "state": "queued", "machine": None, "minutes": 600.0, "kept": True, "drop_at": 123.0}]}
+    {"project": "bb0000000001", "task": "reconstruct", "state": "queued", "machine": None, "minutes": 600.0, "kept": True, "drop_at": 123.0}]
 try:
     work = server.machine_work()
     assert work["bb0000000001"] == [{"task": "scale", "what": "finding the size of", "state": "running", "machine": "atlas", "minutes": 2.0},
@@ -4365,7 +4365,7 @@ try:
     listed = next(c for c in server.campaigns_listed() if c["id"] == "wk0000000001")
     assert [w["task"] for w in listed["at_work"]] == ["filter", "reconstruct"] and listed["to_come"] == 0, listed["at_work"]
 finally:
-    server.MACHINES.state = real_state
+    server.MACHINES.jobs_now = real_jobs
     server.q("DELETE FROM projects WHERE id IN ('bb0000000001','bb0000000002')", write=True)
     server.q("DELETE FROM campaign_items WHERE campaign_id='wk0000000001'", write=True)
     server.q("DELETE FROM campaigns WHERE id='wk0000000001'", write=True)

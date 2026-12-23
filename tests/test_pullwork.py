@@ -1524,6 +1524,9 @@ assert board.jobs[kept_id].input.exists() and not plain.input.exists(), "a kept 
 assert "wait" in board.work(board.machine(order_box["token"]), "10.0.0.8", {"version": SCRIPT_VERSION}), "nothing to take it up: not given out"
 shown = {j["project"]: j for j in board.state()["jobs"]}
 assert shown["waiting-one"]["kept"] and shown["waiting-one"]["drop_at"] > time.time() + pullwork.ORPHAN_AFTER - 60, shown
+now = time.time()
+assert board.jobs_now(now) == [{**j, "minutes": round((now - (board.jobs[j["id"]].taken or board.jobs[j["id"]].created)) / 60, 1)}
+                               for j in board.state()["jobs"]], "the jobs alone, as the whole state has them"
 first = board.jobs[kept_id].orphaned
 again = pullwork.Board(TMP / "data" / "compute" / "machines.sqlite", TMP / "data" / "compute" / "jobs", lambda: image[0], ctl)
 assert again.jobs[kept_id].orphaned == first, "another restart doesn't put off dropping it"

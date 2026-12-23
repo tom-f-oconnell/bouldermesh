@@ -1708,14 +1708,20 @@ class Board:
         return job
 
     # -- for the admin page ---------------------------------------------------------------------------------------
-    def state(self) -> dict:
-        now = time.time()
+    def jobs_now(self, now: float | None = None) -> list[dict]:
+        """The jobs, as state() has them, without reading what every machine has done: for callers wanting no more."""
+        now = time.time() if now is None else now
         with self.cond:
-            jobs = [{"id": j.id, "project": j.label, "task": j.task, "state": j.state, "machine": j.machine_name, "machine_id": j.machine,
+            return [{"id": j.id, "project": j.label, "task": j.task, "state": j.state, "machine": j.machine_name, "machine_id": j.machine,
                      "prefer": j.prefer,
                      "minutes": round((now - (j.taken or j.created)) / 60, 1),
                      "kept": bool(j.owner == 0 and j.orphaned), "drop_at": j.orphaned + ORPHAN_AFTER if j.owner == 0 and j.orphaned else None}
                     for j in self.jobs.values()]
+
+    def state(self) -> dict:
+        now = time.time()
+        with self.cond:     # re-entrant: the jobs and who's been seen as of one moment
+            jobs = self.jobs_now(now)
             seen = dict(self.seen)
         machines, rules = [], {**RULES, **self.rules()}
         held = {}

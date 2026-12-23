@@ -416,6 +416,9 @@ def init_db() -> None:
                      ("by_link", "TEXT")):
             if c not in cols:
                 con.execute(f"ALTER TABLE projects ADD COLUMN {c} {t}")
+        # a boulder's project (boulder_project(), boulders_to_mesh()): each was a scan of every project's row, wide with
+        # their records
+        con.execute("CREATE INDEX IF NOT EXISTS projects_boulder ON projects(kind, boulder)")
         cols = {r[1] for r in con.execute("PRAGMA table_info(meshes)")}
         for c in ("lat", "lng"):
             if c not in cols:
@@ -601,6 +604,15 @@ def init_db() -> None:
         con.execute("UPDATE campaign_items SET status='hidden', note=? || (SELECT hidden FROM meshes WHERE id=mesh_id) "
                     "WHERE (status='hidden' OR (status='failed' AND note LIKE ?)) AND mesh_id IN (SELECT id FROM meshes WHERE hidden IS NOT NULL)",
                     (HIDDEN_NOTE, HIDDEN_NOTE + "%"))
+        # writes to what the list of areas reads, counted for kept_q() (COUNTED_BY): by triggers, so that every way of
+        # writing counts
+        con.execute("CREATE TABLE IF NOT EXISTS write_counts(what TEXT PRIMARY KEY, n INTEGER NOT NULL)")
+        con.execute("CREATE INDEX IF NOT EXISTS campaign_items_project ON campaign_items(project_id)")   # an area's climbs' projects
+        for (old,) in con.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'counted%'").fetchall():
+            con.execute(f"DROP TRIGGER {old}")     # as they are now, none left over
+        for name, (when, of) in COUNTED_BY.items():
+            con.execute(f"CREATE TRIGGER counted_{name} AFTER {when} BEGIN INSERT INTO write_counts {of} ON CONFLICT(what) DO UPDATE "
+                        "SET n=n+1; END")
         cols = {r[1] for r in con.execute("PRAGMA table_info(projects)")}
         for c in ("device", "app"):     # what took its photos: the phone, and the app if one of ours (note_device())
             if c not in cols:
@@ -763,12 +775,22 @@ def q(sql: str, *args, one=False, write=False):
     every query in turn, a visitor's few queries waited behind the background's (a mesh's beta took 15-40 s after a
     deploy, Dec 7, 2026, the lock held 86% of the time). A SELECT runs on a connection kept from an earlier one
     (dbconn.reading()): a new one's reading of the schema was most of a small query's time, and of the list of meshes'
-    (575 queries, Dec 2026)."""
+    (575 queries, Dec 2026). Within reads_kept(), a read made before gives what it gave then."""
     global _kinds_gen, _areas_gen
+    kept = getattr(_kept, "rows", None)
     if not write and READ_SQL.match(sql):
-        with dbconn.reading(DATA / "bouldermesh.sqlite", sqlite3.Row) as con:
-            rows = [dict(r) for r in con.execute(sql, args).fetchall()]
+        if kept is None:
+            got = _rows(sql, args)
+        else:
+            if (sql, args) not in kept:
+                kept[sql, args] = _rows(sql, args)
+            got = kept[sql, args]
+        rows = [dict(r) for r in got]
         return (rows[0] if rows else None) if one else rows
+    if kept is not None:    # what this thread reads next may be what it wrote
+        kept.clear()
+        _kept.scopes.clear()
+        _kept.counts = None
     with _db_lock, db() as con:
         cur = con.execute(sql, args)
         if not write:
@@ -782,6 +804,76 @@ def q(sql: str, *args, one=False, write=False):
     if AREAS_SQL.search(sql):
         _areas_gen += 1
     return rowid
+
+
+def _rows(sql: str, args: tuple) -> list[sqlite3.Row]:
+    """A SELECT's rows, read on a kept connection (dbconn.reading())."""
+    with dbconn.reading(DATA / "bouldermesh.sqlite", sqlite3.Row) as con:
+        return con.execute(sql, args).fetchall()
+
+
+_kept = threading.local()   # reads_kept()'s, in its thread: rows (q()'s), counts (kept_q()'s), scopes (limit_scope()'s)
+_kept_reads: dict[tuple, tuple] = {}    # kept_q()'s, by (of, sql, args): (the write counts of what it's of then, rows)
+# what kept_q() goes by: write_counts, kept by these triggers ({name: (when, the (what, 1) rows to count)}). By an area's
+# id, writes to its climbs and to the status and harvest of their projects; by "campaign_items", to any area's climbs'
+# boulder and redo, and climbs added or taken away; by another table's name, to the columns of its that areas' reads use
+_area_of = "SELECT DISTINCT campaign_id, 1 FROM campaign_items WHERE project_id={}.id"
+COUNTED_BY = {
+    "items_insert": ("INSERT ON campaign_items", "SELECT 'campaign_items', 1 UNION SELECT NEW.campaign_id, 1"),
+    "items_update": ("UPDATE ON campaign_items", "SELECT NEW.campaign_id, 1 UNION SELECT OLD.campaign_id, 1"),
+    "items_redo": ("UPDATE OF boulder, redo ON campaign_items", "SELECT 'campaign_items', 1"),
+    "items_delete": ("DELETE ON campaign_items", "SELECT 'campaign_items', 1 UNION SELECT OLD.campaign_id, 1"),
+    "projects_insert": ("INSERT ON projects", f"SELECT 'projects', 1 UNION {_area_of.format('NEW')}"),   # one put back, say
+    "projects_delete": ("DELETE ON projects", f"SELECT 'projects', 1 UNION {_area_of.format('OLD')}"),
+    "projects_kind": ("UPDATE OF kind, boulder ON projects", "SELECT 'projects', 1"),
+    "projects_state": ("UPDATE OF status, harvest ON projects WHEN OLD.status IS NOT NEW.status OR OLD.harvest IS NOT NEW.harvest",
+                       _area_of.format("NEW")),
+    **{f"{t}_{op.lower()}": (f"{op}{f' OF {cols}' if op == 'UPDATE' else ''} ON {t}", f"SELECT '{t}', 1")
+       for t, cols in (("meshes", "source, rules"), ("climbs", "lat, lng, area_path"), ("boulders", "routes"))
+       for op in ("INSERT", "UPDATE", "DELETE")},
+}
+
+
+@contextlib.contextmanager
+def reads_kept():
+    """While this thread makes a list of every area (campaigns_listed()): each read q() makes again gives what it gave
+    the first time (copies, to change as callers like), and each kept_q() what an earlier list's gave, while nothing it's
+    of has been written since. Something this thread writes meanwhile lets go of what it kept, and kept_q() is q() for
+    the rest of it.
+    The sqlite3 module lets go of Python's lock for each row it fetches, and a thread waits to get it back from busy
+    ones: the list read ~70,000 rows (945 queries) each time it was made, most of them the same as the time before,
+    and took 8-12 s to make while background work was busy, where alone it took 0.5 s (Dec 2026)."""
+    if getattr(_kept, "rows", None) is not None:
+        yield
+        return
+    _kept.rows, _kept.used, _kept.scopes = {}, set(), {}
+    try:
+        _kept.counts = {r["what"]: r["n"] for r in q("SELECT what, n FROM write_counts")}
+        yield
+    finally:
+        used, _kept.rows, _kept.counts, _kept.used, _kept.scopes = _kept.used, None, None, None, None
+        # let go of those not read this time: with other args, or of an area gone (list(): at once, as another thread's
+        # list may be adding to them)
+        for key in [k for k in list(_kept_reads) if k not in used]:
+            _kept_reads.pop(key, None)
+
+
+def kept_q(of: str | tuple[str, ...], sql: str, *args, one=False):
+    """q() for a read that nothing but what `of` names changes, as COUNTED_BY counts their writes: an area's id, for its
+    own climbs (campaign_items WHERE campaign_id=) and their projects' status and harvest, and tables' names, for the
+    columns of theirs counted. Within reads_kept(), the rows the same read gave an earlier list, if none of those has
+    been written since."""
+    counts = getattr(_kept, "counts", None)
+    if counts is None:
+        return q(sql, *args, one=one)
+    of = (of,) if isinstance(of, str) else of
+    key, now = (of, sql, args), tuple(counts.get(w, 0) for w in of)
+    hit = _kept_reads.get(key)
+    if hit is None or hit[0] != now:
+        hit = _kept_reads[key] = (now, _rows(sql, args))
+    _kept.used.add(key)
+    rows = [dict(r) for r in hit[1]]
+    return (rows[0] if rows else None) if one else rows
 
 
 def new_id() -> str:
@@ -12400,8 +12492,11 @@ def limit_scope(camp: dict) -> tuple[set[str] | None, int]:
     """
     if not camp.get("max_meshes"):
         return None, 0
-    items = q("SELECT source_id, rank, stars, media, boulder, status, climb_id, rerun_rules FROM campaign_items WHERE campaign_id=?",
-              camp["id"])
+    kept, key = getattr(_kept, "scopes", None), (camp["id"], camp["max_meshes"], camp["ord"], camp.get("count_failures"))
+    if kept is not None and key in kept:    # within reads_kept(), worked out once for each area (not to be changed by callers)
+        return kept[key]
+    items = kept_q(camp["id"], "SELECT source_id, rank, stars, media, boulder, status, climb_id, rerun_rules FROM campaign_items "
+                   "WHERE campaign_id=?", camp["id"])
     stale = old_waiting()
     for i in items:
         if i["status"] == "done" and i["climb_id"] in stale and (i["rerun_rules"] or 0) < MESH_RULES:
@@ -12414,6 +12509,8 @@ def limit_scope(camp: dict) -> tuple[set[str] | None, int]:
         statuses = {i["status"] for i in unit}
         made += "done" in statuses
         n += bool("done" in statuses or statuses & set(UNFINISHED) or camp.get("count_failures"))
+    if kept is not None:
+        kept[key] = scope, made
     return scope, made
 
 
@@ -12434,11 +12531,16 @@ def following(item: dict) -> bool:
 
 def ordered_pending(camp: dict, old: bool = False) -> list[dict]:
     """A campaign's waiting climbs, next first: within its limit, if it has one. Not those paused (pause_item()), nor
-    (unless old) those queued again as their meshes are old (queue_old()), which go at low priority (_claim_old())."""
-    items = q("SELECT rank,source_id,name,grade,stars,url,media,project_id,retry,redo,was,boulder,waiting_since,old_rerun,asked_by "
-              "FROM campaign_items WHERE campaign_id=? AND status='pending' AND paused IS NULL AND blocked IS NULL "
-              f"{'' if old else 'AND COALESCE(old_rerun, 0)=0 '}ORDER BY rank", camp["id"])
+    (unless old) those queued again as their meshes are old (queue_old()), which go at low priority (_claim_old()).
+    Past its limit, only those following from work done are read: most of a big area's list, often."""
     scope = in_scope(camp)
+    within = () if scope is None else sorted(scope)
+    items = kept_q(camp["id"], "SELECT rank,source_id,name,grade,stars,url,media,project_id,retry,redo,was,boulder,waiting_since,old_rerun,"
+                   "asked_by FROM campaign_items WHERE campaign_id=? AND status='pending' AND paused IS NULL AND blocked IS NULL "
+                   + ("" if scope is None else f"AND (COALESCE(redo, '')!='' OR source_id IN ({','.join('?' * len(within))})) ")
+                   + "ORDER BY rank", camp["id"], *within)
+    if not old:     # read with them, as the areas' list asks for both
+        items = [i for i in items if not i["old_rerun"]]
     if scope is None:
         items = _in_order(camp, items)
     else:       # a boulder's climbs one after another, so that its mesh is made before going on; and whatever the limit,
@@ -15206,28 +15308,28 @@ REDO_NAMES = {"harvest": "harvest again", "videos": "look for new videos", "rebu
 POOLED = " (pooled)"     # the name of a project made, before boulders had their own, from every harvest of a boulder for one of its climbs
 
 
+AREA_BOULDERS = "SELECT boulder, COUNT(*) n FROM campaign_items WHERE campaign_id=? GROUP BY boulder"   # an area's climbs on each boulder
+
+
 def boulders_to_mesh(camp_id: str) -> list[dict]:
     """An area's boulders with more than one problem (on its list, or many_problems()), at least one of them been
     through, whose own mesh hasn't been made or queued: each one's highest-ranked climb that's been through, to queue it
-    on."""
-    rows = q("""SELECT ci.source_id, ci.boulder, ci.rank, ci.climb_id FROM campaign_items ci
+    on. Each boulder's climb is picked by the query (MIN() takes the other columns from its row), and those with a
+    boulder project left out by it: the Areas tab read every climb and every boulder project for each area (Dec 2026)."""
+    rows = kept_q((camp_id, "campaign_items", "projects"), """SELECT ci.source_id, ci.boulder, MIN(ci.rank) AS rank, ci.climb_id
+                FROM campaign_items ci
                 WHERE ci.campaign_id=? AND ci.boulder IS NOT NULL AND ci.status IN ('done','skipped','failed','hidden') AND ci.redo IS NULL
                   AND NOT EXISTS (SELECT 1 FROM campaign_items z WHERE z.boulder=ci.boulder AND z.redo IN ('boulder','boulder+again','pool'))
-                ORDER BY ci.rank""", camp_id)
-    have = {r["boulder"] for r in q("SELECT boulder FROM projects WHERE kind='boulder'")}
-    listed = {r["boulder"]: r["n"] for r in q("SELECT boulder, count(*) AS n FROM campaign_items WHERE campaign_id=? GROUP BY boulder",
-                                               camp_id)}
-    out, seen = [], set()
-    for r in rows:
-        boulder = r["boulder"]
-        if not pools_whole(boulder):    # a group's climbs whose photos match are pooled instead (settle_clusters())
-            continue
-        if boulder in seen or boulder in have:
-            continue
-        seen.add(boulder)
-        if listed.get(boulder, 0) >= 2 or many_problems(boulder):     # one problem: its own mesh is its boulder's
-            out.append(r)
-    return out
+                  AND ci.boulder NOT IN (SELECT boulder FROM projects WHERE kind='boulder' AND boulder IS NOT NULL)
+                GROUP BY ci.boulder ORDER BY rank""", camp_id)
+    listed = {r["boulder"]: r["n"] for r in kept_q(camp_id, AREA_BOULDERS, camp_id)}
+    firsts = [r for r in rows if pools_whole(r["boulder"])]     # a group's climbs whose photos match are pooled instead (settle_clusters())
+    one = [r["boulder"] for r in firsts if listed.get(r["boulder"], 0) < 2]     # one problem: its own mesh is its boulder's
+    marks = ",".join("?" * len(one))    # read at once, for all of them: one by one, they were the list of areas' most queries
+    known = {r["area_path"]: r["n"] for r in kept_q("climbs", f"SELECT area_path, count(*) AS n FROM climbs WHERE area_path IN ({marks}) "
+                                                    "GROUP BY area_path", *one)} if one else {}
+    routes = {r["key"]: r["routes"] for r in kept_q("boulders", f"SELECT key, routes FROM boulders WHERE key IN ({marks})", *one)} if one else {}
+    return [r for r in firsts if listed.get(r["boulder"], 0) >= 2 or many_problems(r["boulder"], known, routes)]
 
 
 def queue_boulders(camp_id: str) -> int:
@@ -15250,11 +15352,12 @@ def queue_boulders(camp_id: str) -> int:
 def triable(camp_id: str) -> list[dict]:
     """An area's climbs skipped for too few viewpoints whose harvest the current rules would mesh (diversity.judge()),
     but not those with new photos, which Rebuild changed meshes."""
-    rows = q("""SELECT ci.source_id, ci.status, p.harvest FROM campaign_items ci JOIN projects p ON p.id=ci.project_id
+    rows = kept_q(camp_id, """SELECT ci.source_id, ci.status, p.harvest -> '$.diversity' AS diversity FROM campaign_items ci
+                JOIN projects p ON p.id=ci.project_id
                 WHERE ci.campaign_id=? AND ci.status='skipped' AND ci.redo IS NULL AND ci.mesh_id IS NULL AND ci.changed=0
                   AND p.status='harvested' AND p.harvest IS NOT NULL""", camp_id)
     return [{"source_id": r["source_id"], "status": r["status"]} for r in rows
-            if diversity_mod.judge(json.loads(r["harvest"]).get("diversity")) != "poor"]
+            if diversity_mod.judge(json.loads(r["diversity"]) if r["diversity"] else None) != "poor"]
 
 
 def queue_redo(camp_id: str, what: str) -> int:
@@ -15294,10 +15397,11 @@ def queue_redo(camp_id: str, what: str) -> int:
 
 def redo_rows(camp_id: str, what: str) -> list[dict]:
     """An area's climbs that queue_redo() queues for what (not "try-skipped": triable()), in the area's order."""
-    return q("SELECT ci.source_id, ci.status, ci.boulder, ci.climb_id FROM campaign_items ci JOIN projects p ON p.id=ci.project_id "
-             "WHERE ci.campaign_id=? AND ci.status IN ('done','skipped','failed','hidden') AND p.status NOT IN ('queued','running','harvesting')"
-             + ("" if what.split("+")[0] in ("harvest", "videos", "more", "new") else " AND p.harvest IS NOT NULL")
-             + (" AND ci.changed=1" if what == "rebuild-changed" else "") + " ORDER BY ci.rank", camp_id)
+    return kept_q(camp_id, "SELECT ci.source_id, ci.status, ci.boulder, ci.climb_id FROM campaign_items ci "
+                  "JOIN projects p ON p.id=ci.project_id WHERE ci.campaign_id=? AND ci.status IN ('done','skipped','failed','hidden') "
+                  "AND p.status NOT IN ('queued','running','harvesting')"
+                  + ("" if what.split("+")[0] in ("harvest", "videos", "more", "new") else " AND p.harvest IS NOT NULL")
+                  + (" AND ci.changed=1" if what == "rebuild-changed" else "") + " ORDER BY ci.rank", camp_id)
 
 
 def rebuild_boulders(camp_id: str, rows: list[dict]) -> dict[str, dict]:
@@ -20193,22 +20297,23 @@ def area_idle_why(cid: str) -> str | None:
 def campaign_view(camp: dict) -> dict:
     """A campaign for the UI, with where it's got to."""
     cid = camp["id"]
-    counts = {r["status"]: r["n"] for r in q("SELECT status,COUNT(*) n FROM campaign_items WHERE campaign_id=? GROUP BY status", cid)}
-    again = {"queued": q("SELECT COUNT(*) n FROM campaign_items WHERE campaign_id=? AND redo IS NOT NULL AND status IN ('pending','running') "
-                         "AND COALESCE(old_rerun, 0)=0", cid, one=True)["n"],
+    counts = {r["status"]: r["n"] for r in kept_q(cid, "SELECT status,COUNT(*) n FROM campaign_items WHERE campaign_id=? GROUP BY status", cid)}
+    again = {"queued": kept_q(cid, "SELECT COUNT(*) n FROM campaign_items WHERE campaign_id=? AND redo IS NOT NULL "
+                              "AND status IN ('pending','running') AND COALESCE(old_rerun, 0)=0", cid, one=True)["n"],
              "changed": len(redo_rows(cid, "rebuild-changed"))}     # as Rebuild changed would queue them
     again["boulders"] = len(boulders_to_mesh(cid))
-    kinds, leaves = boulder_kinds(), q("SELECT boulder, COUNT(*) n FROM campaign_items WHERE campaign_id=? GROUP BY boulder", cid)
+    kinds, leaves = boulder_kinds(), kept_q(cid, AREA_BOULDERS, cid)
     found = [leaf_kind(r["boulder"], kinds) for r in leaves if r["boulder"]]
     listed = {"climbs": sum(r["n"] for r in leaves), "boulders": found.count("boulder"), "groups": found.count("group"),
               "unread": len(found) - found.count("boulder") - found.count("group")}    # its lowest areas, as MP says
     again["triable"] = len(triable(cid))
-    again["old"] = q(f"SELECT COUNT(*) n FROM campaign_items ci JOIN meshes m ON m.id=ci.mesh_id WHERE ci.campaign_id=? AND {OLD_MESH}",
-                     cid, one=True)["n"]     # climbs whose mesh was made before the rules (MESH_RULES): not done yet
-    worked = q("SELECT rank,name,grade,stars,url,climb_id,mesh_id,project_id,status,note,updated,started,ended FROM campaign_items "
-               "WHERE campaign_id=? AND status NOT IN ('pending','running') ORDER BY updated DESC LIMIT 300", cid)
-    running = q("SELECT rank,name,grade,stars,project_id,source_id,boulder,redo,pool,updated,started,paused,old_rerun FROM campaign_items "
-                "WHERE campaign_id=? AND status='running' ORDER BY updated", cid)
+    # climbs whose mesh was made before the rules (MESH_RULES): not done yet
+    again["old"] = kept_q((cid, "meshes"), f"SELECT COUNT(*) n FROM campaign_items ci JOIN meshes m ON m.id=ci.mesh_id "
+                          f"WHERE ci.campaign_id=? AND {OLD_MESH}", cid, one=True)["n"]
+    worked = kept_q(cid, "SELECT rank,name,grade,stars,url,climb_id,mesh_id,project_id,status,note,updated,started,ended FROM campaign_items "
+                    "WHERE campaign_id=? AND status NOT IN ('pending','running') ORDER BY updated DESC LIMIT 300", cid)
+    running = kept_q(cid, "SELECT rank,name,grade,stars,project_id,source_id,boulder,redo,pool,updated,started,paused,old_rerun "
+                     "FROM campaign_items WHERE campaign_id=? AND status='running' ORDER BY updated", cid)
     for r in running:
         # one meshing its boulder (or a group its photos matched) is on that project, not its own harvest, which is done
         first, pool = (r["redo"] or "").split("+")[0], r.pop("pool", None)
@@ -20225,8 +20330,8 @@ def campaign_view(camp: dict) -> dict:
         except Exception as e:      # only the panel is lost
             print(f"error: the boulder panel of {r['name']}: {type(e).__name__}: {e}", flush=True)
             r["boulder_panel"] = None
-    paused = q("SELECT rank,name,grade,stars,source_id,project_id,note,paused FROM campaign_items "
-               "WHERE campaign_id=? AND status='pending' AND paused IS NOT NULL ORDER BY paused", cid)
+    paused = kept_q(cid, "SELECT rank,name,grade,stars,source_id,project_id,note,paused FROM campaign_items "
+                    "WHERE campaign_id=? AND status='pending' AND paused IS NOT NULL ORDER BY paused", cid)
     if paused:
         counts["paused"] = len(paused)
     pending = ordered_pending(camp)
@@ -20234,9 +20339,9 @@ def campaign_view(camp: dict) -> dict:
         i["note"] = next_why(i)
     # queued again as their meshes are old (queue_old()): at low priority, counted and listed apart from its own
     old_next = [i for i in ordered_pending(camp, old=True) if i["old_rerun"] in (1, 3, 4)]
-    old_counts = {r["status"]: r["n"] for r in q("SELECT status, COUNT(*) n FROM campaign_items WHERE campaign_id=? AND old_rerun IN (1, 3, 4) "
-                                                  "AND status IN ('pending','running','waiting','harvested') AND paused IS NULL "
-                                                  "GROUP BY status", cid)}
+    old_counts = {r["status"]: r["n"] for r in kept_q(cid, "SELECT status, COUNT(*) n FROM campaign_items WHERE campaign_id=? "
+                                                       "AND old_rerun IN (1, 3, 4) AND status IN ('pending','running','waiting','harvested') "
+                                                       "AND paused IS NULL GROUP BY status", cid)}
     for k, n in old_counts.items():
         counts[k] = counts.get(k, 0) - n
     made = None
@@ -20244,13 +20349,13 @@ def campaign_view(camp: dict) -> dict:
         counts["beyond"] = counts.get("pending", 0) - len(paused) - len(pending)
         counts["pending"] = len(pending) + len(paused)
         made = limit_scope(camp)[1]
-    last_mesh = q("SELECT MAX(updated) t FROM campaign_items WHERE campaign_id=? AND status='done' AND mesh_id IS NOT NULL",
-                  cid, one=True)["t"]
+    last_mesh = kept_q(cid, "SELECT MAX(updated) t FROM campaign_items WHERE campaign_id=? AND status='done' AND mesh_id IS NOT NULL",
+                       cid, one=True)["t"]
     old_queued = sum(old_counts.values())
     # its climbs still to go whose photos are offloaded, to be brought back from the backup first; and those blocked as lost
-    needs_backup = backup_needs([r["project_id"] for r in q("SELECT project_id FROM campaign_items WHERE campaign_id=? AND status IN "
-                                                            "('pending','waiting','harvested') AND project_id IS NOT NULL", cid)])
-    blocked = q("SELECT COUNT(*) n FROM campaign_items WHERE campaign_id=? AND blocked IS NOT NULL", cid, one=True)["n"]
+    needs_backup = backup_needs([r["project_id"] for r in kept_q(cid, "SELECT project_id FROM campaign_items WHERE campaign_id=? AND status IN "
+                                                                 "('pending','waiting','harvested') AND project_id IS NOT NULL", cid)])
+    blocked = kept_q(cid, "SELECT COUNT(*) n FROM campaign_items WHERE campaign_id=? AND blocked IS NOT NULL", cid, one=True)["n"]
     return {**camp, "counts": counts, "again": again, "listed": listed, "old_queued": old_queued, "needs_backup": needs_backup,
             "blocked": blocked, "worked": worked, "current": running[0] if running else None,
             "running": running, "paused": paused, "next": pending[:10], "old_next": old_next[:10], "machine_wait": machine_wait(cid), "made": made, "last_mesh": last_mesh,
@@ -20320,18 +20425,28 @@ def again_progress(areas: dict[str, list[dict]] | None = None) -> dict[str, dict
     restart, and not retried yet), active (being worked on now),
     paused, waiting (for volunteers, or for the rest of its boulder's), on_hold (its climbs queued again, while the area
     isn't running), queued (the rest)}}, for areas with any still to go.
-    A project counted as one of the area's climbs isn't counted again for itself."""
-    marks = q("SELECT kind, campaign_id, id, queued, ended FROM again_marks WHERE ended IS NULL OR ended > ?",
-              time.time() - 30 * 86400)
-    if not any(m["ended"] is None for m in marks):
+    A project counted as one of the area's climbs isn't counted again for itself. Only the marks of areas with one
+    still to go are read: a month's of all of them were most of what the list of areas read (Dec 2026)."""
+    opened = q("SELECT kind, campaign_id, id FROM again_marks WHERE ended IS NULL")
+    if not opened:
         return {}
+    since = time.time() - 30 * 86400
+    if areas is None:
+        areas = project_areas() if q("SELECT 1 FROM again_marks WHERE kind='project' AND (ended IS NULL OR ended > ?) LIMIT 1",
+                                     since) else {}
+    live = sorted({m["campaign_id"] for m in opened if m["kind"] == "item"} |
+                  {a["id"] for m in opened if m["kind"] == "project" for a in areas.get(m["id"], []) if a.get("id")})
+    pids = sorted(pid for pid, on in areas.items() if any(a.get("id") in live for a in on))
+    of_live, of_pids = ",".join("?" * len(live)), ",".join("?" * len(pids))
+    marks = q(f"SELECT kind, campaign_id, id, queued, ended FROM again_marks WHERE (ended IS NULL OR ended > ?) AND "
+              f"((kind='item' AND campaign_id IN ({of_live})) OR (kind='project' AND id IN ({of_pids})))", since, *live, *pids)
     items = {(r["campaign_id"], r["source_id"]): r for r in q(
         "SELECT ci.campaign_id, ci.source_id, ci.status, ci.paused, ci.project_id, p.status AS pstatus FROM campaign_items ci "
         "JOIN again_marks a ON a.kind='item' AND a.campaign_id=ci.campaign_id AND a.id=ci.source_id "
-        "LEFT JOIN projects p ON p.id=ci.project_id")}
-    projects = {r["id"]: r for r in q("SELECT p.id, p.status FROM projects p JOIN again_marks a ON a.kind='project' AND a.id=p.id")}
-    if areas is None:
-        areas = project_areas() if any(m["kind"] == "project" for m in marks) else {}
+        f"LEFT JOIN projects p ON p.id=ci.project_id WHERE ci.campaign_id IN ({of_live})", *live)}
+    marked = sorted({m["id"] for m in marks if m["kind"] == "project"})
+    projects = {r["id"]: r for r in q(f"SELECT id, status FROM projects WHERE id IN ({','.join('?' * len(marked))})", *marked)} \
+        if marked else {}
     by: dict[str, list[dict]] = {}
     for m in marks:
         if m["kind"] == "item":
@@ -20389,8 +20504,8 @@ def campaigns_listed() -> list[dict]:
     or for the rest of their boulder's), otherwise its status; "place", its place in the order areas are taken; and
     "jobs", its projects being meshed or waiting to be, if any (area_jobs()).
     Those being worked on first, the one with the newest mesh first; then those queued and waiting, in the order they're
-    taken; then the rest, newest first."""
-    with settings().snapshot():
+    taken; then the rest, newest first. Made with reads_kept(): what's read again is what was read last time."""
+    with settings().snapshot(), reads_kept():
         return _campaigns_listed()
 
 
@@ -20427,10 +20542,11 @@ def _campaigns_listed() -> list[dict]:
         v["place"] = order.index(c["id"]) + 1 if c["id"] in order else None
         # done only as a whole: its list finished with no limit, and something meshed; else partial, with what it was run for
         v["runs_said"] = runs_said(c)
-        v["meshed"] = q("SELECT COUNT(*) n FROM campaign_items WHERE campaign_id=? AND status='done' AND mesh_id IS NOT NULL",
-                        c["id"], one=True)["n"]
-        v["climbs"] = q("SELECT COUNT(*) n FROM campaign_items WHERE campaign_id=?", c["id"], one=True)["n"]
-        at = None if v.get("list_url") else q(     # a list of the hardest is of climbs the world over: nowhere on the map
+        v["meshed"] = kept_q(c["id"], "SELECT COUNT(*) n FROM campaign_items WHERE campaign_id=? AND status='done' AND mesh_id IS NOT NULL",
+                             c["id"], one=True)["n"]
+        v["climbs"] = kept_q(c["id"], "SELECT COUNT(*) n FROM campaign_items WHERE campaign_id=?", c["id"], one=True)["n"]
+        at = None if v.get("list_url") else kept_q(     # a list of the hardest is of climbs the world over: nowhere on the map
+            (c["id"], "climbs"),
             "SELECT AVG(cl.lat) lat, AVG(cl.lng) lng FROM campaign_items ci JOIN climbs cl ON cl.id=ci.climb_id "
             "WHERE ci.campaign_id=? AND cl.lat IS NOT NULL AND cl.lng IS NOT NULL", c["id"], one=True)
         v["lat"], v["lng"] = (at["lat"], at["lng"]) if at else (None, None)     # where its climbs are, for the areas map
@@ -23829,14 +23945,17 @@ def machine_work() -> dict[str, list]:
     project being worked on as such even when its own status isn't running (a finished mesh's size, say)."""
     out: dict[str, list] = {}
     try:
-        jobs = [j for j in MACHINES.state()["jobs"] if j["state"] in ("queued", "running")]
+        jobs = [j for j in MACHINES.jobs_now() if j["state"] in ("queued", "running")]
     except Exception:  # noqa: BLE001 - the list is only less informative
         return out
-    by_mesh = {r["mesh_id"]: r["id"] for r in q("SELECT id, mesh_id FROM projects WHERE mesh_id IS NOT NULL")}
+    of_mesh = [re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture|backdrop|texture again): ([0-9a-f]{12})", j.get("project") or "")
+               for j in jobs]
+    mids = sorted({m[1] for m in of_mesh if m})     # only those meshes' projects: every project's were 800+ rows
+    by_mesh = {r["mesh_id"]: r["id"] for r in q(f"SELECT id, mesh_id FROM projects WHERE mesh_id IN ({','.join('?' * len(mids))})",
+                                                *mids)} if mids else {}
     by_name = None
-    for j in jobs:
+    for j, m in zip(jobs, of_mesh):
         label = j.get("project") or ""
-        m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture|backdrop|texture again): ([0-9a-f]{12})", label)
         pid = by_mesh.get(m[1]) if m else label if re.fullmatch(r"[0-9a-f]{12}", label) else None
         if pid is None and label.startswith("filter: "):
             if by_name is None:
@@ -30700,7 +30819,7 @@ def end_fleet_machine(mid: str) -> str:
 
 def texture_tests_state() -> dict:
     """The test sets, builds and latest runs (newest first) for the admin page."""
-    running = {j["project"]: j for j in MACHINES.state()["jobs"]} if isinstance(_executor, pullwork.Board) else {}
+    running = {j["project"]: j for j in MACHINES.jobs_now()} if isinstance(_executor, pullwork.Board) else {}
     runs = []
     for d in sorted((TEXTESTS / "runs").iterdir(), reverse=True)[:20] if (TEXTESTS / "runs").is_dir() else []:
         req, summ = _read_json(d / "request.json") or {}, _read_json(d / "summary.json")
