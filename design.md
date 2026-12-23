@@ -3366,6 +3366,11 @@ opens where the sharp frame that saw the most was, looking where it looked (the 
 takes it along the whole walk, smoothed, at a walk's pace (`scene-cameras.json`: where each frame was): the splat is
 sharpest from where it was seen, and whoever walked it could walk there.
 
+**Fitted again,** a splat alone keeps the fit before (`splat_set_aside()`): its files, in the mesh's folder's
+`splats-replaced/<when it was fitted>` for 30 days, served to nobody. A fit is an hour of a GPU, and each places its
+frames afresh, which alone moved a room's score by 0.9 dB between two fits with the same settings (Dec 23, 2026): one
+made again may come out worse. Putting one back is by hand, its files moved over the mesh's own.
+
 Tried on hal's 3090 with gsplat 1.5.3 (torch 2.4.1 with CUDA 12.4, Python 3.10, in a scratch environment) on Monkey Gone
 to Heaven, whose 115 placed photos are the most of any mesh: 7,000 steps took 62 s, and kept 88,600 of 278,000 blobs
 (2.8 MB). From the framing it shows trees and nearby rock in place, with smears where only a photo or two looked.

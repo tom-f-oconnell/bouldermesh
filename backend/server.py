@@ -17200,6 +17200,44 @@ def run_splat_only(proj: dict) -> bool:
         return failed(f"{type(e).__name__}: {e}")
 
 
+SPLAT_SET_ASIDE = "splats-replaced"     # a splat alone's folder of the fits that later ones took the place of
+SPLAT_REPLACED_DAYS = 30                # how long each is kept there
+
+
+def splat_set_aside(d: Path, now: float | None = None) -> str | None:
+    """Keep a splat alone's fit (what a splat job made of it, remote_job.MADE) as another is about to take its place, in
+    SPLAT_SET_ASIDE/<when it was fitted>: a fit is an hour of a GPU, and one made again may come out worse (each places
+    its frames afresh, which alone moved the christmas room's score by 0.9 dB, Dec 23, 2026). By hard links (copies,
+    where the disk has none), so its files stay where they are until the new ones replace them. Fits set aside over
+    SPLAT_REPLACED_DAYS ago are deleted, only once there's one in their place. Nothing in there is served. Returns the
+    folder's name, or None with no fit to keep."""
+    import remote_job
+    if not (d / splat_mod.FILE).is_file():
+        return None
+    now = time.time() if now is None else now
+    aside = d / SPLAT_SET_ASIDE
+    for old in list(aside.iterdir()) if aside.is_dir() else []:
+        try:
+            if old.is_dir() and re.fullmatch(r"\d{8}-\d{6}(-\d+)?", old.name) and now - old.stat().st_mtime > SPLAT_REPLACED_DAYS * 86400:
+                shutil.rmtree(old)
+        except OSError:
+            pass
+    rec = _read_json(d / splat_mod.RECORD)
+    made = rec.get("created") if isinstance(rec, dict) else None
+    stem = time.strftime("%Y%m%d-%H%M%S", time.gmtime(made if isinstance(made, (int, float)) else (d / splat_mod.FILE).stat().st_mtime))
+    to, n = aside / stem, 1
+    while to.exists():
+        to, n = aside / f"{stem}-{n}", n + 1
+    to.mkdir(parents=True)
+    for f in d.iterdir():
+        if f.is_file() and remote_job.MADE["splat"].fullmatch(f.name):
+            try:
+                os.link(f, to / f.name)
+            except OSError:
+                shutil.copy2(f, to / f.name)
+    return to.name
+
+
 def _run_splat_only(proj: dict, mid: str | None, failed) -> bool:
     pid = proj["id"]
     log = lambda s: append_log(pid, "the splat: " + s)  # noqa: E731
@@ -17229,9 +17267,15 @@ def _run_splat_only(proj: dict, mid: str | None, failed) -> bool:
             return failed(f"nothing fitted came back ({', '.join(made) or 'nothing at all'})")
         mid = mid or new_id()
         (MESHES / mid).mkdir(parents=True, exist_ok=True)
+        try:
+            before = splat_set_aside(MESHES / mid)
+        except OSError as e:    # the new fit isn't lost over it
+            before = None
+            log(f"the fit before this one couldn't be kept ({e})")
         moved = take_made(back, mid, "splat")
         splat_only_mesh(proj, mid)
-        log(f"fitted: {', '.join(moved)}{note_splat_fit(pid, mid, blur)}; seen by the owner alone, at " + (f"{SITE_URL.rstrip('/')}/m/{mid}" if SITE_URL else f"mesh {mid}"))
+        log(f"fitted: {', '.join(moved)}{note_splat_fit(pid, mid, blur)}; seen by the owner alone, at " + (f"{SITE_URL.rstrip('/')}/m/{mid}" if SITE_URL else f"mesh {mid}")
+            + (f"; the fit before it is kept {SPLAT_REPLACED_DAYS} days, in its folder's {SPLAT_SET_ASIDE}/{before}" if before else ""))
         (PROJECTS / pid / "scenery" / SCENERY_TRIED).write_text(json.dumps({"mesh": mid, "at": time.time(), "what": f"fitted: {', '.join(moved)}"}))
     finally:
         shutil.rmtree(back, ignore_errors=True)

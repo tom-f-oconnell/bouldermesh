@@ -13,6 +13,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -242,6 +243,12 @@ asked.clear()
 assert server.run_scenery(PID) is False and asked["prio"] == server.PRIO_NEXT and given["blur"] == {**splat.BLUR, "coarse": True}, (asked, given.get("blur"))
 assert server.q("SELECT mesh_id FROM projects WHERE id=?", PID, one=True)["mesh_id"] == MID
 assert [r["mesh"] for r in server.splat_fits()] == [MID, MID] and server.splat_fits()[0]["psnr"] == 12.0
+# the fit it took the place of is kept beside it (one made again may come out worse), and isn't served
+aside = server.MESHES / MID / server.SPLAT_SET_ASIDE
+kept = sorted(aside.iterdir())
+assert len(kept) == 1 and sorted(f.name for f in kept[0].iterdir()) == sorted([splat.FILE, splat.RECORD]), kept
+assert f"the fit before it is kept {server.SPLAT_REPLACED_DAYS} days, in its folder's {server.SPLAT_SET_ASIDE}/{kept[0].name}" in (server.PROJECTS / PID / "job.log").read_text()
+assert req(f"/meshes/{MID}/{server.SPLAT_SET_ASIDE}/{kept[0].name}/{splat.FILE}", OWNER)[0] == 404
 (server.PROJECTS / PID / "scenery" / server.SCENERY_ASKED).unlink()        # as the worker's thread does
 
 # ---- fitted from its frames as their own features place them (splat.fit_walk()): the list says where a visitor's view of
@@ -259,6 +266,15 @@ assert m["splat_only"]["far"] is True
 assert m["splat_only"]["walk"] is True and (server.MESHES / MID / splat.CAMERAS_FILE).is_file() and not (server.MESHES / MID / "notes.txt").exists()
 # where its frames were: its owner's alone, as the rest of what's kept with it
 assert req(f"/meshes/{MID}/{splat.CAMERAS_FILE}", OWNER)[0] == 200 and req(f"/meshes/{MID}/{splat.CAMERAS_FILE}", NOBODY)[0] == 404
+# another fit, another kept, each as it was (the first two knew nothing of sides, and had no frames' places); for a month
+# from when it was replaced, and only while there's a fit in its place
+kept = sorted(aside.iterdir())
+assert len(kept) == 2 and not any("facing" in json.loads((k / splat.RECORD).read_text()) or (k / splat.CAMERAS_FILE).exists() for k in kept), kept
+assert "facing" in json.loads((server.MESHES / MID / splat.RECORD).read_text())
+assert server.splat_set_aside(tmp / "nowhere") is None and server.splat_set_aside(aside) is None
+last = server.splat_set_aside(server.MESHES / MID, now=time.time() + (server.SPLAT_REPLACED_DAYS + 1) * 86400)
+assert [k.name for k in aside.iterdir()] == [last] and (aside / last / splat.CAMERAS_FILE).is_file(), list(aside.iterdir())
+assert json.loads((aside / last / splat.RECORD).read_text()) == json.loads((server.MESHES / MID / splat.RECORD).read_text())
 assert splat.quality(tmp / "nowhere") == {"psnr": None, "rock": None, "subject": None, "facing": False, "far": False, "view": None}
 (tmp / "odd").mkdir()
 (tmp / "odd" / splat.RECORD).write_text(json.dumps({"view": {"eye": [1, 2], "target": "x"}, "facing": {"one_sided": 0}}))
