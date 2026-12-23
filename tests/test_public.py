@@ -173,6 +173,14 @@ def with_token(tmp: Path) -> None:
         st, h, gz = req(B, "GET", "/", headers={"Accept-Encoding": "gzip, br"})
         assert h["Content-Encoding"] == "gzip" and gzip.decompress(gz) == page and h["Cache-Control"] == "no-cache, no-transform", h
         assert b'<meta property="og:title" content="boulderme.sh">' in page and b'href="https://rocks.example/"' in page, "its preview"
+        # with the site's own picture, its icon as wide and tall as a mesh's: LinkedIn shows no preview of a link without one
+        pic = re.search(rb'<meta property="og:image" content="https://rocks\.example(/static/preview\.png\?v=[0-9a-f]{8})">', page)
+        assert pic and b'<meta property="og:image:width" content="1200">' in page and b'<meta property="og:image:height" content="630">' in page \
+            and b'<meta name="twitter:card" content="summary_large_image">' in page, page[:2500]
+        st, h, png = req(B, "GET", pic[1].decode())
+        assert st == 200 and h["Content-Type"] == "image/png" and h["Cache-Control"].startswith("public, max-age="), (st, h)
+        assert png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png[16:24]) == (1200, 630) and len(png) < 5 << 20, "a PNG of that size"
+        assert png == (ROOT / "frontend" / "preview.png").read_bytes()
         assert f"connect-src 'self' data: blob: http://localhost:{srv.admin_port}" in csp, \
             "buffers embedded in a mesh load as data: URLs; the Admin button may look for the admin page"
         st, h, s = req(B, "GET", "/api/status")

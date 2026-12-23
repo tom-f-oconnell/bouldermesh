@@ -4404,6 +4404,18 @@ approval, so theirs failed whenever tried. They're queued once unhidden or appro
 Chromium and its libraries take about 0.6 GB of the server's image (`THUMBS=1`, the default); the machines'
 have them too, to draw pictures for it.
 
+**The site's own.** A link to the home page had a title and a line about it but no picture: its icon was only an SVG,
+which previews don't generally take. On Dec 23, 2026 LinkedIn's *Add media* said "We couldn't load a preview for this
+link" of it. So `app/make_icons.py` draws the icon on the apps' dark background at a mesh's picture's size
+(`frontend/preview.png`, kept in git, 38 KB), and `page_head()` names it for the site's own address
+(`site_picture()`, with a few figures of its hash, so that one drawn again is fetched again). A climb's or boulder's
+page with no picture drawn yet still has none.
+
+LinkedIn's fetcher hadn't been turned away: Caddy's log has LinkedInBot's two reads of `/` and of `robots.txt` in that
+minute, all answered 200 through Cloudflare, whose rules in `robots.txt` name only training crawlers. Its help asks for
+a picture of at least 1200 x 627, under 5 MB. Whether the picture was all it lacked isn't confirmed: it keeps what it
+read of a link for days, and its Post Inspector (linkedin.com/post-inspector) reads one again.
+
 
 ## The page's tabs (`frontend/index.html`)
 

@@ -25137,17 +25137,36 @@ def mesh_picture(mid: str | None) -> str | None:
     return f"/meshes/{mid}/thumb.jpg?v={pic['v']}" if pic else None
 
 
+SITE_PICTURE = "preview.png"    # the site's own picture, in frontend/: its icon, as wide and tall as a mesh's picture (app/make_icons.py)
+_site_picture: dict = {"mtime": None, "path": None}
+
+
+def site_picture() -> str | None:
+    """Where the site's own picture is (SITE_PICTURE), for the preview of a link to the site itself (page_head()): named by
+    what's in it, so that one drawn again is fetched again. None without the file."""
+    f = FRONTEND / SITE_PICTURE
+    try:
+        mtime = f.stat().st_mtime
+    except OSError:
+        return None
+    if _site_picture["mtime"] != mtime:
+        _site_picture.update(mtime=mtime, path=f"/static/{SITE_PICTURE}?v={hashlib.sha256(f.read_bytes()).hexdigest()[:8]}")
+    return _site_picture["path"]
+
+
 def page_head(title: str, text: str, path: str | None, found: bool = True, mid: str | None = None) -> str:
-    """The page's title, and what apps showing a link's preview (WhatsApp, iMessage, Slack) read: its title and a line
-    about it, the link's own address, and the picture of the mesh it opens (mid's, thumbs.py), where SITE_URL says the
-    site's."""
+    """The page's title, and what apps showing a link's preview (WhatsApp, iMessage, Slack, LinkedIn) read: its title and
+    a line about it, the link's own address, and its picture, where SITE_URL says the site's: of the mesh it opens (mid's,
+    thumbs.py), or at the site's own address (path "/") the site's own, its icon (site_picture(): LinkedIn shows no
+    preview at all of a link that has no picture)."""
     e = lambda v: html.escape(v, quote=True)    # noqa: E731
     url = f"{SITE_URL}{path}" if SITE_URL and path is not None else None
     pic = mesh_picture(mid) if SITE_URL else None
-    src = f"{SITE_URL}{pic}" if pic else ""
+    own = site_picture() if SITE_URL and not pic and path == "/" else None
+    src = f"{SITE_URL}{pic or own}" if pic or own else ""
     image = [f'<meta property="og:image" content="{e(src)}">',
              f'<meta property="og:image:width" content="{thumbs_mod.SIZE[0]}">', f'<meta property="og:image:height" content="{thumbs_mod.SIZE[1]}">',
-             f'<meta property="og:image:alt" content="{e(title)} in 3D">'] if pic else []
+             f'<meta property="og:image:alt" content="{e(title + " in 3D" if pic else SITE_NAME + ": a boulder in facets, its icon")}">'] if src else []
     return "\n".join([f"<title>{e(title if title == SITE_NAME else title + ' · ' + SITE_NAME)}</title>",
                       f'<meta name="description" content="{e(text)}">', f'<meta property="og:site_name" content="{SITE_NAME}">',
                       '<meta property="og:type" content="website">', f'<meta property="og:title" content="{e(title)}">',

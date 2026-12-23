@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Both apps' icons from the site's own favicon (frontend/favicon.svg), its facets on a dark background; written into the
-apps, and kept in git, so run this only when the favicon changes:
+"""Both apps' icons, and the site's picture for previews of links to it, from the site's own favicon
+(frontend/favicon.svg), its facets on a dark background; written into the apps and the site's files, and kept in git, so
+run this only when the favicon changes:
 
-    python3 app/make_icons.py        (Pillow, for the iPhone's)
+    python3 app/make_icons.py        (Pillow, for the iPhone's and the site's)
 
 - iPhone: ios/xcode/Assets.xcassets/AppIcon.appiconset/AppIcon.png, 1024 px, opaque (the App Store wants no
   transparency); iOS rounds its corners.
 - Android: an adaptive icon (minSdk 26): its foreground the facets as a vector drawable, within the 66 of 108 units every
   launcher's mask leaves whole; its background the same colour (res/mipmap-anydpi-v26, res/drawable, res/values).
+- The site: frontend/preview.png, 1200 x 630 as its meshes' pictures are (backend/thumbs.py's SIZE), for the preview of
+  a link to its home page (backend/server.py's site_picture()): chat apps and LinkedIn take no SVG there.
 """
 import re
 from pathlib import Path
@@ -32,6 +35,21 @@ def ios(size: int = 1024, supersample: int = 4, margin: float = 0.16) -> Path:
         draw.polygon([(off + (x - x0) * scale, off + (y - y0) * scale) for x, y in pts], fill=fill, outline=fill, width=supersample * 2)
     out = HERE / "ios" / "xcode" / "Assets.xcassets" / "AppIcon.appiconset" / "AppIcon.png"
     img.resize((size, size), Image.LANCZOS).save(out)
+    return out
+
+
+def preview(size: tuple[int, int] = (1200, 630), supersample: int = 4, tall: float = 0.66) -> Path:
+    """The icon in the middle of a picture as wide and tall as a link's preview is shown, tall of its height."""
+    from PIL import Image, ImageDraw
+    wide, high = size[0] * supersample, size[1] * supersample
+    scale = high * tall / max(w, h)
+    off_x, off_y = (wide - w * scale) / 2, (high - h * scale) / 2
+    img = Image.new("RGB", (wide, high), BACKGROUND)
+    draw = ImageDraw.Draw(img)
+    for pts, fill in facets:
+        draw.polygon([(off_x + (x - x0) * scale, off_y + (y - y0) * scale) for x, y in pts], fill=fill, outline=fill, width=supersample * 2)
+    out = HERE.parent / "frontend" / "preview.png"
+    img.resize(size, Image.LANCZOS).save(out, optimize=True)
     return out
 
 
@@ -64,5 +82,5 @@ def android(content: float = 60.0) -> list[Path]:
 
 
 if __name__ == "__main__":
-    for p in [ios(), *android()]:
-        print(f"wrote {p.relative_to(HERE)}")
+    for p in [ios(), preview(), *android()]:
+        print(f"wrote {p.relative_to(HERE.parent)}")

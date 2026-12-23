@@ -2127,6 +2127,7 @@ photos were taken, moved back to show the whole rock, as soon as the mesh is pac
 rebuilt, levelled, cleaned up or textured differently. An editor can choose one: turn the view, then *Share* → *Use
 this view*; *Back to automatic* undoes it. The Docker image for the server has the browser (about 0.6 GB); without it
 (`THUMBS=0`, or no node and [playwright-core](https://github.com/microsoft/playwright) outside Docker) there are no pictures (design.md, "Pictures of meshes").
+A link to the site itself previews with its icon (`frontend/preview.png`, drawn from the favicon by `app/make_icons.py`).
 
 Each mesh's card has a bar of where its photos came from, by source, in the same colour for each
 source everywhere. Hovering it, focusing it or tapping it shows each source's licence terms, and the
