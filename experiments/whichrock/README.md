@@ -50,6 +50,42 @@ on GSV-Cities, MSLS, MegaScenes, ScanNet and SF-XL, whose own terms weren't chec
 areas in California. Rocks were told apart by Mountain Project's pages and the photos already matched, and some are
 filed twice, which counts against every model.
 
+## What MegaLoc misses and CLIP doesn't
+
+Very little, and adding CLIP to it doesn't help (`discord.py`):
+
+| | both | only MegaLoc | only CLIP | neither |
+|---|---|---|---|---|
+| 685 page photos, right rock in the first 10 | 210 | 387 | 7 | 81 |
+| 685 page photos, in the first 50 | 383 | 253 | 9 | 40 |
+| 406 video frames, in the first 10 | 158 | 208 | 0 | 40 |
+| 406 video frames, in the first 50 | 273 | 112 | 0 | 21 |
+
+The mesh placed only 1 of the 7. By eye, most show a side or part of the rock that none of its other photos do (from
+above, a hand on a hold): CLIP seems to have them by their surroundings, or by the climber's clothes, not the rock. A
+list of 10 with CLIP's first 2 and MegaLoc's first 8 has the right rock for 86.1%, against 87.2% for MegaLoc's 10;
+with DINOv2's first 2, 86.9%.
+
+## Links between an area's climbs (`relevance.nearest()`)
+
+Whether two climbs of one lowest area share a rock is worked out by matching 6 photos of each, and where an area has 10 or
+more climbs with photos, each is compared only with the 8 whose photos CLIP finds most alike. Every pair was compared here,
+in all 36 such areas (498 climbs, 3,623 pairs), which found 375 links; how many of them would 8 nearest have found?
+
+| nearest by | links found | missed | groups they make (of 267) | pairs compared |
+|---|---|---|---|---|
+| CLIP (as now) | 352 (94%) | 23 | 273 | 2,513 |
+| DINOv2 | 356 (95%) | 19 | 273 | 2,477 |
+| MegaLoc | 368 (98%) | 7 | 267 | 2,510 |
+| chance | 263 (70%) | 112 | 305 | 2,218 |
+
+- 19 links only MegaLoc's 8 would find, 3 only CLIP's, 4 neither. All 3 of CLIP's are known already, from COLMAP.
+- In the 5 areas that aren't one boulder (85 climbs), where every new climb is compared so, CLIP misses none of the 25.
+  The other 31 are one boulder each, compared only where the boulder's own mesh fell short.
+- So changing the model there would gain little: 8 of about 14 climbs is most of them. Rocks filed twice are in different
+  lowest areas (above), and those are never compared.
+- "Links" are SIFT's, so a few may be captions matching.
+
 ## Running it
 
 In an empty folder on a machine with a GPU, with torch, open_clip_torch, timm, opencv-python-headless 4.6 (the app's)
@@ -63,3 +99,8 @@ and numpy < 2; `R` is this folder. About 25 minutes, most of it fetching (3-5 GB
     for p in 0 1 2; do python3 $R/shortlist.py $p; done                        # the SIFT check on MegaLoc's shortlists
     python3 $R/verdicts.py; python3 $R/policies.py; python3 $R/times.py
     python3 $R/sheets.py; python3 $R/wrongs.py                                 # contact sheets to judge by eye
+    python3 $R/discord.py
+
+    python3 $R/leaves.py; bash $R/fetch.sh; cd links; ln -s ../img img         # links between an area's climbs
+    python3 $R/embed.py; cp index.json index-sift.json; python3 $R/sift.py
+    for p in 0 1 2; do python3 $R/allpairs.py $p 3; done; python3 $R/links.py

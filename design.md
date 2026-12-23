@@ -210,8 +210,12 @@ near-copies (`experiments/whichrock`, whose README has the rest):
 | DINOv2 ViT-B/14 | 43% | 69% | 86% |
 | MegaLoc (made for place recognition, MIT) | 72% | 87% | 93% |
 
-- **CLIP is the wrong model for telling rocks apart, not vectors as such.** `relevance.nearest()` still picks by it which
-  8 climbs a new one is compared with (`LINK_NEAREST`), so links are likely missed there; not measured.
+- **CLIP is the wrong model for telling rocks apart, not vectors as such.** Of the first 10s, MegaLoc's has the right rock
+  and CLIP's doesn't for 387 photos, the other way round for 7; a list from both is no better than MegaLoc's.
+- **It's good enough in `relevance.nearest()`**, which picks by it the 8 climbs of its area each is compared with
+  (`LINK_NEAREST`). Comparing every pair in the 36 areas that limit reaches found 375 links: CLIP's 8 have 352 of them,
+  MegaLoc's 368, and in the 5 that aren't one boulder both have all 25. 8 is most of an area's climbs. What's never
+  compared is climbs of different lowest areas, and some rocks are filed under two.
 - **SIFT can confirm, but not decide.** On MegaLoc's first 10 rocks (3 photos of each, 30 pairs) it gave the right rock
   for 48%, another for 4%, and nothing for 48%, over half of which MegaLoc's first rock had right.
 - **Captions match.** Of 39 photos it tied best to another rock, or as well, 16 were by eye the same rock after all or a
