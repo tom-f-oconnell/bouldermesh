@@ -11064,6 +11064,45 @@ MESH_ROW_TTL = 600
 MESH_ROW_FIELDS = ("texture", "cleanup", "orientation", "sources", "uploads", "beta", "beta_public", "marked", "beta_sets", "scale", "tie", "cameras_kept", "timings",
                    "metrics", "check", "splat", "splat_poor", "splat_rock", "pano", "bowl", "ground", "scene_has", "scene_hidden", "pack", "v", "thumb", "view",
                    "splat_only")
+# The rows, saved with visitors' list for the next start (save_mesh_rows(), load_mesh_rows())
+MESH_ROWS_SAVED = DATA / "cache" / "mesh-rows.json"
+
+
+def save_mesh_rows() -> None:
+    """Write the meshes' rows as read from their files (_mesh_rows) for the next start, as visitors' list is saved
+    (_save_mesh_list())."""
+    rows = dict(_mesh_rows)
+    try:
+        MESH_ROWS_SAVED.parent.mkdir(parents=True, exist_ok=True)
+        tmp = MESH_ROWS_SAVED.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"fields": MESH_ROW_FIELDS, "rows": {mid: [key, row] for mid, (key, _, row) in rows.items()}}, default=str))
+        os.replace(tmp, MESH_ROWS_SAVED)
+    except (OSError, TypeError, ValueError) as e:
+        print(f"error: saving the meshes' rows: {type(e).__name__}: {e}", flush=True)
+
+
+def _tupled(x):
+    return tuple(_tupled(y) for y in x) if isinstance(x, list) else x
+
+
+def load_mesh_rows() -> int:
+    """At a start: the meshes' rows the last start saved (save_mesh_rows()), each listed while its key (its folders'
+    times, the settings and its fields in the table) is as it was then, and read again in the background as the first
+    list finds it, as one past MESH_ROW_TTL is: code deployed since may read them otherwise. The first list after a start
+    read every mesh's files, 216-301 s of the start's busy CPU while visitors were given the copy from before it (1,262
+    meshes, Dec 21-22, 2026). Rows of fields other than MESH_ROW_FIELDS, or of meshes gone, aren't. Returns how many."""
+    try:
+        saved = json.loads(MESH_ROWS_SAVED.read_text())
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(saved, dict) or list(saved.get("fields") or []) != list(MESH_ROW_FIELDS):
+        return 0
+    n = 0
+    for mid, (key, row) in (saved.get("rows") or {}).items():
+        if mid not in _mesh_rows and isinstance(row, dict) and (MESHES / mid).is_dir():
+            _mesh_rows[mid] = (_tupled(key), 0.0, row)
+            n += 1
+    return n
 
 
 def splat_only_fields(r: dict) -> None:
@@ -22687,6 +22726,8 @@ def _save_mesh_list(key, kept: _Kept) -> None:
         os.replace(tmp, f)
     except OSError as e:
         print(f"error: saving the list of meshes: {type(e).__name__}: {e}", flush=True)
+    if key is None:     # and the rows it was made of
+        save_mesh_rows()
 
 
 def load_mesh_lists() -> int:
@@ -31296,6 +31337,7 @@ def main() -> None:
     threading.Thread(target=lambda: [part.get() for part in SLOW.values()], daemon=True, name="admin-counts").start()
     # the list of meshes, the last start's given while it's made again (or made now, with none saved), before anyone asks
     load_mesh_lists()
+    print(f"the meshes' rows from the last start: {load_mesh_rows()}", flush=True)
     threading.Thread(target=visitors_mesh_list, daemon=True, name="mesh-list").start()
     load_since_mesh()
     _projects_warm.clear()     # the projects' list too, read once for the Projects tab, rather than by each of its first requests

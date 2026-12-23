@@ -158,7 +158,55 @@ def main() -> None:
     assert server.mesh_list_note() is None, "the day's counts start again"
     answer_forgets()
     copies_now()
+    rows_saved()
     print("mesh list OK")
+
+
+def rows_saved() -> None:
+    """The meshes' rows as read from their files, saved with visitors' list and listed from that by the next start
+    while their folders are as they were, each read again in the background; not those of other fields, nor of meshes
+    gone."""
+    import shutil
+    mid = "r0w5r0w5r0w5"
+    d = server.MESHES / mid
+    (d / "sub").mkdir(parents=True)
+    r = {"id": mid, "source": "project:x", "filename": "mesh.glb", "adds_to": None, "replaced_by": None, "hidden": None}
+    read = []
+    real = (server.is_splat_only, server.splat_only_fields, server.refresh_rows)
+    server.is_splat_only = lambda source: True      # the shortest way through mesh_files_fields(), each reading counted
+    server.splat_only_fields = lambda row: read.append(row["id"]) or row.update(
+        {k: None for k in server.MESH_ROW_FIELDS}, v="v1", pack={"full": 5}, view=[1.0, 2.5], uploads=[])
+    server.refresh_rows = lambda: None
+    try:
+        server.mesh_files_fields(dict(r))
+        assert read == [mid]
+        server.MESH_LIST_SAVE_EVERY = 0
+        server._save_mesh_list(None, server._kept_list("m", time.time(), [{"id": mid}]))
+        assert server.MESH_ROWS_SAVED.is_file(), "saved with visitors' list"
+        server._mesh_rows.clear()
+        assert server.load_mesh_rows() == 1
+        row = dict(r)
+        server.mesh_files_fields(row)
+        assert read == [mid] and row["v"] == "v1" and row["view"] == [1.0, 2.5], ("listed as saved, not read", read, row)
+        assert mid in server._rows_due, "and read again in the background"
+        server._rows_due.clear()
+        (d / "sub" / "new.json").write_text("{}")
+        os.utime(d / "sub", ns=(1, 1))     # its subfolder changed since: read again
+        server._mesh_rows.clear()
+        assert server.load_mesh_rows() == 1
+        server.mesh_files_fields(dict(r))
+        assert read == [mid, mid], read
+        saved = json.loads(server.MESH_ROWS_SAVED.read_text())
+        server.MESH_ROWS_SAVED.write_text(json.dumps({**saved, "fields": ["texture"]}))
+        server._mesh_rows.clear()
+        assert server.load_mesh_rows() == 0, "rows of other fields"
+        server.MESH_ROWS_SAVED.write_text(json.dumps(saved))
+        shutil.rmtree(d)
+        assert server.load_mesh_rows() == 0, "a mesh gone"
+    finally:
+        server.is_splat_only, server.splat_only_fields, server.refresh_rows = real
+        server._rows_due.clear()
+        server._mesh_rows.clear()
 
 
 def copies_now() -> None:
