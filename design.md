@@ -3368,6 +3368,36 @@ view leaves the walk: by how far it is from the nearest frame's place, over 1.2 
 the walk they're all drawn. Only where nine in ten of the blobs are within that 1.2 m, as a room's are: a walk outdoors
 has no outskirts, and is drawn whole from anywhere.
 
+**Beyond the room, piece by piece.** What a walk glimpsed through a doorway is a room seen from one side, and what it
+saw in a mirror is the room behind the wall: worth looking at from within the walk or a mess, and nothing measured
+says which. Coverage doesn't: the room next door was seen by 22 frames over 7 degrees, the mirror's reflection by 14
+over 6, the walk's own room by 57 over 39 (Dec 23, 2026), and a rule that hid the first hid the second. So the fit only
+tells them apart, and the owner says:
+- **The room** (`splat.room()`) is where blobs are well covered on the plan (their depth held to under half a
+  centimetre a pixel: `coverage()`) and where frames were taken, with gaps of up to 1.2 m closed (doorways), what that
+  encloses filled in, and the piece the walk is in kept. A blob's own coverage is no rule to hide it by: that leaves
+  ragged holes in plain walls, which few frames looked at.
+- **The pieces** (`glimpsed()`) are what's beyond it, joined where blobs are within 0.25 m of each other. One whose
+  blobs are mostly within 0.4 m of the room's edge is the room's own wall, where the edge fell short. All of them are
+  outskirts (not drawn from outside the walk); those of 50 blobs and of 500 or 0.05% of what's drawn are numbered in
+  the file, where a blob with no side would say its side (`write()`'s `piece`). The christmas room has two: the dining
+  room through the doorway (34,000 blobs, 3.6% of what's drawn) and the hall mirror's reflection (900).
+- **The owner's list** (*Beyond the room*, in the viewer, theirs alone) has each with *Look* (the view goes to the
+  frame that saw the most of it, as they've no names) and *Hide*. Hidden is for everyone shown the splat, those given
+  its link too, and kept by where the piece is (`scene_pieces_hidden.json`: the nearest piece within 1.5 m), as a fit
+  made again numbers them afresh. The viewer leaves a hidden piece's blobs out; they stay in the file.
+- **Tried and dropped:** showing what's beyond the room only from near where it was seen (within 14 to 24 degrees of
+  the mean direction). It put grey holes in the room next door from 30 degrees off the doorway, where it read fine
+  before, and changed the mirror little, which only reads right from in front either way.
+
+**Behind the blobs.** Where no frame looked there are no blobs: most of a room's ceiling (its 2.6 to 2.8 m held 4% of
+what's drawn, in small well covered blobs: holes, not a layer of junk to cut off), patches of its walls. The page's
+background showed through, white or dark. So a fit also draws all it has from a dozen of its frames' places spread
+through the walk, every way at once, averages them and blurs that by 9 degrees (`backdrop()`, `scene-back.webp`, 12
+KB), and the viewer draws it round the camera behind the blobs (`roomSky`), fading it out as the view leaves the walk,
+where a room is looked at as a doll's house against the sky. From one place alone what stood by it (the tree) was a
+dark shape that way from everywhere. With Background set to Solid it isn't drawn.
+
 **Right by the view.** What's next to the view is a smear across it: a curtain it has backed into, a lampshade, a wall
 it's turning through. So blobs fade out within a bubble round the view: from 35 cm to 15 where it's on the walk, whose
 frames saw what was near them, widening to 80 cm to 30 as it leaves the walk (0.4 to 0.9 m from the nearest frame's
@@ -3379,8 +3409,11 @@ quality counts the bubble as the page draws it on the walk.
   round and of floor nobody saw, and the tighter of them cost 0.2 dB on the held-back frames.
 
 **Moving round it.** With no mesh to find a spot on, a double-click (and a scroll's zoom to the pointer) finds it among
-the blobs themselves: the page reads the file a second time for where they are, and follows the pointer's ray through
-them, front to back, to where what's behind is half hidden (`splatUnder()`), skipping those seen from behind. A
+the blobs themselves: the page fetches the file itself, once, hands it to the library that draws it and keeps it for
+where the blobs are, and follows the pointer's ray through them, front to back, to where what's behind is half hidden
+(`splatUnder()`), skipping those seen from behind and those of hidden pieces. Each blob is measured along its own
+three axes: by one width for all three, most rays through a wall of flat blobs passed them all by, and of 45 double
+clicks across the room 17 found a spot (all 45 since). A
 double-click turns the view to the spot from where it is, to be turned about it from there: a mesh's view moves over
 instead, by as far as the spot is from where it looked, which in a room put it in a wall or a curtain. The view
 opens where the sharp frame that saw the most was, looking where it looked (the record's `view`), and *Walk through*

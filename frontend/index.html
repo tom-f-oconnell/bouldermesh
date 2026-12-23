@@ -598,10 +598,15 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #sceneload[hidden]{display:none!important}
   /* the owner's splat fading trial: at the bottom middle, or above the bottom row where that leaves it too little room
      (placeSplatTune) */
-  #splattune{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:3;width:max-content;max-width:min(560px,calc(100% - 24px));box-sizing:border-box;
+  #splattune,#splatpieces{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:3;width:max-content;max-width:min(560px,calc(100% - 24px));box-sizing:border-box;
     display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-size:12px;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
-  #splattune[hidden]{display:none!important} #splattune.folded{padding:0;border:0;background:none} #splattune.folded .body{display:none}
-  #splattune .body{display:contents} #splattune input[type=number]{width:62px} #splattune label.off{color:var(--mute)}
+  #splattune[hidden],#splatpieces[hidden]{display:none!important} #splattune.folded,#splatpieces.folded{padding:0;border:0;background:none}
+  #splattune.folded .body,#splatpieces.folded .body{display:none}
+  #splattune .body,#splatpieces .body{display:contents} #splattune input[type=number]{width:62px} #splattune label.off{color:var(--mute)}
+  /* what a splat alone's walk glimpsed beyond its room, piece by piece, for its owner to hide or show (showGlimpsed): in the
+     same place, as a splat alone has no fading to try */
+  #splatpieces .piece{display:inline-flex;gap:4px;align-items:center;white-space:nowrap}
+  #splatpieces .piece.off .what{color:var(--mute);text-decoration:line-through}
   #sceneload .spin{width:11px;height:11px;flex:none;border-radius:50%;border:2px solid var(--line);border-top-color:var(--acc);animation:spin .8s linear infinite}
   #orient{display:none;position:absolute;left:12px;bottom:12px;max-width:430px;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;line-height:1.45;z-index:2}
   @media (min-width:861px){
@@ -1270,6 +1275,10 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
           <label title="The splat alone, faded as set here: no mesh, backdrop or anything else drawn"><input type="checkbox" data-k="only"> Splat only</label>
           <label id="splatpoor" hidden title="This mesh's splat draws the frames held back from its fit poorly (under the admin page's least), so it isn't shown to others: show it to you all the same"><input type="checkbox" data-k="poor"> Poor splat too (<span class="db"></span>)</label>
           <button class="sm sec" id="splattunereset">Reset</button></span>
+      </div>
+      <div id="splatpieces" hidden title="What this walk glimpsed beyond its own room (through a doorway, in a mirror), in pieces: how well each was seen doesn't say which is worth showing, so hide the ones that aren't. Hidden for everyone shown this splat (their blobs stay in its file); from outside the room none is drawn">
+        <button class="sm sec" id="splatpiecesfold" aria-expanded="true">Beyond the room ▾</button>
+        <span class="body"></span>
       </div>
       <div id="vcorner">
       <div id="rate" hidden>
@@ -2701,48 +2710,24 @@ function shownObjects(roots){
   for (const r of roots) walk(r);
   return out;
 }
-// A splat alone has no surface for a ray to hit: where a ray meets it is reckoned from its blobs, about as they're drawn.
-// Each blob the ray passes within three of its widths of hides what its opacity would, less the further from its middle
-// the ray goes; from the front, the hit is the blob at which half of what's behind is hidden. Read once more from the
-// browser's cache (32 bytes a blob: place, size, colour, turn), as GaussianSplats3D keeps its own copy to itself.
+// A splat alone has no surface for a ray to hit: where a ray meets it is reckoned from its blobs, as they're drawn. Each
+// blob hides what its opacity would where the ray passes nearest its middle, each of its three axes measured in its own
+// width (as thin as a wall's blob is across, as wide as it is along: measured by one width for all three, most rays
+// through a wall of flat blobs passed them all by, and a double click did nothing); from the front, the hit is the blob at
+// which half of what's behind is hidden. Read from the file as it was fetched for drawing, which is kept (32 bytes a
+// blob: place, size, colour, turn), as GaussianSplats3D keeps its own copy to itself.
 // A blob only ever seen from one side (its facing, as splatFacing() below reads it from its colour's lowest bits) isn't
-// drawn from behind, so isn't hit from there either: side holds the way each such blob faces (its own thin axis if it's
-// flat, else where it was seen from), and edge how far round behind it the view may go (2: any way, a blob with no side).
-// Nor is one of the walk's outskirts (far, where the file marks them) from outside the walk, as far as it's faded there,
-// nor one right by the view (splatFacing()'s near).
-let splatCloud = null;     // {id, n, pos, rad, alpha, side, edge, far}
-async function readSplatCloud(id, url, facing, marked){
+// drawn from behind, so isn't hit from there either: by the way it faces (its own thin axis if it's flat, else where it
+// was seen from), and how far round behind it the view may go. Nor is one of the walk's outskirts (where the file marks
+// them) from outside the walk, as far as it's faded there, nor one right by the view (splatFacing()'s near), nor one of
+// a piece beyond the walk's room that's hidden (where the file tells pieces apart).
+let splatCloud = null;     // {id, n, f: its floats, b: its bytes, facing, marked, pieces: what its file says of its blobs}
+async function readSplatCloud(id, blob, facing, marked, pieces){
   try {
-    const buf = await (await fetch(url)).arrayBuffer();
+    const buf = await blob.arrayBuffer();
     if (splat?.id !== id) return;
-    const n = Math.floor(buf.byteLength / 32), f = new Float32Array(buf, 0, n * 8), b = new Uint8Array(buf);
-    const pos = new Float32Array(n * 3), rad = new Float32Array(n), alpha = new Float32Array(n), side = new Float32Array(n * 3), edge = new Float32Array(n).fill(2);
-    const far = marked ? new Uint8Array(n) : null;
-    for (let i = 0; i < n; i++) {
-      const sx = f[8 * i + 3], sy = f[8 * i + 4], sz = f[8 * i + 5], c = 32 * i + 24;
-      pos[3 * i] = f[8 * i]; pos[3 * i + 1] = f[8 * i + 1]; pos[3 * i + 2] = f[8 * i + 2];
-      rad[i] = Math.cbrt(sx * sy * sz);
-      alpha[i] = b[c + 3] / 255;
-      if (far) far[i] = b[c + 3] >> 1 & 1;
-      if (!facing || !(b[c + 3] & 1)) continue;
-      const code = (b[c] & 3) << 4 | (b[c + 1] & 3) << 2 | b[c + 2] & 3, u = ((code >> 3) + .5) / 4 - 1, v = ((code & 7) + .5) / 4 - 1;
-      let x = u, y = 1 - Math.abs(u) - Math.abs(v), z = v;
-      if (y < 0) { x += x >= 0 ? y : -y; z += z >= 0 ? y : -y; }
-      const l = Math.hypot(x, y, z); x /= l; y /= l; z /= l;
-      edge[i] = -.45;
-      const least = Math.min(sx, sy, sz);
-      if (least * least < .0025 * (sx * sx + sy * sy + sz * sz)) {     // flat: its own thin axis, the way round it was seen from
-        const qw = (b[c + 4] - 128) / 128, qx = (b[c + 5] - 128) / 128, qy = (b[c + 6] - 128) / 128, qz = (b[c + 7] - 128) / 128, q = Math.hypot(qw, qx, qy, qz) || 1;
-        const W = qw / q, X = qx / q, Y = qy / q, Z = qz / q;
-        const t = least === sx ? [1 - 2 * (Y * Y + Z * Z), 2 * (X * Y + W * Z), 2 * (X * Z - W * Y)]
-                : least === sy ? [2 * (X * Y - W * Z), 1 - 2 * (X * X + Z * Z), 2 * (Y * Z + W * X)]
-                : [2 * (X * Z + W * Y), 2 * (Y * Z - W * X), 1 - 2 * (X * X + Y * Y)];
-        const s = t[0] * x + t[1] * y + t[2] * z < 0 ? -1 : 1;
-        x = s * t[0]; y = s * t[1]; z = s * t[2]; edge[i] = -.08;
-      }
-      side[3 * i] = x; side[3 * i + 1] = y; side[3 * i + 2] = z;
-    }
-    splatCloud = { id, n, pos, rad, alpha, side, edge, far };
+    const n = Math.floor(buf.byteLength / 32);
+    splatCloud = { id, n, f: new Float32Array(buf, 0, n * 8), b: new Uint8Array(buf), facing, marked, pieces: marked && pieces };
   } catch {}      // no double click to turn about a spot, then: the view still works
 }
 function splatUnder(ev){
@@ -2753,23 +2738,52 @@ function splatUnder(ev){
   v.updateMatrixWorld(true);
   const inv = new THREE.Matrix4().copy(v.matrixWorld).invert(), unit = v.matrixWorld.getMaxScaleOnAxis();
   const o = raycaster.ray.origin.clone().applyMatrix4(inv), d = raycaster.ray.direction.clone().transformDirection(inv);
-  const { n, pos, rad, alpha, side, edge, far } = c, ox = o.x, oy = o.y, oz = o.z, dx = d.x, dy = d.y, dz = d.z, least = .03 / unit;
-  const within = far ? 1 - (splat?.facing?.uniforms.outside.value || 0) : 1, near = splat?.facing?.uniforms.near.value;
+  const { n, f, b } = c, ox = o.x, oy = o.y, oz = o.z, dx = d.x, dy = d.y, dz = d.z, least = .03 / unit;
+  const within = c.marked ? 1 - (splat?.facing?.uniforms.outside.value || 0) : 1, near = splat?.facing?.uniforms.near.value;
+  const hid = c.pieces && splat?.facing?.uniforms.hid.value;
   const ts = [], as = [];
-  for (let i = 0, j = 0; i < n; i++, j += 3) {
-    const x = pos[j] - ox, y = pos[j + 1] - oy, z = pos[j + 2] - oz, t = x * dx + y * dy + z * dz;
+  for (let i = 0, k = 0, cb = 24; i < n; i++, k += 8, cb += 32) {
+    const x = f[k] - ox, y = f[k + 1] - oy, z = f[k + 2] - oz, t = x * dx + y * dy + z * dz;
     if (t < least) continue;
-    const s2 = rad[i] * rad[i], l2 = x * x + y * y + z * z, d2 = l2 - t * t;
-    if (d2 > 9 * s2) continue;
-    if (edge[i] < 1 && -(side[j] * x + side[j + 1] * y + side[j + 2] * z) < edge[i] * Math.sqrt(l2)) continue;     // seen from behind: not drawn
-    const a = alpha[i] * (far?.[i] ? within : 1) * (near?.y > 0 ? THREE.MathUtils.smoothstep(Math.sqrt(l2), near.x, near.y) : 1) * Math.exp(-d2 / (2 * s2));
-    if (a > .02) { ts.push(t); as.push(a); }
+    const sx = f[k + 3], sy = f[k + 4], sz = f[k + 5], big = sx > sy ? (sx > sz ? sx : sz) : (sy > sz ? sy : sz);
+    const l2 = x * x + y * y + z * z;
+    if (l2 - t * t > 9 * big * big) continue;      // further than three of its widest widths from its middle
+    const a8 = b[cb + 3];
+    if (hid && (a8 & 3) === 2 && hid[(b[cb] & 3) << 4 | (b[cb + 1] & 3) << 2 | b[cb + 2] & 3]) continue;
+    // its own axes: the columns of its turn (w, x, y, z, a byte each)
+    const qw = b[cb + 4] - 128, qx = b[cb + 5] - 128, qy = b[cb + 6] - 128, qz = b[cb + 7] - 128, q = Math.hypot(qw, qx, qy, qz) || 1;
+    const W = qw / q, X = qx / q, Y = qy / q, Z = qz / q;
+    const a0 = 1 - 2 * (Y * Y + Z * Z), a1 = 2 * (X * Y + W * Z), a2 = 2 * (X * Z - W * Y);
+    const b0 = 2 * (X * Y - W * Z), b1 = 1 - 2 * (X * X + Z * Z), b2 = 2 * (Y * Z + W * X);
+    const c0 = 2 * (X * Z + W * Y), c1 = 2 * (Y * Z - W * X), c2 = 1 - 2 * (X * X + Y * Y);
+    if (c.facing && a8 & 1) {     // seen from one side only: not from behind
+      const code = (b[cb] & 3) << 4 | (b[cb + 1] & 3) << 2 | b[cb + 2] & 3, u = ((code >> 3) + .5) / 4 - 1, w = ((code & 7) + .5) / 4 - 1;
+      let fx = u, fy = 1 - Math.abs(u) - Math.abs(w), fz = w, edge = -.45;
+      if (fy < 0) { fx += fx >= 0 ? fy : -fy; fz += fz >= 0 ? fy : -fy; }
+      const l = Math.hypot(fx, fy, fz); fx /= l; fy /= l; fz /= l;
+      const thin = Math.min(sx, sy, sz);
+      if (thin * thin < .0025 * (sx * sx + sy * sy + sz * sz)) {     // flat: its own thin axis, the way round it was seen from
+        const tx = thin === sx ? a0 : thin === sy ? b0 : c0, ty = thin === sx ? a1 : thin === sy ? b1 : c1, tz = thin === sx ? a2 : thin === sy ? b2 : c2;
+        const sign = tx * fx + ty * fy + tz * fz < 0 ? -1 : 1;
+        fx = sign * tx; fy = sign * ty; fz = sign * tz; edge = -.08;
+      }
+      if (-(fx * x + fy * y + fz * z) < edge * Math.sqrt(l2)) continue;
+    }
+    // the ray in the blob's own frame, each axis in its own width: where it passes nearest the middle, and how near
+    const ux = (a0 * x + a1 * y + a2 * z) / sx, uy = (b0 * x + b1 * y + b2 * z) / sy, uz = (c0 * x + c1 * y + c2 * z) / sz;
+    const wx = (a0 * dx + a1 * dy + a2 * dz) / sx, wy = (b0 * dx + b1 * dy + b2 * dz) / sy, wz = (c0 * dx + c1 * dy + c2 * dz) / sz;
+    const uw = ux * wx + uy * wy + uz * wz, ww = wx * wx + wy * wy + wz * wz, m2 = ux * ux + uy * uy + uz * uz - uw * uw / ww;
+    if (m2 > 9) continue;
+    const at = uw / ww;
+    if (at < least) continue;
+    const a = a8 / 255 * (c.marked && a8 & 2 ? within : 1) * (near?.y > 0 ? THREE.MathUtils.smoothstep(Math.sqrt(l2), near.x, near.y) : 1) * Math.exp(-m2 / 2);
+    if (a > .02) { ts.push(at); as.push(a); }
   }
-  const order = ts.map((_, k) => k).sort((p, q) => ts[p] - ts[q]);
+  const order = ts.map((_, j) => j).sort((p, q) => ts[p] - ts[q]);
   let through = 1;
-  for (const k of order) {
-    through *= 1 - Math.min(as[k], .99);
-    if (through < .5) return { point: raycaster.ray.at(ts[k] * unit, new THREE.Vector3()), distance: ts[k] * unit, object: current };
+  for (const j of order) {
+    through *= 1 - Math.min(as[j], .99);
+    if (through < .5) return { point: raycaster.ray.at(ts[j] * unit, new THREE.Vector3()), distance: ts[j] * unit, object: current };
   }
   return null;      // mostly air that way
 }
@@ -3299,6 +3313,7 @@ function frame(now){
     if (splat.eyes) {
       const off = offWalk(e, splat.eyes), wide = THREE.MathUtils.smoothstep(off, OFF_WALK_M[0], OFF_WALK_M[1]);
       if (splat.far) splat.facing.uniforms.outside.value = THREE.MathUtils.smoothstep(off, OUTSIDE_M[0], OUTSIDE_M[1]);
+      roomSky.material.uniforms.shown.value = 1 - THREE.MathUtils.smoothstep(off, OUTSIDE_M[0], OUTSIDE_M[1]);
       splat.facing.uniforms.near.value.set(THREE.MathUtils.lerp(NEAR_M[0][0], NEAR_M[1][0], wide), THREE.MathUtils.lerp(NEAR_M[0][1], NEAR_M[1][1], wide));
     }
   }
@@ -5370,6 +5385,23 @@ const panoSky = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), new THREE.Sh
 Object.assign(panoSky, { renderOrder: -1, frustumCulled: false, visible: false });
 const panoTurn = new THREE.Matrix4();
 panoSky.onBeforeRender = () => { if (current) panoSky.material.uniforms.toMesh.value.setFromMatrix4(panoTurn.extractRotation(current.matrixWorld)).transpose(); };
+// A splat alone's own backdrop (backend/splat.py's backdrop(): what's round its walk as a blur, laid out as the panorama
+// is), drawn round the camera as the panorama is, over the sky and under everything else: where none of its frames looked
+// there are no blobs (most of a room's ceiling, patches of its walls), and the sky showed through them as holes, bright
+// or dark. Whole from within the walk, and gone from outside it (shown: as its outskirts fade, OUTSIDE_M), where a room is
+// looked at as a doll's house against the sky. A little noise over it, as its slow gradients would show the steps
+// between an 8-bit picture's values as bands.
+const roomSky = new THREE.Mesh(panoSky.geometry, new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthTest: false, depthWrite: false, fog: false,
+  blending: THREE.CustomBlending, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+  uniforms: { map: { value: null }, toMesh: { value: new THREE.Matrix3() }, shown: { value: 1 } },
+  vertexShader: panoSky.material.vertexShader,
+  fragmentShader: 'uniform sampler2D map; uniform float shown; varying vec3 vDir;\nvoid main(){ vec3 d = normalize(vDir);\n'
+    + '  gl_FragColor = vec4(texture2D(map, vec2(atan(d.x, d.z) / 6.2831853 + 0.5, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / 3.1415927)).rgb, shown);\n'
+    + '#include <colorspace_fragment>\n  gl_FragColor.rgb += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;\n}',
+}));
+Object.assign(roomSky, { renderOrder: -1.5, frustumCulled: false, visible: false });
+roomSky.onBeforeRender = () => { if (current) roomSky.material.uniforms.toMesh.value.setFromMatrix4(panoTurn.extractRotation(current.matrixWorld)).transpose(); };
 // A mesh's backdrop (backend/bowl.py): the ground it stands on and what's round it, painted from its photos and blurred,
 // on a bowl in the mesh's own frame: a flat ground out to a wall, closed over above. Unlike the panorama it's drawn on
 // that shape, where the photos were, so that its ground stays under the rock as the view moves. Its picture is what's
@@ -5403,7 +5435,7 @@ const contact = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasi
 })() }));
 contact.rotation.x = -Math.PI / 2;
 contact.visible = false;
-const backdrop = new THREE.Group(); backdrop.add(sky, ground, contact, bowlMesh, panoSky); backdrop.visible = false; scene.add(backdrop);
+const backdrop = new THREE.Group(); backdrop.add(sky, ground, contact, bowlMesh, roomSky, panoSky); backdrop.visible = false; scene.add(backdrop);
 // Where the rock meets the ground, how wide it is there, and the colour of its foot, from its vertices
 function footing(obj){
   obj.updateMatrixWorld(true);
@@ -5460,7 +5492,7 @@ function applyScene(){
     else ground.material.color.setHex(0x9a8f7e);
   }
   showSplatTune();
-  if (current || splat || pano || bowl) { loadSplat(); loadPano(); loadBowl(); }     // not before a mesh is shown, which is also before its id is known
+  if (current || splat || pano || bowl || roomBack) { loadSplat(); loadPano(); loadBowl(); loadRoomBack(); }     // not before a mesh is shown, which is also before its id is known
 }
 let bowl = null;     // {id, v, tex, b, done (once loaded, or not)}: the backdrop drawn round the mesh now
 const bowlCam = new THREE.Vector3(), bowlInv = new THREE.Matrix4();
@@ -5492,6 +5524,19 @@ function loadBowl(){
     if (bowl === mine) bowl = null;       // the plain ground and sky show: nothing to say
     done();
   });
+}
+let roomBack = null;     // {id, v, tex}: a splat alone's backdrop drawn round the view now (roomSky)
+function loadRoomBack(){
+  const id = shownMesh, row = meshesById[id], want = bgMode === 'scene' && !!id && !!row?.splat && !!row.splat_only?.back;
+  if (roomBack && (!want || roomBack.id !== id || roomBack.v !== row.v)) { roomSky.visible = false; roomSky.material.uniforms.map.value = null; roomBack.tex?.dispose(); roomBack = null; }
+  if (!want || roomBack) return;
+  const mine = roomBack = { id, v: row.v, tex: null };
+  new THREE.TextureLoader().load(`/meshes/${id}/scene-back.webp${sceneQuery(row)}`, tex => {
+    if (roomBack !== mine) return tex.dispose();
+    // a blur, drawn as it is: no mipmaps, whose coarser levels would show a seam where its longitude wraps round
+    Object.assign(tex, { colorSpace: THREE.SRGBColorSpace, flipY: false, generateMipmaps: false, minFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping });
+    mine.tex = roomSky.material.uniforms.map.value = tex; roomSky.visible = true; woke();
+  }, undefined, () => { if (roomBack === mine) roomBack = null; });      // the sky shows through, as it did: nothing to say
 }
 let pano = null;     // {id, tex, done (once loaded, or not)}: the panorama drawn round the view now
 function loadPano(){
@@ -5579,7 +5624,7 @@ $('#splattune').addEventListener('input', ev => {
 });
 // in the middle of the bottom row where it fits between its two ends, else over the row, across the middle
 function placeSplatTune(){
-  const t = $('#splattune');
+  const t = $('#splattune').hidden ? $('#splatpieces') : $('#splattune');     // only one of them is ever shown: a mesh's, or a splat alone's
   if (t.hidden) return;
   const v = vEl.getBoundingClientRect();
   const ends = [...$('#vbl').children].filter(e => e.offsetParent).map(e => e.getBoundingClientRect().right);
@@ -5600,7 +5645,7 @@ $('#splattunefold').addEventListener('click', () => {
   try { localStorage.setItem('bm_splattune_fold', splatTuneFolded ? '1' : ''); } catch {}
   foldSplatTune();
 });
-new ResizeObserver(placeSplatTune).observe($('#splattune'));
+{ const ro = new ResizeObserver(placeSplatTune); ro.observe($('#splattune')); ro.observe($('#splatpieces')); }
 $('#splattunereset').addEventListener('click', () => {
   splatTune = {}; try { localStorage.removeItem('bm_splattune'); } catch {}
   applySplatTune(); showSplatTune(); woke();
@@ -5648,15 +5693,22 @@ function splatBehind(m, id){
 // walk (by OFF_WALK_M from the nearest frame's place), where nobody saw what's near from there. splat.py's NEAR and
 // OFF_WALK are the same, for its scoring of a fit. (So far off the walk nothing is looked at from under 0.3 m: a narrower
 // bubble there left the smears in a room's corners.)
+// What the walk glimpsed beyond its own room (the room through a doorway, a mirror's reflection) is of its outskirts too,
+// and in pieces (splat.py's glimpsed()): a blob of the outskirts with no side says which piece it's of, where its side
+// would be, and the pieces its owner hides (the row's splat_only.pieces, showGlimpsed()) aren't drawn at all (hid).
 const OUTSIDE_M = [1.2, 2.2], NEAR_M = [[.15, .35], [.3, .8]], OFF_WALK_M = [.4, .9];
 const SPLAT_COV_AT = 'mat3 J;';     // in GaussianSplats3D's vertex shader (0.4.7), once the blob's covariance, Vrk, is known
 function splatFacing(m){
   const mat = m?.material;
   if (!mat?.vertexShader.includes(SPLAT_COV_AT) || !mat.vertexShader.includes(SPLAT_AT)) throw new Error("its walls can't be seen through from behind");
-  Object.assign(mat.uniforms, { eyeLocal: { value: new THREE.Vector3() }, facingOn: { value: 1 }, outside: { value: 0 }, near: { value: new THREE.Vector2() } });
-  mat.vertexShader = mat.vertexShader.replace('void main', 'uniform vec3 eyeLocal; uniform float facingOn; uniform float outside; uniform vec2 near;\nvoid main')
+  Object.assign(mat.uniforms, { eyeLocal: { value: new THREE.Vector3() }, facingOn: { value: 1 }, outside: { value: 0 }, near: { value: new THREE.Vector2() },
+    hid: { value: new Float32Array(64) } });      // 1 for each piece hidden, by its number (16 vec4s)
+  mat.vertexShader = mat.vertexShader.replace('void main', 'uniform vec3 eyeLocal; uniform float facingOn; uniform float outside; uniform vec2 near; uniform vec4 hid[16];\nvoid main')
     .replace(SPLAT_COV_AT, `
       { uint by = sampledCenterColor.r;      // its colour as stored: red, green, blue and opacity, a byte each from the lowest
+        if (((by >> 24) & 3u) == 2u) {      // of the outskirts with no side: its piece's number where a side's would be
+          int piece = int(((by & 3u) << 4) | (((by >> 8) & 3u) << 2) | ((by >> 16) & 3u));
+          if (hid[piece >> 2][piece & 3] > 0.5) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; } }
         if (near.y > 0.0) {      // right by the view: not drawn
           vColor.a *= smoothstep(near.x, near.y, distance(eyeLocal, splatCenter));
           if (vColor.a < 0.01) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; } }
@@ -5700,8 +5752,8 @@ const sceneQuery = m => { const q = [m?.v && `v=${m.v}`, m?.splat_only?.key && `
 // drawn as GaussianSplats3D draws it, whatever the Splat and background settings, with nothing faded or cleared
 async function loadSplat(){
   const id = shownMesh, alone = !!meshesById[id]?.splat_only, want = !!id && splatListed(id) && (alone || splatOn && bgMode === 'scene');
-  if (splat && (!want || splat.id !== id)) { if (splat.viewer) { scene.remove(splat.viewer); splat.viewer.dispose?.(); } splat = null; sceneLoad(''); }
-  showSplatTune();
+  if (splat && (!want || splat.id !== id)) { if (splat.viewer) { scene.remove(splat.viewer); splat.viewer.dispose?.(); } splat = splatCloud = null; sceneLoad(''); }
+  showSplatTune(); showGlimpsed();
   if (!want || splat) return;
   let done;
   const mine = splat = { id, viewer: null, done: new Promise(ok => { done = ok; }) };
@@ -5713,15 +5765,26 @@ async function loadSplat(){
     const viewer = new GS.DropInViewer({ sharedMemoryForWorkers: false, gpuAcceleratedSort: false, sphericalHarmonicsDegree: 0 });
     viewer.matrixAutoUpdate = viewer.visible = false;      // until it's made to draw behind the mesh
     mine.viewer = viewer; scene.add(viewer);
-    const url = `/meshes/${id}/${smallScene ? 'scene-small' : 'scene'}.splat${sceneQuery(meshesById[id])}`;
-    await viewer.addSplatScene(url, { showLoadingUI: false, format: GS.SceneFormat.Splat, splatAlphaRemovalThreshold: 5,
-      // its loader's statuses, which it doesn't export: 0 downloading, 1 processing
-      onProgress: (pct, label, status) => said(status === 0 && pct > 0 && pct < 100 ? `Loading scenery… ${Math.round(pct)}%` : status === 1 ? 'Preparing scenery…' : 'Loading scenery…') });
+    let url = `/meshes/${id}/${smallScene ? 'scene-small' : 'scene'}.splat${sceneQuery(meshesById[id])}`, whole = null;
+    // A splat alone's file is read here too (readSplatCloud()), so it's fetched here, once, and handed to GaussianSplats3D
+    // by a blob's address: it fetched the file itself and this read it again, twice the download wherever the browser
+    // hadn't kept the first (its address is kept by the browser alone, and by nothing in between: its key)
+    if (alone) {
+      const size = r => +r.headers.get('X-File-Size') || +r.headers.get('Content-Length') || 0;
+      whole = await fetchBlob(url, (n, total) => { if (total) said(`Loading scenery… ${Math.min(99, Math.round(n / total * 100))}%`); }, undefined, undefined, size);
+      if (splat !== mine) return;
+      url = URL.createObjectURL(whole);
+    }
+    try {
+      await viewer.addSplatScene(url, { showLoadingUI: false, format: GS.SceneFormat.Splat, splatAlphaRemovalThreshold: 5,
+        // its loader's statuses, which it doesn't export: 0 downloading, 1 processing
+        onProgress: (pct, label, status) => said(status === 0 && pct > 0 && pct < 100 && !whole ? `Loading scenery… ${Math.round(pct)}%` : status === 1 || whole ? 'Preparing scenery…' : 'Loading scenery…') });
+    } finally { if (whole) URL.revokeObjectURL(url); }
     if (splat !== mine) return;
     if (!alone) mine.mat = splatBehind(viewer.splatMesh || viewer.viewer?.splatMesh, id);
     else {
       const so = meshesById[id]?.splat_only || {};
-      readSplatCloud(id, url, !!so.facing, !!so.far);
+      readSplatCloud(id, whole, !!so.facing, !!so.far, !!so.pieces?.length);
       showWalkButton();
       if (so.facing) try { mine.facing = splatFacing(viewer.splatMesh || viewer.viewer?.splatMesh); } catch (e) { viewNote(`Showing its walls from behind too: ${e.message || e}.`); }
       mine.far = !!so.far;     // whether its file marks outskirts: in one that doesn't, that bit is of a blob's opacity
@@ -5733,8 +5796,64 @@ async function loadSplat(){
   } catch (e) {
     if (splat === mine) { if (mine.viewer) scene.remove(mine.viewer); splat = null; sceneLoad(''); }
     viewNote(alone ? `The splat wouldn't load (${e.message || e}).` : `Showing the plain scene: what's around this rock wouldn't load (${e.message || e}).`);
-  } finally { done(); showSplatTune(); }
+  } finally { done(); showSplatTune(); showGlimpsed(); }
 }
+// ---- what a splat alone's walk glimpsed beyond its room, in pieces (the row's splat_only.pieces: {n, blobs, share, middle,
+// eye, hidden}), each hidden or shown by its owner, for everyone shown the splat (POST /api/meshes/<id>/pieces). Listed
+// for the owner where the fading trial's panel is on a mesh: Look takes the view to where the walk saw the most of a
+// piece, to tell which it is, as they've no names
+function applyGlimpsed(){
+  const hid = splat?.facing?.uniforms.hid?.value, m = splat && meshesById[splat.id];
+  if (!hid) return;
+  hid.fill(0);
+  for (const p of m?.splat_only?.pieces || []) if (p.hidden && p.n > 0 && p.n < 64) hid[p.n] = 1;
+  woke();
+}
+function showGlimpsed(){
+  const el = $('#splatpieces');
+  if (!current) { el.hidden = true; return; }      // not before a mesh is shown, which is also before its id is declared
+  const id = shownMesh, m = id && meshesById[id], ps = m?.splat_only?.pieces || [];
+  applyGlimpsed();
+  const on = !!current?.userData.splatAlone && !thumbMode && !cmp && isOwner() && ps.length > 0 && splat?.id === id && !!splat.facing
+    && !document.body.classList.contains('embed');
+  el.hidden = !on;
+  if (!on) return;
+  const body = el.querySelector('.body');
+  body.replaceChildren(...ps.map(p => {
+    const row = document.createElement('span'); row.className = 'piece' + (p.hidden ? ' off' : '');
+    row.title = `${p.blobs.toLocaleString()} blobs, ${(p.share * 100).toFixed(1)}% of what's drawn of this splat` + (p.hidden ? ': hidden for everyone' : '');
+    const what = document.createElement('span'); what.className = 'what'; what.textContent = `${p.n} · ${(p.share * 100).toFixed(1)}%`;
+    const look = document.createElement('button'); look.className = 'sm sec'; look.textContent = 'Look';
+    look.title = 'The view goes to where the walk saw the most of this piece, looking at it';
+    look.onclick = () => { endTour(); lookFrom({ eye: p.eye, target: p.middle }); woke(); };
+    const hide = document.createElement('button'); hide.className = 'sm sec'; hide.textContent = p.hidden ? 'Show' : 'Hide';
+    hide.title = p.hidden ? 'Shows this piece again, to everyone shown this splat' : 'Hides this piece from everyone shown this splat (its blobs stay in the file)';
+    hide.onclick = async () => {
+      hide.disabled = true;
+      try {
+        const got = await api(`/api/meshes/${id}/pieces`, { method: 'POST', json: { n: p.n, hidden: !p.hidden } });
+        if (meshesById[id]?.splat_only) meshesById[id].splat_only.pieces = got.pieces;
+      } catch (e) { toast(e.message, 8000); }
+      showGlimpsed();
+    };
+    row.append(what, look, hide);
+    return row;
+  }));
+  placeSplatTune();
+}
+let glimpsedFolded = false; try { glimpsedFolded = localStorage.getItem('bm_splatpieces_fold') === '1'; } catch {}
+function foldGlimpsed(){
+  $('#splatpieces').classList.toggle('folded', glimpsedFolded);
+  $('#splatpiecesfold').setAttribute('aria-expanded', !glimpsedFolded);
+  $('#splatpiecesfold').textContent = `Beyond the room ${glimpsedFolded ? '▸' : '▾'}`;
+  placeSplatTune();
+}
+foldGlimpsed();
+$('#splatpiecesfold').addEventListener('click', () => {
+  glimpsedFolded = !glimpsedFolded;
+  try { localStorage.setItem('bm_splatpieces_fold', glimpsedFolded ? '1' : ''); } catch {}
+  foldGlimpsed();
+});
 document.querySelectorAll('#splatmode button').forEach(b => b.onclick = () => {
   splatOn = b.dataset.splat === '1';
   try { localStorage.setItem('bm_splat', splatOn ? '1' : '0'); } catch {}
@@ -5989,7 +6108,7 @@ async function loadMeshUrl(url, filename, label, id, local = false){
   const passive = () => since !== null && viewChosen > since;
   if (!local) endLocal();
   $('#vold').hidden = true;     // viewMesh() says if it's old
-  endTour(); $('#vwalk').hidden = true;
+  endTour(); $('#vwalk').hidden = $('#splatpieces').hidden = true;
   if (document.getElementById('ewalk')) document.getElementById('ewalk').hidden = true;
   flushRating();
   stopDetail();
@@ -6826,11 +6945,11 @@ async function fetchDetail(d){
   setTimeout(() => { if (detailLoad === d && d.reported !== 'lost' && !glLost) raiseBudget(d.gpu + othersHeld()); }, 60e3);
   offerOver(d);
 }
-async function fetchBlob(url, onBytes, signal, headers){
+async function fetchBlob(url, onBytes, signal, headers, size){     // size: the whole's bytes, from the response (else its Content-Length)
   const res = await fetch(url, { signal, headers });
   if (!res.ok) throw new Error(`the server answered ${res.status}`);
   if (!res.body?.getReader) return res.blob();
-  const reader = res.body.getReader(), parts = [], total = +res.headers.get('Content-Length') || 0;
+  const reader = res.body.getReader(), parts = [], total = size ? size(res) : +res.headers.get('Content-Length') || 0;
   for (let n = 0; ;) {
     const { done, value } = await reader.read();
     if (done) break;

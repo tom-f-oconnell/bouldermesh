@@ -126,13 +126,15 @@ def quality(mesh_dir: Path) -> dict:
     """What the viewer is told of a mesh's splat from its RECORD: {psnr: how well it drew its held-back frames (None if
     it has none), rock: rock_plan()'s, subject: a splat-only capture's (splat_only_task()), else None; and of one fitted
     by fit_walk(), facing: whether its blobs say which side they were seen from (write()), far: whether some are marked
-    as its outskirts, view: where a visitor's view of it starts, {eye, target} in its own coordinates}."""
+    as its outskirts, view: where a visitor's view of it starts, {eye, target} in its own coordinates, pieces: what it
+    glimpsed beyond its room that its file tells apart ([{n, blobs, share, middle, box, eye}]), back: whether it has a
+    backdrop (BACK_FILE)}."""
     try:
         rec = json.loads((mesh_dir / RECORD).read_text())
     except (OSError, ValueError):
         rec = None
     if not isinstance(rec, dict):
-        return {"psnr": None, "rock": None, "subject": None, "facing": False, "far": False, "view": None}
+        return {"psnr": None, "rock": None, "subject": None, "facing": False, "far": False, "view": None, "pieces": [], "back": False}
     q, view = rec.get("quality"), rec.get("view")
     ok = isinstance(view, dict) and all(isinstance(view.get(k), list) and len(view[k]) == 3 and all(isinstance(x, (int, float)) for x in view[k])
                                         for k in ("eye", "target"))
@@ -140,7 +142,10 @@ def quality(mesh_dir: Path) -> dict:
             "subject": rec.get("subject") if isinstance(rec.get("subject"), dict) else None,
             "facing": bool(isinstance(rec.get("facing"), dict) and rec["facing"].get("one_sided")),
             "far": bool(isinstance(rec.get("facing"), dict) and rec["facing"].get("far")),
-            "view": {"eye": view["eye"], "target": view["target"]} if ok else None}
+            "view": {"eye": view["eye"], "target": view["target"]} if ok else None,
+            "pieces": [p for p in rec.get("pieces") or [] if isinstance(p, dict) and isinstance(p.get("n"), int) and 0 < p["n"] < 64
+                       and all(isinstance(p.get(k), list) and len(p[k]) == 3 for k in ("middle", "eye"))] if isinstance(rec.get("pieces"), list) else [],
+            "back": isinstance(rec.get("back"), dict) and (mesh_dir / BACK_FILE).is_file()}
 
 
 def held_quality(scores: dict[str, float]) -> dict:
@@ -897,10 +902,11 @@ def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, 
 
 # ---- a walk's own fit: its frames placed by their own features (walksfm.py), then fitted as 3DGS usually is -----------
 CAMERAS_FILE = "scene-cameras.json"     # where a walk's frames were, as fit_walk() placed them
+BACK_FILE = "scene-back.webp"           # what's round a walk as a blur: what its viewer draws behind its blobs (backdrop())
 PLACING_FILE = "scene-placing.npz"      # and all that placing them made (walksfm.save()): a later fit of them, given it in its
                                         # job's folder, starts from the same places and points, and is scored by the same frames
-WALK_VERSION = 3        # raised when a capture of the scenery alone would come out otherwise: older ones are fitted again
-                        # (3: smeared frames count less, WALK_BLUR)
+WALK_VERSION = 4        # raised when a capture of the scenery alone would come out otherwise: older ones are fitted again
+                        # (3: smeared frames count less, WALK_BLUR; 4: what's beyond its room is in pieces, and it has a backdrop)
 WALK_SIDE = 1600        # its frames are fitted at most this many pixels across
 WALK_STEPS = (7000, 30_000)     # at least and at most: 30 a frame fitted, between them
 WALK_SPLATS = 1_000_000         # about 32 MB
@@ -947,6 +953,25 @@ OUTSKIRTS = (1.2, 0.9, 0.25)    # a walk that has this share (the second) of its
                         # under this share (the third) of the frames that saw the median blob saw (its corners, and what a
                         # frame or two caught in passing), are marked in the file (write()'s far) for the viewer to leave out
                         # from outside the walk, where they're a litter of dark smears round the room
+ROOM = (0.5, 0.2, 0.1, 3, 0.6, 0.2, 0.5)    # a closed-in walk's own room, on the plan (room()): where its blobs are well covered
+                        # (their depth held to under the first, in cm a pixel: coverage(); and over the second opaque: this
+                        # many, the fourth, or more of them in a cell this wide, the third, in m) and where its frames were
+                        # taken (within the last, in m), with gaps up to twice the fifth closed and what that encloses filled
+                        # in, grown by the sixth. A room's blobs are held 10 times tighter than what it glimpsed through a
+                        # doorway or in a mirror (a median 0.12 cm a pixel for 1.8 to 3.8, Dec 23, 2026); a blob's own
+                        # coverage is no rule to hide it by, though: that holes plain walls, which few frames looked at
+PIECE = (0.25, 0.05, 0.4, 50, 500, 0.0005, 63)      # what's beyond that room, in pieces (glimpsed()): its blobs over the second
+                        # opaque, joined where they're within a cell this wide (the first, in m) of each other. A piece counts
+                        # when a quarter of it is this far (the third, in m) or more beyond the room's edge: less is the
+                        # room's own wall, where the edge fell short of it. The pieces of at least the fourth's blobs, and of
+                        # the fifth's or this share (the sixth) of all that's drawn, are told apart in the file (write()'s
+                        # piece), up to this many (the last), for the viewer to leave out those the owner hides: the room
+                        # through a doorway (34,000 blobs) and a mirror's reflection (900) were a room's two, the same in
+                        # each of two fits, with four more of 430 blobs between them; a fit cut short had 36 more of a blob or
+                        # two each, huge ones, which no list is for
+BACK = (256, 9.0, 384)  # a walk's backdrop (backdrop()): this wide (and half as high), blurred by this many degrees (a Gaussian's
+                        # sigma), from six views this many pixels square
+BACK_EYES = 12          # from each of this many of its frames' places, spread out (spread_out())
 NEAR = ((0.15, 0.35), (0.3, 0.8))       # what's right by a view is a smear across it (a curtain it has backed into, a lampshade): the
                         # viewer fades a blob out as the view nears it, from the second distance (m) to the first: the first
                         # pair where the view is on the walk, whose frames saw what was near them; the second where it's
@@ -1062,7 +1087,8 @@ def survey(blobs: tuple, viewmats, K, size: tuple[int, int], down: int = SEEN_DO
 
     Returns:
         (seen: how many frames saw each blob; dirs: the sum of the directions (unit vectors, blob to camera) they saw
-        it from; front: how many of them were on its thinnest axis's side (thin_axes()); each: how many blobs each frame saw).
+        it from; front: how many of them were on its thinnest axis's side (thin_axes()); each: how many blobs each frame
+        saw; near: how far the nearest frame that saw each blob was, in m, inf where none did).
     """
     import torch
     from gsplat import rasterization
@@ -1074,6 +1100,7 @@ def survey(blobs: tuple, viewmats, K, size: tuple[int, int], down: int = SEEN_DO
     seen = torch.zeros(n, dtype=torch.int32, device=dev)
     front = torch.zeros(n, dtype=torch.int32, device=dev)
     dirs = torch.zeros((n, 3), device=dev)
+    near = torch.full((n,), float("inf"), device=dev)
     thin, _ = thin_axes(quats, scales)
     each = []
     with torch.no_grad():
@@ -1085,12 +1112,14 @@ def survey(blobs: tuple, viewmats, K, size: tuple[int, int], down: int = SEEN_DO
             inside = (info["radii"][0].reshape(n, -1) > 0).all(dim=1) & (px >= 0) & (px < w) & (py >= 0) & (py < h) & (z > 0)
             px, py = px.clamp(0, w - 1), py.clamp(0, h - 1)
             saw = inside & (alpha[py, px] > 0.3) & (z <= depth[py, px] * SEEN_BEHIND[0] + SEEN_BEHIND[1])
-            d = torch.nn.functional.normalize((-vm[:3, :3].T @ vm[:3, 3])[None] - means[saw], dim=1)
+            to = (-vm[:3, :3].T @ vm[:3, 3])[None] - means[saw]
+            d = torch.nn.functional.normalize(to, dim=1)
             seen[saw] += 1
             dirs[saw] += d
+            near[saw] = torch.minimum(near[saw], to.norm(dim=1))
             front[saw] += ((d * thin[saw]).sum(dim=1) > 0).int()
             each.append(int(saw.sum()))
-    return seen, dirs, front, each
+    return seen, dirs, front, each, near
 
 
 def octa(d):
@@ -1139,11 +1168,13 @@ def bubble(off_m: float = 0.0) -> tuple[float, float]:
     return NEAR[0][0] + (NEAR[1][0] - NEAR[0][0]) * t, NEAR[0][1] + (NEAR[1][1] - NEAR[0][1]) * t
 
 
-def shown(means, quats, scales, facing, eye, far=None, outside: float = 0.0, near: tuple[float, float] | None = None):
+def shown(means, quats, scales, facing, eye, far=None, outside: float = 0.0, near: tuple[float, float] | None = None,
+          piece=None, hidden=()):
     """How much of each blob a viewer at eye is shown (0 to 1), by sides()'s facing, as the page's shader has it
     (splatFacing() in index.html): a one-sided blob fades out from behind; one of the walk's outskirts (far, as write()
-    has it) by how far outside the walk the viewer is (outside, 0 to 1); and one right by the viewer, within near (a
-    bubble()), by how near. For drawing a splat here as the viewer would."""
+    has it) by how far outside the walk the viewer is (outside, 0 to 1); one right by the viewer, within near (a
+    bubble()), by how near; and none of a piece beyond the walk's room (piece, as write() has it) that's hidden (those
+    numbers). For drawing a splat here as the viewer would."""
     import torch
     thin, flat = thin_axes(quats, scales)
     side = unocta(facing.clamp(min=0))
@@ -1154,7 +1185,233 @@ def shown(means, quats, scales, facing, eye, far=None, outside: float = 0.0, nea
     if near:
         n = (((eye[None] - means).norm(dim=1) - near[0]) / (near[1] - near[0])).clamp(0, 1)
         t = t * n * n * (3 - 2 * n)
+    if piece is not None and len(hidden):
+        t = t * (~torch.isin(piece, torch.as_tensor(sorted(hidden), device=piece.device))).to(t.dtype)
     return t if far is None or not outside else t * torch.where(far, 1.0 - outside, 1.0)
+
+
+def coverage(seen, dirs, near, focal: float):
+    """How loosely each blob is held along the lines it was seen by, in centimetres a pixel: what a pixel spans at the
+    nearest frame that saw it (near, in m, over the frames' focal length in pixels), over how widely the directions it
+    was seen from spread (in radians, from the length of their mean: dirs / seen). A blob seen close up from all round
+    is held to a millimetre; one glimpsed along one line could be anywhere on it. survey()'s counts, as numpy arrays;
+    inf for a blob no frame saw."""
+    import numpy as np
+    spread = np.sqrt(np.clip(2 * (1 - np.linalg.norm(dirs, axis=1) / np.maximum(seen, 1)), 0, None))
+    return np.where(np.asarray(seen) > 0, 100 * np.asarray(near, np.float64) / focal / np.maximum(spread, 1e-3), np.inf)
+
+
+def room(plan, good, walked, how: tuple = ROOM):
+    """A closed-in walk's own room on the plan (ROOM): the cells that hold well covered blobs, and those round where
+    its frames were taken, with the gaps between them closed and what they enclose filled in; of that, the one piece
+    the walk is in, grown a little. What's outside it is what the walk only glimpsed: through a doorway or a window, or
+    in a mirror (glimpsed()). The plan reaches 15 m beyond the walk; a blob further off counts as at its edge.
+
+    Args:
+        plan: (n, 2) each blob's x and z. good: which of them are well covered (coverage(), and opaque enough).
+        walked: (m, 2) where the frames were taken.
+
+    Returns:
+        (inside: whether each blob is within the room; beyond: how far outside it each of the others is, in m: 0 within).
+    """
+    import cv2
+    import numpy as np
+    _, _, cell, least, close, grow, walk = how
+    plan, walked = np.asarray(plan, np.float64), np.asarray(walked, np.float64)
+    lo = walked.min(axis=0) - 15.0
+    dims = np.ceil((walked.max(axis=0) + 15.0 - lo) / cell).astype(int) + 1
+    ij = np.clip(np.floor((plan - lo) / cell).astype(int), 0, dims - 1)
+    count = np.zeros((dims[1], dims[0]), np.int32)
+    g = ij[np.asarray(good, bool)]
+    np.add.at(count, (g[:, 1], g[:, 0]), 1)
+    grid = (count >= least).astype(np.uint8)
+    at = np.clip(np.floor((walked - lo) / cell).astype(int), 0, dims - 1)
+    for a, b in np.unique(at, axis=0):
+        cv2.circle(grid, (int(a), int(b)), max(1, round(walk / cell)), 1, -1)
+    disc = lambda m: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * round(m / cell) + 1,) * 2)  # noqa: E731
+    grid = cv2.morphologyEx(grid, cv2.MORPH_CLOSE, disc(close))
+    flood = np.pad(grid, 1)     # what the plan's edge can't reach is enclosed
+    cv2.floodFill(flood, None, (0, 0), 2)
+    grid = (flood[1:-1, 1:-1] != 2).astype(np.uint8)
+    n, lab = cv2.connectedComponents(grid, connectivity=8)
+    mine = np.bincount(lab[at[:, 1], at[:, 0]], minlength=n)
+    mine[0] = 0
+    grid = cv2.dilate((lab == int(mine.argmax())).astype(np.uint8), disc(grow))
+    off = cv2.distanceTransform(1 - grid, cv2.DIST_L2, 5) * cell
+    inside = grid[ij[:, 1], ij[:, 0]].astype(bool)
+    return inside, np.where(inside, 0.0, off[ij[:, 1], ij[:, 0]])
+
+
+def glimpsed(pos, weight, solid, beyond, how: tuple = PIECE):
+    """What a closed-in walk only glimpsed, in pieces (PIECE): the blobs beyond its room (room()'s beyond, over 0), joined
+    where they're within a cell of each other, by the blobs that aren't faint (a faint one is of the piece in its cell, or
+    in one next to it: of none, a piece hidden would leave its haze). The room through a doorway is one piece, a
+    mirror's reflection another: for the owner to hide or keep each
+    whole, as how well each was covered doesn't tell which is worth keeping. A piece counts when a quarter of it reaches
+    well beyond the room's edge; one that doesn't is the room's own wall, where the edge fell short of it.
+
+    Args:
+        pos: (n, 3) the blobs. weight: how much of what's drawn each is. solid: which aren't faint.
+
+    Returns:
+        (label: each blob's piece, numbered from 1: first those big enough to be told apart in the file, then the
+        rest, each lot by how much of what's drawn it holds, the most first; 0 for a blob within the room or of no
+        piece that counts. told: how many of the first are told apart).
+    """
+    import numpy as np
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    cell, _, reach, least, blobs, share, most = how
+    pos, weight, beyond = np.asarray(pos, np.float64), np.asarray(weight, np.float64), np.asarray(beyond, np.float64)
+    label = np.zeros(len(pos), np.int64)
+    idx = np.nonzero(beyond > 0)[0]
+    firm = np.asarray(solid, bool)[idx]
+    if not firm.any():
+        return label, 0
+    ijk = np.floor((pos[idx] - pos[idx].min(axis=0)) / cell).astype(np.int64) + 1     # from 1: a cell's neighbours aren't below 0
+    dims = ijk.max(axis=0) + 2
+    key = (ijk[:, 0] * dims[1] + ijk[:, 1]) * dims[2] + ijk[:, 2]
+    cells = np.unique(key[firm])
+    steps = sorted(((dx * dims[1] + dy) * dims[2] + dz for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)), key=abs)
+    pairs = []
+    for d in steps:     # each cell with the 13 of its 26 neighbours that come after it
+        if d > 0:
+            at = np.minimum(np.searchsorted(cells, cells + d), len(cells) - 1)
+            hit = cells[at] == cells + d
+            pairs.append(np.stack([np.nonzero(hit)[0], at[hit]], axis=1))
+    e = np.concatenate(pairs)
+    n, of_cell = connected_components(coo_matrix((np.ones(len(e), np.int8), (e[:, 0], e[:, 1])), shape=(len(cells),) * 2), directed=False)
+    of = np.full(len(idx), -1)
+    for d in steps:     # each blob's own cell's piece, or else that of a cell next to it
+        at = np.minimum(np.searchsorted(cells, key + d), len(cells) - 1)
+        of = np.where((of < 0) & (cells[at] == key + d), of_cell[at], of)
+    total, found = float(weight.sum()) or 1.0, []
+    for c in np.unique(of[of >= 0]):
+        m = of == c
+        if np.percentile(beyond[idx[m]], 75) >= reach:
+            drawn = float(weight[idx[m]].sum())
+            found.append((not (int(m.sum()) >= least and (int(m.sum()) >= blobs or drawn / total >= share)), -drawn, m))
+    found.sort(key=lambda f: f[:2])
+    for k, (_, _, m) in enumerate(found, start=1):
+        label[idx[m]] = k
+    return label, min(sum(1 for f in found if not f[0]), most)
+
+
+def walk_pieces(means, scales, opacity, counts: tuple, cams, viewmats, K, size: tuple[int, int]) -> tuple:
+    """What a closed-in walk glimpsed beyond its own room, in pieces: its blobs' coverage(), the room() they make on the
+    plan, and glimpsed()'s pieces of the rest. means, scales, opacity: the blobs kept; counts: survey()'s (seen, dirs,
+    near) of them; cams (n, 3): where every frame was taken; viewmats, K, size (w, h): the frames it was fitted to.
+    Torch tensors.
+
+    Returns:
+        (label: each blob's piece, as glimpsed() numbers them; pieces: of those the file tells apart, the first of
+        them, [{n: its number, blobs, share: of all that's drawn, middle: of what's drawn of it, box: [least, most] that
+        holds nearly all of it, eye: where the frame was that saw the most of it, for a view of it to start}]).
+    """
+    import numpy as np
+    import torch
+    seen, dirs, near = counts
+    pos, solid = means.cpu().numpy(), opacity.cpu().numpy()
+    slack = coverage(seen.cpu().numpy(), dirs.cpu().numpy(), near.cpu().numpy(), float(K[0, 0]))
+    _, beyond = room(pos[:, [0, 2]], (slack < ROOM[0]) & (solid > ROOM[1]), cams[:, [0, 2]].cpu().numpy())
+    drawn = solid * scales.prod(dim=1).pow(2 / 3).cpu().numpy()
+    label, told = glimpsed(pos, drawn, solid > PIECE[1], beyond)
+    towards, pieces = torch.nn.functional.normalize(dirs, dim=1), []
+    for k in range(1, told + 1):
+        m = np.nonzero(label == k)[0]
+        some = torch.from_numpy(m[np.random.default_rng(0).permutation(len(m))[:4000]]).to(means.device)
+        vm = viewmats[seen_from(means[some], towards[some], viewmats, K, size)]
+        pieces.append({"n": k, "blobs": len(m), "share": round(float(drawn[m].sum() / drawn.sum()), 4),
+                       "middle": [round(float(x), 3) for x in (pos[m] * drawn[m, None]).sum(axis=0) / drawn[m].sum()],
+                       "box": [[round(float(x), 2) for x in np.percentile(pos[m], q, axis=0)] for q in (2, 98)],
+                       "eye": [round(float(x), 3) for x in -vm[:3, :3].T @ vm[:3, 3]]})
+    return torch.from_numpy(label).to(means.device), pieces
+
+
+def seen_from(pts, towards, viewmats, K, size: tuple[int, int], within_deg: float = 20.0) -> int:
+    """Which frame (its place in viewmats) had the most of these blobs in it from about where each was seen: pts (m, 3),
+    and towards, the way from each to where it was seen from, on average (unit vectors). Where a view of a piece of
+    what a walk glimpsed starts (fit_walk()'s pieces). Torch tensors."""
+    import torch
+    W, H = size
+    R, t = viewmats[:, :3, :3], viewmats[:, :3, 3]
+    cam = torch.einsum("fij,mj->fmi", R, pts) + t[:, None]
+    z = cam[..., 2].clamp(min=1e-6)
+    u, v = K[0, 0] * cam[..., 0] / z + K[0, 2], K[1, 1] * cam[..., 1] / z + K[1, 2]
+    to = torch.nn.functional.normalize(-torch.einsum("fji,fj->fi", R, t)[:, None] - pts[None], dim=-1)
+    ok = (cam[..., 2] > 0.1) & (u >= 0) & (u < W) & (v >= 0) & (v < H) & ((to * towards[None]).sum(dim=-1) > math.cos(math.radians(within_deg)))
+    return int(ok.sum(dim=1).argmax())
+
+
+def spread_out(points, n: int):
+    """n of these points (m, 3), or all of fewer, spread as far apart as they go: the one nearest their middle, then each
+    time the one furthest from those taken. Their places among points, a torch tensor."""
+    import torch
+    taken = [int(torch.cdist(points.median(dim=0).values[None], points)[0].argmin())]
+    least = torch.cdist(points[taken], points)[0]
+    while len(taken) < min(n, len(points)):
+        taken.append(int(least.argmax()))
+        least = torch.minimum(least, torch.cdist(points[taken[-1:]], points)[0])
+    return torch.tensor(taken, device=points.device)
+
+
+def backdrop(blobs: tuple, facing, eyes, out: Path, how: tuple = BACK) -> dict:
+    """What's round a walk as a blur, for its viewer to draw behind its blobs: where no frame looked (most of a room's
+    ceiling, patches of its walls) there are none, and the page's own background shows through as holes, dark or
+    white. All its blobs as the viewer shows them from each of eyes (some of its frames' places, spread out: from one
+    alone, what stood by it is a dark shape that way from everywhere), every way at once, averaged; what's drawn from
+    none of them filled by what's drawn on average; blurred (BACK), and saved to out as an equirectangular WebP laid out
+    as panorama()'s is. blobs as gsplat draws them (means, quats, scales, opacities, colors), facing as sides() has
+    it, eyes (m, 3): torch tensors on the GPU.
+
+    Returns:
+        {eyes: how many, size: [w, h], blur_deg}.
+    """
+    import torch
+    from gsplat import rasterization
+    from PIL import Image
+    width, blur_deg, side = how
+    height, F = width // 2, torch.nn.functional
+    means, quats, scales, opacity, colors = blobs
+    dev = means.device
+    with torch.no_grad():
+        K = torch.tensor([[side / 2, 0, side / 2], [0, side / 2, side / 2], [0, 0, 1]], dtype=torch.float32, device=dev)
+        lat = (0.5 - (torch.arange(height, device=dev) + 0.5) / height) * math.pi
+        lon = ((torch.arange(width, device=dev) + 0.5) / width - 0.5) * 2 * math.pi
+        la, lo = torch.meshgrid(lat, lon, indexing="ij")
+        d = torch.stack([torch.cos(la) * torch.sin(lo), torch.sin(la), torch.cos(la) * torch.cos(lo)], dim=-1)
+        colour, cover = torch.zeros((height, width, 3), device=dev), torch.zeros((height, width, 1), device=dev)
+        for eye in eyes:
+            o = opacity * shown(means, quats, scales, facing, eye, near=bubble())
+            # a cube's six views from there, each one's part of every way read from it
+            for ahead, down in (((1, 0, 0), (0, -1, 0)), ((-1, 0, 0), (0, -1, 0)), ((0, 0, 1), (0, -1, 0)), ((0, 0, -1), (0, -1, 0)),
+                                ((0, 1, 0), (0, 0, 1)), ((0, -1, 0), (0, 0, -1))):
+                z, y = (torch.tensor(a, dtype=torch.float32, device=dev) for a in (ahead, down))
+                R = torch.stack([torch.linalg.cross(y, z), y, z])      # the view's own axes: right, down, ahead
+                vm = torch.eye(4, device=dev)
+                vm[:3, :3], vm[:3, 3] = R, -R @ eye
+                drawn, alpha, _ = rasterization(means, quats, scales, o, colors, vm[None], K[None], side, side, packed=False)
+                c = d @ R.T
+                there = ((c[..., 2] > 1e-6) & (c[..., 0].abs() <= c[..., 2]) & (c[..., 1].abs() <= c[..., 2]))[..., None]
+                got = F.grid_sample(torch.cat([drawn[0], alpha[0]], dim=-1).permute(2, 0, 1)[None], (c[..., :2] / c[..., 2:].clamp(min=1e-6))[None],
+                                    align_corners=False)[0].permute(1, 2, 0)
+                colour += torch.where(there, got[..., :3], torch.zeros_like(got[..., :3]))
+                cover += torch.where(there, got[..., 3:], torch.zeros_like(got[..., 3:]))
+        # what few of them saw that way leans to what's drawn on average
+        pano = (colour + 0.25 * colour.sum(dim=(0, 1)) / cover.sum().clamp(min=1e-6)) / (cover + 0.25)
+        t = pano.permute(2, 0, 1)[None]
+        for axis, pad, mode in ((3, lambda k: (k, k, 0, 0), "circular"), (2, lambda k: (0, 0, k, k), "replicate")):     # round and round, then up and down
+            px = blur_deg / 360 * width
+            k = int(px * 3)
+            g = torch.exp(-((torch.arange(2 * k + 1, device=dev) - k) ** 2) / (2 * px * px))
+            shape = [1, 1, 1, 1]
+            shape[axis] = 2 * k + 1
+            t = F.conv2d(F.pad(t, pad(k), mode=mode), (g / g.sum()).view(shape).repeat(3, 1, 1, 1), groups=3)
+        picture = (t[0].permute(1, 2, 0).clamp(0, 1) * 255).round().byte().cpu().numpy()
+    tmp = out.with_suffix(".partial.webp")
+    Image.fromarray(picture, "RGB").save(tmp, "WEBP", lossless=True)      # small as it is, and drawn many times its size: no blocks
+    tmp.replace(out)
+    return {"eyes": len(eyes), "size": [width, height], "blur_deg": blur_deg}
 
 
 def specks(means, widest, counted):
@@ -1201,18 +1458,18 @@ def walk_keep(blobs: tuple, viewmats, K, size: tuple[int, int], cams, radius: fl
 
     Returns:
         (keep; how many each rule drops, {unseen, faint, by_camera, huge, specks}: the first two of them all, the rest of
-        what those leave; survey()'s (seen, dirs, front, each)).
+        what those leave; survey()'s (seen, dirs, front, each, near)).
     """
     import torch
     means, _, scales, opacity, _ = blobs
-    seen, dirs, front, each = survey(blobs, viewmats, K, size)
+    seen, dirs, front, each, near = survey(blobs, viewmats, K, size)
     by_cam = torch.cat([torch.cdist(means[i:i + 200_000], cams).min(dim=1).values for i in range(0, len(means), 200_000)])
     widest = scales.max(dim=1).values
     keep = (seen >= MIN_VIEWS) & (opacity >= faint)
     alone = specks(means, widest, keep)
     left = {"unseen": int((seen < MIN_VIEWS).sum()), "faint": int((opacity < faint).sum()), "by_camera": int((keep & (by_cam < BY_CAMERA)).sum()),
             "huge": int((keep & (widest > HUGE * radius)).sum()), "specks": int((keep & alone).sum())}
-    return keep & (by_cam >= BY_CAMERA) & (widest <= HUGE * radius) & ~alone, left, (seen, dirs, front, each)
+    return keep & (by_cam >= BY_CAMERA) & (widest <= HUGE * radius) & ~alone, left, (seen, dirs, front, each, near)
 
 
 def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int | None = None, max_side: int = WALK_SIDE) -> dict:
@@ -1237,6 +1494,12 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
     for the viewer to leave it out from behind, so that a room's walls and ceiling don't hide it from outside. The
     record's "view" is where a visitor starts: the sharp frame that saw the most; its "quality", how the file draws the
     frames held back, as the viewer shows it from where each was taken.
+
+    What a closed-in walk glimpsed beyond its own room (through a doorway, in a mirror) is found in pieces
+    (walk_pieces()): all of it marked as its outskirts, and the bigger pieces told apart in the file (write()'s piece)
+    and listed in the record's "pieces", for its owner to hide the ones not worth showing. And where no frame looked
+    there are no blobs, so it leaves a blur of what's round the walk for the viewer to draw behind them (backdrop(),
+    BACK_FILE; the record's "back").
 
     Raises:
         Unplaced: its frames couldn't be placed by their features. RuntimeError: too few of them could be read.
@@ -1416,7 +1679,7 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
         look = looks[train].mean(dim=0)       # the walk's own light, on average: the colours the file keeps
         colors = (torch.sigmoid(params["colors"]) @ (eye3 + look[:, :3]).T + look[:, 3]).clamp(0, 1)
         blobs = (means, quats, scales, opacity, colors)
-        keep, left, (seen, dirs, front, each) = walk_keep(blobs, vms[train], K, (W, H), cams, radius)
+        keep, left, (seen, dirs, front, each, near) = walk_keep(blobs, vms[train], K, (W, H), cams, radius)
         left = {k: v + settled.get(k, 0) for k, v in left.items()}
         facing = sides(seen, dirs, front, quats, scales)
         weight = opacity * scales.prod(dim=1).pow(1 / 3)        # the most visible first, for SMALL_FILE
@@ -1424,11 +1687,22 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
         # the walk's outskirts, where it's closed in: the few blobs far from where any frame was taken, or that few saw
         plan = torch.cat([torch.cdist(means[i:i + 200_000][:, [0, 2]], cams[:, [0, 2]]).min(dim=1).values for i in range(0, len(means), 200_000)])
         far = plan > OUTSKIRTS[0]
-        if float((~far[order]).float().mean()) < OUTSKIRTS[1]:
+        closed = float((~far[order]).float().mean()) >= OUTSKIRTS[1]
+        if not closed:
             far = torch.zeros_like(far)
         else:
             far |= seen < OUTSKIRTS[2] * float(seen[order].float().median())
-        args = [x[order].cpu().numpy() for x in (means, scales, quats, colors, opacity, facing, far)]
+        facing, far = facing[order].clone(), far[order].clone()         # of the blobs kept, as the rest is from here on
+        # and what it glimpsed beyond its own room, in pieces (glimpsed()): all of it its outskirts, and the pieces big
+        # enough told apart in the file, each with where a view of it starts: the frame that saw the most of it
+        piece, pieces = torch.zeros(len(order), dtype=torch.long, device=dev), []
+        if closed:
+            label, pieces = walk_pieces(means[order], scales[order], opacity[order], (seen[order], dirs[order], near[order]), cams, vms[train], K, (W, H))
+            far |= label > 0
+            piece = torch.where(label <= len(pieces), label, torch.zeros_like(label))
+            facing[piece > 0] = -1      # where its side would be kept, a piece's blob says which piece
+        args = [x[order].cpu().numpy() for x in (means, scales, quats, colors, opacity)] + [facing.cpu().numpy(), far.cpu().numpy()]
+        of_piece = piece.cpu().numpy() if pieces else None
         # scored on the frames held back, as the file's blobs draw them from where each was taken (one-sided blobs left
         # out from behind and those right by the view faded, as the viewer has them), each in its own light: the colours drawn are fitted to the frame's as
         # a whole (as the fit learns each of its frames' "looks"), in one go. They aren't lined up first as score_held()
@@ -1436,7 +1710,7 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
         kept, scores = tuple(x[order] for x in blobs), {}
         for i in held:
             gt, m = image(i)
-            faced = kept[3] * shown(kept[0], kept[1], kept[2], facing[order], cams[i], near=bubble())
+            faced = kept[3] * shown(kept[0], kept[1], kept[2], facing, cams[i], near=bubble())
             drawn, alphas, _ = rasterization(kept[0], kept[1], kept[2], faced, kept[4], vms[i][None], K[None], W, H, packed=False)
             rgb = drawn[0] + (1 - alphas[0]) * 0.5
             x = torch.cat([rgb, torch.ones_like(rgb[..., :1])], dim=-1)
@@ -1447,8 +1721,13 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
             mse = float((((x @ fitted_look).clamp(0, 1) - gt) ** 2 * m).sum() / (m.sum() * 3 + 1))
             scores[views[i]["name"]] = -10 * math.log10(max(mse, 1e-10))
         out_dir.mkdir(parents=True, exist_ok=True)
-        write(out_dir / FILE, *args)
-        write(out_dir / SMALL_FILE, *(a[:WALK_SMALL] for a in args))
+        write(out_dir / FILE, *args, piece=of_piece)
+        write(out_dir / SMALL_FILE, *(a[:WALK_SMALL] for a in args), piece=None if of_piece is None else of_piece[:WALK_SMALL])
+        back = None
+        try:
+            back = backdrop(kept, facing, cams[spread_out(cams, BACK_EYES)], out_dir / BACK_FILE)
+        except Exception as e:      # a splat without its backdrop is still one
+            log(f"splat: its backdrop failed: {type(e).__name__}: {e}")
         # where a visitor starts: where the sharp frame that saw the most was, looking at what it looked at
         best = max((k for k, i in enumerate(train) if not (views[i].get("blur_px") or 0) > 4), key=lambda k: each[k], default=0)
         vm = data["viewmats"][train[best]]
@@ -1471,6 +1750,9 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
               "small": min(len(order), WALK_SMALL), "size": [W, H], "sources": "capture", "ties": task.get("ties"), "frames": task.get("frames"),
               "splat_only": True, "subject": task.get("subject"), "spell": task.get("spell"), "level": task.get("level"), "blinks": task.get("blinks"),
               "facing": {"one_sided": int((args[5] >= 0).sum()), "far": int(args[6].sum())}, "view": view_,
+              # what it glimpsed beyond its room, the pieces the file tells apart ({n, blobs, share: of all that's drawn,
+              # middle, box, eye: where a view of it starts}), and its backdrop (backdrop()'s, or None)
+              "pieces": pieces, "back": back,
               # "at": when its frames were placed, and "reused": whether that was for a fit before this one (PLACING_FILE):
               # fits with the same "at" are of the same places, and scored by the same frames. "seconds": what placing took then
               "placed": {**{k: stats.get(k) for k in ("frames", "placed", "points", "off_m_median", "off_m_most", "turned_deg_median", "seconds", "lens", "check")},
@@ -1492,7 +1774,9 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
     log(f"splat: {record['splats']} blobs kept of {total}" + (f" and the {split_n} split from them since" if split_n else "")
         + f" ({left['unseen']} seen by under {MIN_VIEWS} frames, {left['faint']} faint, {left['by_camera']} by a camera, "
         f"{left['huge']} huge, {left['specks']} specks in the air), {record['facing']['one_sided']} of them only seen from one side, "
-        f"{record['facing']['far']} of its outskirts; in {record['seconds']} s")
+        f"{record['facing']['far']} of its outskirts" + (f", {sum(p['blobs'] for p in pieces)} of those in {len(pieces)} "
+        f"piece{'s' if len(pieces) != 1 else ''} beyond its room ({', '.join(str(p['blobs']) for p in pieces)})" if pieces else "")
+        + f"; in {record['seconds']} s")
     return record
 
 
@@ -1693,7 +1977,7 @@ def blend(frames: list):
 ROW = [("pos", "<f4", 3), ("scale", "<f4", 3), ("rgba", "u1", 4), ("rot", "u1", 4)]
 
 
-def write(path: Path, means, scales, quats, colors, opacity, facing=None, far=None) -> None:
+def write(path: Path, means, scales, quats, colors, opacity, facing=None, far=None, piece=None) -> None:
     """The .splat layout: per blob, position and scale (float32 x 3 each), colour and opacity (uint8 x 4), and rotation
     as a quaternion w, x, y, z mapped to 0-255 (ROW).
 
@@ -1705,7 +1989,12 @@ def write(path: Path, means, scales, quats, colors, opacity, facing=None, far=No
 
     far: for each blob, whether it's of the walk's outskirts (OUTSKIRTS: far from where any frame was taken, or seen by
     few), in opacity's next bit (so with far given every blob's opacity gives up its two lowest bits, and is at least 8
-    of 255). read_far() reads it back."""
+    of 255). read_far() reads it back.
+
+    piece: for each blob 0, or the number (1 to 63) of the piece of what the walk glimpsed beyond its room that it's of
+    (glimpsed()), for the viewer to leave out the pieces its owner hides. Kept where a facing's code would be, by the
+    blobs that are far and have no facing: those alone can be of a piece (with piece given, each of them gives up its
+    colours' two lowest bits, whether it's of one or not). read_piece() reads it back."""
     import numpy as np
     n = len(means)
     rows = np.zeros(n, dtype=ROW)
@@ -1721,6 +2010,10 @@ def write(path: Path, means, scales, quats, colors, opacity, facing=None, far=No
             rgba[:, channel] = np.where(one, (rgba[:, channel] & 0xFC) | ((code >> shift) & 3), rgba[:, channel])
     if far is not None:
         rgba[:, 3] = (np.maximum(rgba[:, 3], 8) & 0xFC) | one.astype(np.uint8) | (np.asarray(far, bool).astype(np.uint8) << 1)
+    if piece is not None and far is not None:
+        of, number = np.asarray(far, bool) & ~one, np.clip(np.asarray(piece), 0, 63).astype(np.uint8)
+        for channel, shift in ((0, 4), (1, 2), (2, 0)):
+            rgba[:, channel] = np.where(of, (rgba[:, channel] & 0xFC) | ((number >> shift) & 3), rgba[:, channel])
     tmp = path.with_suffix(".partial")
     tmp.write_bytes(rows.tobytes())
     tmp.replace(path)
@@ -1737,6 +2030,13 @@ def read_far(path: Path):
     """Which blobs of a .splat written with far (write()) are of the walk's outskirts."""
     import numpy as np
     return (np.fromfile(path, dtype=ROW)["rgba"][:, 3] & 2) > 0
+
+
+def read_piece(path: Path):
+    """Each blob's piece from a .splat written with them (write()): 0, or its piece's number."""
+    import numpy as np
+    rgba = np.fromfile(path, dtype=ROW)["rgba"].astype(np.int64)
+    return np.where((rgba[:, 3] & 3) == 2, ((rgba[:, 0] & 3) << 4) | ((rgba[:, 1] & 3) << 2) | (rgba[:, 2] & 3), 0)
 
 
 def main() -> None:

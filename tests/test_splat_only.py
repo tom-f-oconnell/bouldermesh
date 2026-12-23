@@ -200,6 +200,8 @@ def machine(kind, files, args, label, log, **kw):
     if RECORD_MORE:      # as fit_walk() leaves it: where its frames were, too; and something no fit makes, which stays behind
         (back / "out" / splat.CAMERAS_FILE).write_text(json.dumps({"size": [900, 1600], "K": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "frames": []}))
         (back / "out" / "notes.txt").write_text("not a splat's")
+    if RECORD_MORE.get("back"):     # and its backdrop
+        (back / "out" / splat.BACK_FILE).write_bytes(b"RIFF....WEBP")
     return None, back
 
 
@@ -266,8 +268,12 @@ assert req(f"/meshes/{MID}/{server.SPLAT_SET_ASIDE}/{kept[0].name}/{splat.FILE}"
 (server.PROJECTS / PID / "scenery" / server.SCENERY_ASKED).unlink()        # as the worker's thread does
 
 # ---- fitted from its frames as their own features place them (splat.fit_walk()): the list says where a visitor's view of
-# it starts, that its blobs say which side they were seen from, and which are of its outskirts
-RECORD_MORE.update(facing={"one_sided": 7, "far": 2}, view={"eye": [1.0, 1.5, -2.0], "target": [0.0, 1.0, 0.5], "frame": "scn_c_003.jpg"}, placed={"placed": 8})
+# it starts, that its blobs say which side they were seen from, which are of its outskirts, that it has a backdrop, and
+# what it glimpsed beyond its room, in pieces
+PIECES = [{"n": 1, "blobs": 900, "share": 0.04, "middle": [3.2, 1.5, 0.8], "box": [[2.4, 0.3, 0.4], [5.9, 2.4, 4.1]], "eye": [0.6, 2.0, 2.8]},
+          {"n": 2, "blobs": 80, "share": 0.006, "middle": [-4.0, 2.1, 1.0], "box": [[-5.0, 0.8, -0.1], [-3.5, 2.5, 2.0]], "eye": [-2.6, 2.2, -1.2]}]
+RECORD_MORE.update(facing={"one_sided": 7, "far": 2}, view={"eye": [1.0, 1.5, -2.0], "target": [0.0, 1.0, 0.5], "frame": "scn_c_003.jpg"}, placed={"placed": 8},
+                   pieces=PIECES, back={"eyes": 12, "size": [256, 128], "blur_deg": 9.0})
 server.queue_scenery(PID, MID, server.PRIO_NEXT)
 server._sceneries.get()
 assert server.run_scenery(PID) is False
@@ -278,9 +284,11 @@ m = {x["id"]: x for x in req("/api/meshes", OWNER)[1]}[MID]
 assert m["splat_only"]["facing"] is True and m["splat_only"]["view"] == {"eye": [1.0, 1.5, -2.0], "target": [0.0, 1.0, 0.5]}, m["splat_only"]
 assert m["splat_only"]["far"] is True
 assert m["splat_only"]["walk"] is True and (server.MESHES / MID / splat.CAMERAS_FILE).is_file() and not (server.MESHES / MID / "notes.txt").exists()
-# where its frames were: its owner's alone, as the rest of what's kept with it (with its key, as its splat)
-assert req(f"/meshes/{MID}/{splat.CAMERAS_FILE}", OWNER)[0] == 200 and req(f"/meshes/{MID}/{splat.CAMERAS_FILE}", NOBODY)[0] == 404
-assert req(f"/meshes/{MID}/{splat.CAMERAS_FILE}?k={m['splat_only']['key']}", NOBODY)[0] == 200
+assert m["splat_only"]["back"] is True and m["splat_only"]["pieces"] == [{**p, "hidden": False} for p in PIECES], m["splat_only"]
+# where its frames were, and its backdrop: its owner's alone, as the rest of what's kept with it (with its key, as its splat)
+for name in (splat.CAMERAS_FILE, splat.BACK_FILE):
+    assert req(f"/meshes/{MID}/{name}", OWNER)[0] == 200 and req(f"/meshes/{MID}/{name}", NOBODY)[0] == 404, name
+    assert req(f"/meshes/{MID}/{name}?k={m['splat_only']['key']}", NOBODY)[0] == 200, name
 # another fit, another kept, each as it was (the first two knew nothing of sides, and had no frames' places); for a month
 # from when it was replaced, and only while there's a fit in its place
 kept = sorted(aside.iterdir())
@@ -289,8 +297,9 @@ assert "facing" in json.loads((server.MESHES / MID / splat.RECORD).read_text())
 assert server.splat_set_aside(tmp / "nowhere") is None and server.splat_set_aside(aside) is None
 last = server.splat_set_aside(server.MESHES / MID, now=time.time() + (server.SPLAT_REPLACED_DAYS + 1) * 86400)
 assert [k.name for k in aside.iterdir()] == [last] and (aside / last / splat.CAMERAS_FILE).is_file(), list(aside.iterdir())
+assert (aside / last / splat.BACK_FILE).is_file(), "its backdrop is of the fit, and kept with it"
 assert json.loads((aside / last / splat.RECORD).read_text()) == json.loads((server.MESHES / MID / splat.RECORD).read_text())
-assert splat.quality(tmp / "nowhere") == {"psnr": None, "rock": None, "subject": None, "facing": False, "far": False, "view": None}
+assert splat.quality(tmp / "nowhere") == {"psnr": None, "rock": None, "subject": None, "facing": False, "far": False, "view": None, "pieces": [], "back": False}
 (tmp / "odd").mkdir()
 (tmp / "odd" / splat.RECORD).write_text(json.dumps({"view": {"eye": [1, 2], "target": "x"}, "facing": {"one_sided": 0}}))
 assert splat.quality(tmp / "odd")["view"] is None and splat.quality(tmp / "odd")["facing"] is False
@@ -466,6 +475,57 @@ assert server.by_link_meshes() == {} and req(f"/api/links/m/{MID}", NOBODY)[1]["
 server.q("UPDATE projects SET deleted_at=NULL WHERE id=?", PID, write=True)
 assert req(f"/api/links/m/{MID}", NOBODY)[1]["rows"] and req(f"/meshes/{MID}/{splat.FILE}?k={k2}", NOBODY)[0] == 200
 assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": False})[0] == 200
+
+# ---- what it glimpsed beyond its room, piece by piece: hidden or shown as only the site's owner says, for everyone who's
+# shown it (those given its link too); kept by where each piece is, as a fit made again numbers them afresh
+shown = lambda: [(p["n"], p["hidden"]) for p in owners()["splat_only"]["pieces"]]  # noqa: E731
+assert shown() == [(1, False), (2, False)] and not (server.MESHES / MID / server.PIECES_HIDDEN_FILE).exists()
+for who in (NOBODY, SAM, EDITOR):
+    assert req(f"/api/meshes/{MID}/pieces", who, {"n": 2, "hidden": True})[0] in (401, 403), "the owner's alone to say"
+for body in ({"n": "2", "hidden": True}, {"n": 2, "hidden": "yes"}, {"n": True, "hidden": True}, {"n": 3, "hidden": True}, {"hidden": True}):
+    assert req(f"/api/meshes/{MID}/pieces", OWNER, body)[0] == 400, body
+assert req("/api/meshes/abcdef012345/pieces", OWNER, {"n": 1, "hidden": True})[0] == 400 and shown() == [(1, False), (2, False)]
+log_before = len((server.PROJECTS / PID / "job.log").read_text())
+code, got = req(f"/api/meshes/{MID}/pieces", OWNER, {"n": 2, "hidden": True})
+assert code == 200 and [(p["n"], p["hidden"]) for p in got["pieces"]] == [(1, False), (2, True)] and shown() == [(1, False), (2, True)], got
+assert "piece 2 of what it glimpsed beyond its room hidden by its owner" in (server.PROJECTS / PID / "job.log").read_text()[log_before:]
+assert json.loads((server.MESHES / MID / server.PIECES_HIDDEN_FILE).read_text()) == [PIECES[1]["middle"]]
+assert req(f"/api/meshes/{MID}/pieces", OWNER, {"n": 2, "hidden": True})[0] == 200 and len(json.loads((server.MESHES / MID / server.PIECES_HIDDEN_FILE).read_text())) == 1, "said twice: as it was"
+assert req(f"/meshes/{MID}/{server.PIECES_HIDDEN_FILE}?k={owners()['splat_only']['key']}", NOBODY)[0] == 404, "the choice itself isn't a file of its viewer's"
+# to those given its link: the same, and no more of it than before
+assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": True})[0] == 200
+row = req(f"/api/links/m/{MID}", NOBODY)[1]["rows"][0]
+assert [(p["n"], p["hidden"]) for p in row["splat_only"]["pieces"]] == [(1, False), (2, True)] and row["splat_only"]["back"] is True, row["splat_only"]
+assert req(f"/meshes/{MID}/{splat.BACK_FILE}?k={row['splat_only']['key']}", NOBODY)[0] == 200 and req(f"/api/meshes/{MID}/pieces", NOBODY, {"n": 2, "hidden": False})[0] in (401, 403)
+assert req(f"/api/meshes/{MID}/pieces", OWNER, {"n": 1, "hidden": True})[0] == 200
+assert [(p["n"], p["hidden"]) for p in req(f"/api/links/m/{MID}", NOBODY)[1]["rows"][0]["splat_only"]["pieces"]] == [(1, True), (2, True)], "at once, for them too"
+assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": False})[0] == 200
+assert req(f"/api/meshes/{MID}/pieces", OWNER, {"n": 1, "hidden": False})[0] == 200 and shown() == [(1, False), (2, True)]
+# fitted again: its pieces numbered the other way round and a little elsewhere; the one hidden still is
+rec = json.loads((server.MESHES / MID / splat.RECORD).read_text())
+moved = [{**PIECES[1], "n": 1, "middle": [-3.7, 2.2, 1.3]}, {**PIECES[0], "n": 2, "middle": [3.5, 1.4, 0.6]}]
+
+
+def refitted(record: dict) -> None:
+    """Its record as another fit leaves it: moved into its folder, as a fit's files are (which is how its row is seen to be old)."""
+    (tmp / "record.json").write_text(json.dumps(record))
+    (tmp / "record.json").replace(server.MESHES / MID / splat.RECORD)
+
+
+refitted({**rec, "pieces": moved})
+assert shown() == [(1, True), (2, False)], "by where it is, not by its number"
+assert req(f"/api/meshes/{MID}/pieces", OWNER, {"n": 2, "hidden": True})[0] == 200 and shown() == [(1, True), (2, True)]
+assert req(f"/api/meshes/{MID}/pieces", OWNER, {"n": 1, "hidden": False})[0] == 200 and shown() == [(1, False), (2, True)]
+assert json.loads((server.MESHES / MID / server.PIECES_HIDDEN_FILE).read_text()) == [[3.5, 1.4, 0.6]], "the one shown again forgotten, as it was known before too"
+# one that a fit hasn't: nothing of that fit hidden for it, and hidden again in a fit that has it again
+refitted({**rec, "pieces": moved[:1]})
+assert shown() == [(1, False)]
+refitted({**rec, "pieces": []})
+assert shown() == [] and req(f"/api/meshes/{MID}/pieces", OWNER, {"n": 1, "hidden": True})[0] == 400
+refitted({**rec, "pieces": PIECES})
+assert shown() == [(1, True), (2, False)]
+assert req(f"/api/meshes/{MID}/pieces", OWNER, {"n": 1, "hidden": False})[0] == 200 and shown() == [(1, False), (2, False)]
+refitted(rec)
 
 # ---- one with no frames that can be placed: failed, said so to the app, and not tried again at the next start
 status, made = req("/api/projects", OWNER, {"name": "Nothing", "splat": True})

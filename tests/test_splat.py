@@ -453,6 +453,89 @@ assert told["facing"] is True and told["far"] is True and told["psnr"] == 26.5 a
 (out / "scene.json").write_text(json.dumps({"facing": {"one_sided": 3, "far": 0}}))
 assert splat.quality(out)["far"] is False and splat.quality(out / "nowhere")["far"] is False
 
+# ---- what a closed-in walk glimpsed beyond its own room: how loosely each blob is held, the room on the plan, the pieces
+# beyond it, and each piece's number in the file, for the viewer to leave out the ones its owner hides
+slack = splat.coverage(np.array([100, 10, 0]), np.array([[50.0, 0, 0], [0, 9.95, 0], [0, 0, 0]]), np.array([2.0, 4.0, np.inf]), 1000.0)
+assert abs(slack[0] - 0.2) < 1e-9 and abs(slack[1] - 4.0) < 1e-6 and np.isinf(slack[2]), slack
+# a room 4 m by 5 m, a doorway in one wall, walked round; next door through the doorway, a mirror's reflection behind the
+# far wall, a sheet of that wall's own blobs just outside it, and a few strays
+rng = np.random.default_rng(3)
+along = np.arange(0, 5.001, 0.02)
+walls = np.concatenate([np.stack([np.full_like(along, -2.0), along], 1), np.stack([np.full_like(along, 2.0), along], 1)[(along < 2) | (along > 3)],
+                        np.stack([np.arange(-2, 2.001, 0.02), np.zeros(201)], 1), np.stack([np.arange(-2, 2.001, 0.02), np.full(201, 5.0)], 1)])
+walls = np.repeat(walls, 3, axis=0)
+turn = np.linspace(0, 2 * np.pi, 60, endpoint=False)
+walked = np.stack([np.cos(turn), 2.5 + 1.4 * np.sin(turn)], 1)
+next_door = np.stack([rng.uniform(2.6, 5.0, 700), rng.uniform(1.0, 4.0, 700)], 1)
+mirror = np.stack([rng.uniform(-3.7, -3.3, 60), rng.uniform(2.3, 2.7, 60)], 1)
+sheet = np.stack([np.full(80, -2.25), np.linspace(1, 4, 80)], 1)
+strays = np.array([[8.0, 8.0], [8.05, 8.0], [-9.0, -9.0]])
+plan = np.concatenate([walls, next_door, mirror, sheet, strays, [[0.0, 2.5], [1.9, 2.5], [3.5, 2.5], [-3.5, 2.5]]])
+good = np.zeros(len(plan), bool)
+good[:len(walls)] = True
+inside, beyond = splat.room(plan, good, walked)
+a, b, c, d, e = np.cumsum([len(walls), len(next_door), len(mirror), len(sheet), len(strays)])
+middle, doorway, through, behind = e, e + 1, e + 2, e + 3
+assert inside[:a].all() and inside[middle] and inside[doorway], "its walls, its middle and its doorway are of the room"
+assert not inside[a:b].any() and not inside[b:c].any() and not inside[through] and not inside[behind], "next door and behind the wall aren't"
+assert 1.1 < beyond[through] < 1.5 and 1.1 < beyond[behind] < 1.5 and (beyond[inside] == 0).all(), beyond[[through, behind]]
+assert beyond[c:d].max() < 0.2, "the sheet by the wall: hardly beyond it"
+# in pieces: next door one, the mirror's reflection another, each told apart; the sheet by the wall none (the room's own,
+# where its edge fell short); strays pieces too small to tell apart; a faint blob of the piece it's within, or of none
+pos = np.concatenate([np.insert(plan, 1, rng.uniform(0.3, 2.3, len(plan)), axis=1), [[4.0, 1.0, 2.5], [0.0, 1.0, 12.0]]])
+pos[d:e, 1] = [1.0, 1.05, 1.0]
+beyond3 = np.concatenate([beyond, [1.8, 6.8]])
+solid = np.ones(len(pos), bool)
+solid[-2:] = False
+weight = np.ones(len(pos))
+weight[d:e] = 1e-6
+label, told = splat.glimpsed(pos, weight, solid, beyond3)
+assert told == 2 and set(label[a:b]) == {1} and set(label[b:c]) == {2}, (told, set(label[a:b]), set(label[b:c]))
+assert not label[:a].any() and not label[c:d].any() and label[middle] == 0 and label[doorway] == 0, "the room's own, and the sheet by its wall"
+assert label[through] == 1 and label[behind] == 2 and label[-2] == 1 and label[-1] == 0, "a faint blob: of the piece it's within; alone, of none"
+assert label[d] == label[d + 1] > 2 and label[d + 2] > 2 and label[d + 2] != label[d] and label.max() == 4, label[d:e]
+assert splat.glimpsed(pos, weight, solid, beyond3, (*splat.PIECE[:-1], 1))[1] == 1, "no more told apart than the file has numbers for"
+assert splat.glimpsed(pos, weight, solid, np.zeros(len(pos)))[1] == 0 and not splat.glimpsed(pos, weight, solid, np.zeros(len(pos)))[0].any()
+# a piece's number, where a side's would be: only of a blob of the outskirts with no side; the rest as they were
+five = [np.concatenate([x, x[:1]]) for x in args]
+codes5, far5, piece5 = np.array([37, -1, -1, -1, 12]), np.array([True, True, True, False, False]), np.array([5, 5, 0, 9, 3])
+splat.write(out / "e.splat", *five, codes5, far5, piece5)
+assert splat.read_piece(out / "e.splat").tolist() == [0, 5, 0, 0, 0] and splat.read_facing(out / "e.splat").tolist() == codes5.tolist()
+assert splat.read_far(out / "e.splat").tolist() == far5.tolist()
+splat.write(out / "f.splat", *five, codes5, far5)
+with_, without = (np.fromfile(out / n, dtype=splat.ROW)["rgba"].astype(int) for n in ("e.splat", "f.splat"))
+assert (with_[[0, 3, 4]] == without[[0, 3, 4]]).all() and np.abs(with_ - without).max() <= 3 and (with_[:, 3] == without[:, 3]).all()
+splat.write(out / "g.splat", *five, codes5, far5, np.array([0, 63, 200, 0, 0]))
+assert splat.read_piece(out / "g.splat").tolist() == [0, 63, 63, 0, 0]
+# as the viewer shows them: a hidden piece's blobs not at all
+pieces_t = torch.tensor([0, 1, 2, 2])
+assert splat.shown(lined, quats, scales, no_side, torch.zeros(3), piece=pieces_t, hidden=(2,)).tolist() == [1, 1, 0, 0]
+assert splat.shown(lined, quats, scales, no_side, torch.zeros(3), piece=pieces_t).tolist() == [1, 1, 1, 1]
+assert splat.shown(lined, quats, scales, no_side, torch.zeros(3), torch.tensor([False, True, False, True]), 0.5, piece=pieces_t, hidden=(1, 7)).tolist() == [1, 0, 1, 0.5]
+# where a backdrop is drawn from: places spread out, from the one nearest the middle; and where a view of a piece starts:
+# the frame with the most of it in view from about where it was seen
+line = torch.tensor([[0.0, 0, 0], [1.0, 0, 0], [2.0, 0, 0], [3.0, 0, 0], [10.0, 0, 0]])
+assert splat.spread_out(line, 1).tolist() == [2] and splat.spread_out(line, 3).tolist() == [2, 4, 0] and sorted(splat.spread_out(line, 9).tolist()) == [0, 1, 2, 3, 4]
+facing_back = torch.eye(4)
+facing_back[:3, :3] = torch.tensor([[-1.0, 0, 0], [0, 1, 0], [0, 0, -1]])     # at z = 10, looking back along z
+facing_back[:3, 3] = -facing_back[:3, :3] @ torch.tensor([0.0, 0, 10])
+some = torch.tensor([[0.0, 0, 3], [0.1, 0.1, 3.2], [-0.1, 0, 2.9]])
+Kt = torch.tensor([[500.0, 0, 320], [0, 500, 240], [0, 0, 1]])
+towards = torch.tensor([[0.0, 0, -1]]).repeat(3, 1)
+assert splat.seen_from(some, towards, torch.stack([facing_back, torch.eye(4)]), Kt, (640, 480)) == 1, "both have them in view: only one from where they were seen"
+assert splat.seen_from(some, -towards, torch.stack([facing_back, torch.eye(4)]), Kt, (640, 480)) == 0
+# and as its record tells the viewer: the pieces that read right, and its backdrop only where the file is there too
+piece = {"n": 1, "blobs": 700, "share": 0.04, "middle": [3.8, 1.3, 2.5], "box": [[2.6, 0.3, 1.0], [5.0, 2.3, 4.0]], "eye": [0.5, 1.6, 2.5]}
+(out / "scene.json").write_text(json.dumps({"facing": {"one_sided": 3, "far": 2}, "pieces": [piece, {"n": 0, "middle": [0, 0, 0], "eye": [0, 0, 0]}, {"n": 2, "middle": [1, 2]}, "x"],
+                                            "back": {"eyes": 12, "size": [256, 128], "blur_deg": 9.0}}))
+told = splat.quality(out)
+assert told["pieces"] == [piece] and told["back"] is False, told
+(out / splat.BACK_FILE).write_bytes(b"RIFF")
+assert splat.quality(out)["back"] is True
+(out / "scene.json").write_text(json.dumps({"facing": {"one_sided": 3, "far": 2}, "pieces": None, "back": None}))
+assert splat.quality(out)["pieces"] == [] and splat.quality(out)["back"] is False and splat.quality(out / "nowhere")["pieces"] == []
+print("a walk's room, the pieces beyond it and their numbers in the file OK")
+
 # specks: small, with next to nothing round them
 cluster = torch.tensor([[0.0, 1.0, 0.0]]) + 0.01 * torch.randn((30, 3), generator=g)
 means = torch.cat([cluster, torch.tensor([[2.0, 1.5, 0.3], [-3.0, 2.0, 1.0], [5.0, 0.0, 5.0], [5.02, 0.0, 5.0]])])

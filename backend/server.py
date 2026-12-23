@@ -11245,8 +11245,10 @@ def splat_only_fields(r: dict) -> None:
     reached ({rock_m, ring_m, box}, in its own metres, ground at y = 0), for the viewer to frame it by; where its fit says
     a visitor's view starts (view: {eye, target}, or None), whether its blobs say which side they were seen from
     (facing), for the viewer to leave a room's walls out from behind, whether some are marked as its outskirts (far),
-    for it to leave those out from outside the walk, and whether where its frames were is kept (walk:
-    splat.CAMERAS_FILE), for the viewer to follow them and to tell how far outside the walk a view is (splat.fit_walk())."""
+    for it to leave those out from outside the walk, whether where its frames were is kept (walk:
+    splat.CAMERAS_FILE), for the viewer to follow them and to tell how far outside the walk a view is (splat.fit_walk()),
+    whether it has a backdrop to draw behind its blobs (back: splat.BACK_FILE), and what its walk glimpsed beyond its
+    room, in the pieces its file tells apart, each with whether its owner hides it (pieces: pieces_of())."""
     r.update({k: None for k in MESH_ROW_FIELDS}, uploads=[])
     d = MESHES / r["id"]
     r["texture"] = texture_mode(r["id"], r["source"])
@@ -11257,7 +11259,7 @@ def splat_only_fields(r: dict) -> None:
     r["pano"] = r["scene_has"]["panorama"] and not r["scene_hidden"]["panorama"]
     rec = splat_mod.quality(d)
     r["splat_only"] = {**(rec["subject"] or {}), "psnr": rec["psnr"], "facing": rec["facing"], "far": rec["far"], "view": rec["view"],
-                       "walk": (d / splat_mod.CAMERAS_FILE).is_file()}
+                       "walk": (d / splat_mod.CAMERAS_FILE).is_file(), "back": rec["back"], "pieces": pieces_of(r["id"], rec["pieces"])}
     r["v"] = mesh_version(r["id"], r["texture"], r["filename"])
 
 
@@ -17098,8 +17100,57 @@ def is_splat_only(source: str | None) -> bool:
 
 
 # Of a splat alone's folder, what goes to whoever has its key (splat_key()) or may see it, and to nobody else: the
-# splat, a phone's copy, its panorama, and where its frames were (for the viewer's Walk through)
-SPLAT_ALONE_FILES = (splat_mod.FILE, splat_mod.SMALL_FILE, splat_mod.PANO_FILE, splat_mod.CAMERAS_FILE)
+# splat, a phone's copy, its panorama, its backdrop, and where its frames were (for the viewer's Walk through)
+SPLAT_ALONE_FILES = (splat_mod.FILE, splat_mod.SMALL_FILE, splat_mod.PANO_FILE, splat_mod.BACK_FILE, splat_mod.CAMERAS_FILE)
+# What a splat alone's walk glimpsed beyond its room (through a doorway, in a mirror) is in pieces (splat.glimpsed()),
+# and how well each was seen doesn't say which is worth showing: its owner says, piece by piece (hide_piece()). In its
+# folder: where the middle of each piece hidden is, in its own metres, as a fit made again numbers its pieces afresh
+# and puts their middles a little elsewhere; a piece whose middle is the nearest to one of those, within PIECE_SAME_M, is
+# hidden. Hidden in the viewer, for everyone: its blobs stay in the splat's file.
+PIECES_HIDDEN_FILE = "scene_pieces_hidden.json"
+PIECE_SAME_M = 1.5
+_pieces_hidden_lock = threading.Lock()
+
+
+def pieces_of(mid: str, pieces: list) -> list[dict]:
+    """A splat alone's pieces beyond its walk's room (splat.quality()'s pieces), each with hidden: whether its owner
+    hides it (PIECES_HIDDEN_FILE)."""
+    got = _read_json(MESHES / mid / PIECES_HIDDEN_FILE)
+    at = [m for m in got if isinstance(m, list) and len(m) == 3 and all(isinstance(x, (int, float)) for x in m)] if isinstance(got, list) else []
+    hidden = set()
+    for m in at:
+        near = min(pieces, key=lambda p: math.dist(p["middle"], m), default=None)
+        if near and math.dist(near["middle"], m) <= PIECE_SAME_M:
+            hidden.add(near["n"])
+    return [{**p, "hidden": p["n"] in hidden} for p in pieces]
+
+
+def hide_piece(mid: str, n: int, hidden: bool) -> list[dict]:
+    """Hide a piece of what a splat alone's walk glimpsed beyond its room from everyone who's shown it, or show it again.
+    Returns pieces_of().
+
+    Raises:
+        ValueError: mid isn't a splat alone with a piece numbered n.
+    """
+    d = MESHES / mid
+    if not is_splat_only((q("SELECT source FROM meshes WHERE id=?", mid, one=True) or {}).get("source")):
+        raise ValueError("only a capture of the scenery alone has pieces beyond its room")
+    pieces = splat_mod.quality(d)["pieces"]
+    mine = next((p for p in pieces if p["n"] == n), None)
+    if not mine:
+        raise ValueError(f"it has no piece {n}" + (f": its pieces are 1 to {len(pieces)}" if pieces else ": its fit told none apart"))
+    with _pieces_hidden_lock:
+        got = _read_json(d / PIECES_HIDDEN_FILE)
+        at = [m for m in got if isinstance(m, list) and len(m) == 3 and all(isinstance(x, (int, float)) for x in m)] if isinstance(got, list) else []
+
+        def of(m):      # the piece a hidden middle is of, as pieces_of() has it
+            near = min(pieces, key=lambda p: math.dist(p["middle"], m))
+            return near["n"] if math.dist(near["middle"], m) <= PIECE_SAME_M else None
+        at = [m for m in at if of(m) != n][-200:] + ([mine["middle"]] if hidden else [])
+        tmp = d / (PIECES_HIDDEN_FILE + ".tmp")
+        tmp.write_text(json.dumps(at))
+        tmp.replace(d / PIECES_HIDDEN_FILE)
+    return pieces_of(mid, pieces)
 
 
 def by_link_meshes() -> dict[str, str]:
@@ -21797,8 +21848,9 @@ OWNER_ONLY = (("DELETE", r"/api/meshes/[0-9a-f]+"), ("DELETE", r"/api/climbs/[0-
               ("POST", r"/api/projects/[0-9a-f]+/(retry|stop|next|take-out)"), ("POST", r"/api/projects/retry-interrupted"),
               # which climbs a mesh is of, and which of a capture's meshes its climbs show first
               ("POST", r"/api/meshes/[0-9a-f]+/(links|prefer)"), ("DELETE", r"/api/meshes/[0-9a-f]+/links/[0-9a-f]+"),
-              # a capture of the scenery alone shared with anyone given its link, or no longer (set_by_link())
-              ("POST", r"/api/meshes/[0-9a-f]+/by-link"))
+              # a capture of the scenery alone shared with anyone given its link, or no longer (set_by_link()), and
+              # which pieces of what it glimpsed beyond its room are shown (hide_piece())
+              ("POST", r"/api/meshes/[0-9a-f]+/(by-link|pieces)"))
 OWNER = {"id": None, "name": None, "role": "owner", "areas": ["*"], "accepted": True, "quota_mb": None, "created": None}
 JOIN_TRIES, JOIN_WINDOW = 10, 3600      # invites and pairing codes one address may try in an hour
 _join_tries: dict[str, list[float]] = {}
@@ -26824,11 +26876,11 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json({"error": "not found"}, 404)     # an uploader's beta shown to them alone
                     return self.send_file(MESHES / mid / name, cache=private)
                 mode = texture_mode(mid)
-                scene = name in (splat_mod.FILE, splat_mod.SMALL_FILE, splat_mod.PANO_FILE)
+                scene = name in (splat_mod.FILE, splat_mod.SMALL_FILE, splat_mod.PANO_FILE, splat_mod.BACK_FILE)
                 if scene and mode != "full" and not scene_free(mid):     # what's around the rock, learnt from all its photos
                     return self.send_json({"error": "not shown: the scene is made from photos that aren't all free to copy"}, 403)
                 hid = hidden_scene(mid) if scene or name == bowl_mod.FILE else None
-                if hid and hid["splat" if name in (splat_mod.FILE, splat_mod.SMALL_FILE) else "panorama"]:
+                if hid and hid["splat" if name in (splat_mod.FILE, splat_mod.SMALL_FILE, splat_mod.BACK_FILE) else "panorama"]:
                     return self.send_json({"error": "not shown: hidden for this mesh"}, 403)
                 if name == bowl_mod.FILE:       # its backdrop, from all its photos too: its own version in its address
                     if mode != "full":
@@ -27246,6 +27298,20 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
                 return self.send_json({"by_link": body["on"]})
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/pieces", p)
+            if m:   # {n, hidden}: whether a piece of what a capture of the scenery alone glimpsed beyond its room is hidden: the site's owner's to say
+                body = self.read_json()
+                if not isinstance(body.get("n"), int) or isinstance(body.get("n"), bool) or not isinstance(body.get("hidden"), bool):
+                    return self.send_json({"error": "n: the piece's number; hidden: true or false"}, 400)
+                if not self.is_owner():
+                    return self.send_json({"error": "only the site's owner may say which pieces are shown"}, 403)
+                try:
+                    pieces = hide_piece(m[1], body["n"], body["hidden"])
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                src = (q("SELECT source FROM meshes WHERE id=?", m[1], one=True) or {}).get("source") or ""
+                append_log(src[len(SPLAT_SOURCE):], f"piece {body['n']} of what it glimpsed beyond its room {'hidden' if body['hidden'] else 'shown again'} by its owner")
+                return self.send_json({"pieces": pieces})     # (the kept lists, and its row for those given its link, are made again: forget_lists())
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/photos-public", p)
             if m:   # {public}: whether anyone may see an upload's photos, kept to its account and editors until they say
                 body = self.read_json()
