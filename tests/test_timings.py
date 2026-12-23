@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 import progress  # noqa: E402
 import timings  # noqa: E402
+import steptimes  # noqa: E402
 from steptimes import step_left  # noqa: E402
 
 progress_left = lambda step: step_left(step)[1]  # noqa: E731
@@ -206,6 +207,37 @@ try:
     assert t7.snapshot()["steps"][0]["upto"] == 0.97
     compute.follow("@@times texture 1234.5 1300.0", t7, print)       # an older machine's
     print("time left OK")
+
+    # ---- a step's first guess (expect(): its "typical" till it ends), and one that won't be run (skip()): left out of the
+    # whole's percent, and run after all if it's reported on
+    t8 = progress.Tracker([("splat_place", "Place its frames", 5), ("splat_read", "Read its frames", 1), ("splat", "Fit its splat", 9)], save=saved.append)
+    for key, seconds in (("splat_place", 993), ("splat_read", 119.4), ("splat", 1562), ("nothing", 5)):
+        t8.expect(key, seconds)
+    snap = t8.snapshot()
+    assert [st.get("typical") for st in snap["steps"]] == [993.0, 119.4, 1562.0] and snap["overall"] == 0, snap
+    assert steptimes.job_left(snap) == 993 + 119.4 + 1562, "a job's time left from its guesses alone"
+    before = len(saved)
+    t8.skip("splat_place", "not needed")
+    assert len(saved) == before + 1 and json.loads(saved[-1])["steps"][0]["state"] == "skipped", "said at once"
+    assert json.loads(saved[-1])["steps"][0]["detail"] == "not needed"
+    t8.update("splat_read", 0.5, "finding the people in its frames: frame 400/800")
+    snap = t8.snapshot()
+    assert [st["state"] for st in snap["steps"]] == ["skipped", "running", "pending"] and snap["overall"] == 5.0, snap
+    assert "typical" not in snap["steps"][0] and snap["steps"][1]["typical"] == 119.4
+    t8.update("splat", 0.25, "step 5000 of 20000, 800000 blobs")
+    snap = t8.snapshot()
+    assert [st["state"] for st in snap["steps"]] == ["skipped", "done", "running"] and "typical" not in snap["steps"][1], snap
+    assert snap["steps"][1]["seconds"] is not None and snap["overall"] == 32.5, snap
+    t8.finish()
+    assert [st["state"] for st in t8.snapshot()["steps"]] == ["skipped", "done", "done"] and t8.snapshot()["overall"] == 100
+    t9 = progress.Tracker([("splat_place", "Place its frames", 5), ("splat", "Fit its splat", 9)])
+    t9.skip("splat_place")
+    t9.update("splat_place", 0.1, "finding what each frame shows: frame 10/100")      # placed again after all
+    assert [st["state"] for st in t9.snapshot()["steps"]] == ["running", "pending"]
+    t9.update("splat", 0.1)
+    t9.skip("splat_place")      # one that ran isn't skipped
+    assert [st["state"] for st in t9.snapshot()["steps"]] == ["done", "running"]
+    print("a tracker's guesses and skipped steps OK")
     print("ALL TIMINGS TESTS PASSED")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

@@ -117,18 +117,31 @@ def abtest_task(job: Path, gpu: bool, log) -> int:
 
 
 def splat_task(job: Path, log) -> int:
-    """Fit a capture's scenery (splat.fit_capture()) into out/."""
+    """Fit a capture's scenery (splat.fit_capture()) into out/. One of the scenery alone says how far it's got in its
+    own steps (splat.walk_parts(): its frames placed, read, and fitted), for its project's card."""
+    import time
     import gputurn
     import splat
-    tracker = PrintedTracker([("splat", "Fit the scenery", 1)])
-    tracker.update("splat", 0.0)
+    only = bool(json.loads((job / "task.json").read_text()).get("splat_only"))
+    tracker = PrintedTracker(splat.walk_parts() if only else [("splat", "Fit the scenery", 1)])
+    if not only:
+        tracker.update("splat", 0.0)
+    last: dict = {}
+
+    def progress(part: str, frac: float = 0.0, detail: str | None = None, upto: float | None = None) -> None:
+        key, now = splat.WALK_PARTS[part][0], time.time()
+        if last.get("key") == key and upto is None and frac < 1 and now - last["at"] < 1:      # not each of a thousand frames
+            return
+        last.update(key=key, at=now)
+        tracker.update(key, frac, detail, upto=upto)
+
     def said(line: str) -> None:
         log(line)
         if _step(line):
             tracker.update("splat", _step(line))
     try:
         with gputurn.turn("splat", said):
-            record = splat.fit_capture(job, job / "out", said)
+            record = splat.fit_capture(job, job / "out", said, progress=progress)
     except Exception as e:
         print(f"FAILED: {type(e).__name__}: {e}", flush=True)
         return 1

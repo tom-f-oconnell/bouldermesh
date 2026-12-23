@@ -292,6 +292,22 @@ with tempfile.TemporaryDirectory() as td:
     assert walk and set(asked) == {"scenery"} and len(asked) == len(walk), asked
     assert all(not v["valid"][:, :150].any() and v["valid"][:, 170:].all() for v in walk)
     assert all(v["valid"].all() for v in read if v["kind"] == "photo")
+    # a walk of more frames than are held in memory at once (VIEWS_MOST): spread evenly through it, with all that were
+    # taken by hand and all that aren't its walk's; and said
+    walked = [v for v in task["views"] if v.get("kind") == "walk"]
+    longer = {**task, "views": task["views"] + [{**walked[0], "hand": True}]}
+    most, splat.VIEWS_MOST, said = splat.VIEWS_MOST, 1, []
+    assert len(walked) == 2
+    try:
+        splat._walk_mask = lambda path: None
+        thinned = splat.task_views(proj, longer, max_side=320, log=said.append)
+        assert len(thinned) == len(longer["views"]) - 1 and sum(v["hand"] for v in thinned) == 1, (len(thinned), len(walked))
+        assert [v["name"] for v in thinned if v["kind"] == "walk" and not v["hand"]] == [walked[0]["name"]]
+        assert said == ["splat: 1 of its walk's 2 frames fitted, spread evenly through it: more aren't held in memory at once"], said
+        splat.VIEWS_MOST = len(walked)
+        assert len(splat.task_views(proj, longer, max_side=320, log=said.append)) == len(longer["views"]) and len(said) == 1, "all of one that fits"
+    finally:
+        splat._walk_mask, splat.VIEWS_MOST = real_mask, most
     try:
         (proj / "capture.json").write_text(json.dumps({"v": 4, "shots": shots, "scenery": []}))
         splat.capture_task(mesh, proj)
@@ -569,8 +585,10 @@ calls, said = [], []
 real_place = walksfm.place
 
 
-def placing(images, views, work, log=print, **kw):
+def placing(images, views, work, log=print, progress=None, **kw):
     calls.append((images, [v["name"] for v in views]))
+    if progress:        # as walksfm.place() says how far it's got
+        progress(0.4, "finding what each frame shows: frame 6/6")
     return {"placed": {v["name"]: np.eye(4).tolist() for v in views[:-1]}, "K": views[0]["K"], "dist": [0.07, -0.07, 0.0, 0.0],
             "points": np.ones((40, 3), np.float32), "colours": np.full((40, 3), 0.5, np.float32), "left": [views[-1]["name"]],
             "stats": {"frames": len(views), "placed": len(views) - 1, "points": 40, "seconds": 3.0}, "made": 1798000000.0 + len(calls)}
@@ -578,13 +596,16 @@ def placing(images, views, work, log=print, **kw):
 
 walksfm.place = placing
 try:
-    first, reused = splat.walk_placing(job, wviews, out, said.append)
+    told = []
+    first, reused = splat.walk_placing(job, wviews, out, said.append, lambda *a: told.append(a))
     assert not reused and calls == [(job / "scenery", [v["name"] for v in wviews])] and (out / splat.PLACING_FILE).is_file(), (reused, calls)
+    assert told == [(0.4, "finding what each frame shows: frame 6/6")], "how far the placing has got is passed on"
     (job / splat.PLACING_SENT).parent.mkdir()
     shutil.copy(out / splat.PLACING_FILE, job / splat.PLACING_SENT)       # as the server sends it with the next fit of them
     out2 = out.parent / "out2"
-    again, reused = splat.walk_placing(job, wviews, out2, said.append)
+    again, reused = splat.walk_placing(job, wviews, out2, said.append, lambda *a: told.append(a))
     assert reused and len(calls) == 1 and not out2.exists(), "not placed again, and nothing to send back"
+    assert len(told) == 1, "nor anything said of placing them"
     assert again["placed"] == first["placed"] and again["left"] == first["left"] and again["made"] == first["made"] == 1798000001.0
     assert np.array_equal(again["points"], first["points"]) and again["stats"]["seconds"] == 3.0
     assert "not placed again" in said[-1] and "5 of 6" in said[-1], said
@@ -606,6 +627,61 @@ try:
 finally:
     walksfm.place = real_place
 assert [splat._ago(x) for x in (0, 90, 7100, 7300, 86400 * 1.5, 86400 * 12)] == ["0 minutes", "2 minutes", "118 minutes", "2 hours", "36 hours", "12 days"]
+
+# ---- a walk's frames as its fit reads them (walk_frames()): straightened, shrunk, with its people masked; it says how far
+# it's got; and a long walk's are kept in a file in its job's folder, not in memory, the same bytes
+fjob = Path(tempfile.mkdtemp(prefix="bouldermesh-frames-"))
+(fjob / "scenery").mkdir()
+(fjob / "masks").mkdir()
+fviews = [{"name": f"f{k}.jpg", "folder": "scenery", "size": [108, 192]} for k in range(5)]
+rng = np.random.default_rng(3)
+for k, v in enumerate(fviews):
+    cv2.imwrite(str(fjob / "scenery" / v["name"]), cv2.resize(rng.integers(0, 255, (12, 7, 3), dtype=np.uint8), (108, 192), interpolation=cv2.INTER_CUBIC))
+someone = np.full((192, 108), 255, np.uint8)
+someone[60:120, 30:70] = 0
+cv2.imwrite(str(fjob / "masks" / "f1.jpg.png"), someone)                             # a person in the second frame,
+cv2.imwrite(str(fjob / "masks" / "f2.jpg.png"), np.full((192, 108), 255, np.uint8))    # none in the third; the rest have no mask (no masker here)
+fplaced = {"placed": {v["name"]: np.eye(4).tolist() for v in fviews[:4]}, "K": [[90.0, 0, 54.0], [0, 90.0, 96.0], [0, 0, 1]], "dist": [0.05, -0.02, 0.0, 0.0]}
+real_mask = splat._walk_mask
+splat._walk_mask = lambda path: None
+try:
+    told = []
+    got = splat.walk_frames(fjob, fviews, fplaced, 96, lambda *a: told.append(a))
+    assert [v["name"] for v in got["views"]] == ["f0.jpg", "f1.jpg", "f2.jpg", "f3.jpg"], "only the frames placed"
+    assert got["frames"].shape == (4, 96, 54, 4) and not isinstance(got["frames"], np.memmap) and got["viewmats"].shape == (4, 4, 4)
+    assert np.allclose(got["K"], np.diag([0.5, 0.5, 1.0]) @ np.array(fplaced["K"]))
+    valid = got["frames"][..., 3]
+    assert (valid[1, 35:55, 20:30] == 0).all() and (valid[0, 35:55, 20:30] == 255).all(), "the person masked, in that frame alone"
+    assert np.array_equal(valid[0], valid[2]) and np.array_equal(valid[0], valid[3]), "a mask with nobody in it is as no mask"
+    fracs = [a[0] for a in told]
+    assert fracs == sorted(fracs) and fracs[0] > 0 and fracs[-1] == 1.0 and len(told) == 8, told
+    assert told[3] == (splat.MASKS_SHARE, "finding the people in its frames: frame 4/4") and told[-1][1] == "reading its frames: frame 4/4", told
+    # too many for memory (FRAMES_IN_MEMORY_MB): in the job's folder, the very same
+    in_memory, splat.FRAMES_IN_MEMORY_MB = splat.FRAMES_IN_MEMORY_MB, 0
+    filed = splat.walk_frames(fjob, fviews, fplaced, 96)
+    assert isinstance(filed["frames"], np.memmap) and np.array_equal(filed["frames"], got["frames"])
+    assert not (fjob / splat.FRAMES_FILE).exists(), "not left behind: it goes when the fit does"
+    import torch  # noqa: E402
+    assert torch.equal(torch.from_numpy(filed["frames"])[1], torch.from_numpy(got["frames"])[1]), "read by the fit as those in memory are"
+    real_usage, shutil.disk_usage = shutil.disk_usage, lambda path: type("Usage", (), {"free": 500 * 2 ** 20})()
+    try:
+        splat.walk_frames(fjob, fviews, fplaced, 96)
+        raise AssertionError("kept on a disk with no room for them")
+    except RuntimeError as e:
+        assert "on this machine's disk" in str(e) and "4 frames" in str(e), e
+    finally:
+        shutil.disk_usage, splat.FRAMES_IN_MEMORY_MB = real_usage, in_memory
+finally:
+    splat._walk_mask = real_mask
+    shutil.rmtree(fjob, ignore_errors=True)
+# its fit's steps, as its project's card shows them, and a first guess of how long each takes: by its frames, the fit's by
+# its steps (30 a frame fitted, up to WALK_STEPS' most)
+assert [k for k, _, _ in splat.walk_parts()] == ["splat_place", "splat_read", "splat"] and splat.WALK_PARTS["fit"][0] == "splat"
+few, room, long_walk, longest = (splat.walk_guess(n) for n in (100, 993, 3000, 20000))
+assert room == {"splat_place": 993, "splat_read": 119, "splat": round(0.06 * 30 * (993 * 7 // 8))}, room
+assert few["splat"] == round(0.06 * splat.WALK_STEPS[0]) and longest["splat"] == round(0.06 * splat.WALK_STEPS[1]) and long_walk["splat"] > 2.9 * room["splat"]
+assert splat.WALK_STEPS[1] >= 30 * 3000, "a walk of 3,000 frames has each looked at as often as one of 1,000"
+print("a walk's frames read, and its steps OK")
 # and how its smeared frames count, unless its task says: over 3 px less by the square of how smeared, down to a tenth,
 # compared only as finely as they show; which a task changes one setting at a time
 walk = splat.blur_settings(splat.WALK_BLUR)

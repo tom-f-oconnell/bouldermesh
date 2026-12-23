@@ -2062,7 +2062,8 @@ has no box there. The admin page's Changes can put it back. The admin page sets 
 capture's scenery walk show (`viewer.splats_no_walk`, on), saying how many there are. Its *Splat fits* (under Compute) fits one capture's splat
 again with smeared frames counting otherwise, or left out, and lists the latest fits' scores, each against the fit before it over the frames both were scored by
 (a Splat only's fits share their frames' places, unless asked to place them again). A Splat only (the owner's capture of
-the scenery alone, from the apps) is in nobody else's lists; *Share by link* on its card in the Meshes tab lets anyone given its link open it and walk through it,
+the scenery alone, from the apps) is in nobody else's lists; its project's card (Jobs > Projects) follows its fit step by step
+(its frames placed, read, then fitted), with the time each has left, as a mesh's steps are; *Share by link* on its card in the Meshes tab lets anyone given its link open it and walk through it,
 on the site or embedded in another page, without its frames or where it was captured, until *Stop sharing by link*. What its walk glimpsed beyond its own room (through a doorway, in a mirror) is listed for its owner in the viewer, *Beyond the room*, each piece with *Look* and *Hide*: hidden is for everyone shown it.
 Fitting splats is off (`SPLATS=1` turns it on for new meshes, and `python3 cli.py splat <mesh_id>` fits one),
 as it needs CUDA builds of torch and [gsplat](https://github.com/nerfstudio-project/gsplat), and the few photos most meshes are placed from make poor ones: design.md,

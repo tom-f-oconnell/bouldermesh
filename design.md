@@ -3367,6 +3367,12 @@ on its own at that size would do better than a cut: not built.)
 - **Tried and dropped:** a budget of two million (the fit became all haze, and 3 blobs were left at the settle;
   whatever the budget, 450,000 to 500,000 of the room's blobs are solid), and telling gsplat's MCMC to count blobs
   under 0.02 opaque as dead (it moved four in ten of them every hundred steps, and the fit's loss doubled).
+- **Two million again, as it's fitted now** (the settle's cap, the splitting up to the budget: Dec 23, 2026). From one
+  placing, scored by the same 69 held-back frames: 0.78 dB worse on average than a million's (se 0.13; worse on 52 of
+  the 69), keeping 1.54 million blobs for 842,000 (49 MB for 27) and taking 33 minutes to fit for 23. The million is a
+  budget of ours (`WALK_SPLATS`), not gsplat's, and it isn't what holds this room's splat back: more blobs than its
+  frames pin down fit those frames and draw the ones held back worse. A walk of several rooms may want more; none
+  that long has been captured.
 - **If a fit does become all haze,** the settle drops at most three in four of its blobs as faint: the faintest.
 
 **Its smeared frames count less** (`WALK_BLUR`): one smeared over 3 px is compared with what's drawn only as finely as
@@ -3489,6 +3495,41 @@ where it isn't.
   to fit aren't the same (a rule for leaving frames out changed).
 - **Earlier, a figure of 0.9 dB** for what placing again did to the score was given here and to the user. It was the
   difference of two fits' medians (23.72 and 24.58 dB); over the same 69 frames their averages were 0.25 dB apart.
+
+**Its steps, on its project's card.** A fit is half an hour to an hour with nothing to show for it till it's done, and
+its card said "meshed; fitting the scenery", as a mesh's does of its backdrop. A splat alone's fit now has three steps
+(`splat.walk_parts()`): its frames placed, read (the people in them found), and fitted. The machine says how far each
+has got (`remote_job.py`'s `@@progress`: COLMAP's own counts of frames and pairs, the rounds of adjusting, then the
+fit's steps), and the server keeps them with the project as a mesh's are (`tracker_for()`), so its card draws the same
+bars and time left.
+- **How long each takes** is told from earlier fits of about as many frames on that machine (`step_runs`, by the
+  walk's frames: `steptimes.estimate()`), and until there are three of those from a guess by its frames
+  (`splat.walk_guess()`: a second a frame to place, 0.12 to read, 0.06 a step to fit, as hal's shared GPU took).
+- **A fit whose frames stay where the one before had them** doesn't run the first step: it's shown as not needed and
+  left out of the count (`Tracker.skip()`).
+- **Nothing on the page starts it** (its frames have all come from the phone, or the admin page asked), so a page left
+  open wouldn't see it begin: while its projects show with nothing going, it asks how its splats alone stand every 10 s
+  (the apps' `/api/capture/status`, a few bytes) and follows one once its fit has begun (`watchSplats()`).
+- **The apps are told too** (`fit` in that status: percent, seconds left, the step), for "Its splat is being fitted
+  now (43%, about 12 min left)".
+- **A machine on an older image** prints one step, as before: the first two are then shown done at once.
+
+**A long walk.** The apps took 1,000 frames at most by themselves (`SceneryWalk.MOST`), which a slow walk through two
+rooms reached in twenty minutes; they now take 10,000, which is to say as many as are walked (over three hours'), the
+number being there for a phone left taking them by mistake. What the server does with more:
+- **Fitted for as long:** 30 steps a frame fitted, as before, now up to 90,000 (`WALK_STEPS`; 30,000 was all a
+  1,000-frame walk could want). Placing and fitting should both grow about in step with the frames: 3,000 of them
+  would be about 50 minutes to place and 80 to fit on hal's shared GPU, reckoned from the 1,000-frame walk's times
+  (none longer has been fitted yet).
+- **Its frames from a file:** as the fit reads them a frame is 5.8 MB, and 1,000 were held in memory, a third of a
+  machine's 12 to 16 GB. Over 6,000 MB of them (`FRAMES_IN_MEMORY_MB`) are kept in a file in the job's folder and read
+  from there as the fit asks (`np.memmap`; unlinked as soon as it's open, so it's gone with the process however that
+  ends): 17 GB for 3,000 frames, and the fit fails saying so where the machine's disk hasn't that.
+- **Behind a mesh** (and a splat alone whose frames can't be placed by their features) every frame is held in memory,
+  2 MB each at that fit's size: of a walk's own frames 1,500 at most are read, spread evenly through it
+  (`VIEWS_MOST`), which is more than any capture had.
+- **Not changed:** the million blobs (above), and the size frames are fitted at (1,600 px of the phone's 1,920: at full
+  size the room came out no better).
 
 It also keeps the fit before (`splat_set_aside()`): its files, the placing among them, in the mesh's folder's
 `splats-replaced/<when it was fitted>` for 30 days, served to nobody. A fit is most of an hour of a GPU, and one made

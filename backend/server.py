@@ -3956,8 +3956,9 @@ def capture_status(ids: list[str], me: dict | None) -> dict[str, dict]:
                     "left": left.get(pid, []), "failure": failure, "mesh_gone": bool(mid) and not (MESHES / mid).is_dir(),
                     "area": area_view(proj["area"]), "gym": gym_ask(pid)}
         if proj["kind"] == SPLAT_KIND:      # the scenery alone: its splat fitted, being fitted, or waiting its turn
-            busy = "running" if _scenery_now.get("pid") == pid else "queued" if pid in _scenery_busy else None
-            out[pid].update(splat=True, approved=True, status=busy or proj["status"], area=None, gym=None)
+            out[pid].update(splat=True, approved=True, status=splat_fitting(pid) or proj["status"], area=None, gym=None)
+            if splat_fitting(pid) == "running":
+                out[pid]["fit"] = splat_fit_progress(pid)
     return out
 
 
@@ -7720,6 +7721,7 @@ def tracker_for(pid: str, steps: list[tuple[str, str, float]], follow: Callable[
     """A project's job's tracker, saving its progress with the project, and giving it to follow if given (as a snapshot).
     Each step it finishes is kept in step_runs too (keep_step_runs())."""
     kept: set = set()
+    _step_machines.pop(pid, None)       # a new job: the machine its last one was on isn't this one's
 
     def save(snapshot: str) -> None:
         q("UPDATE projects SET progress=? WHERE id=?", snapshot, pid, write=True)
@@ -7744,12 +7746,19 @@ def project_units(pid: str) -> int | None:
     return n or None
 
 
+_step_machines: dict[str, str] = {}     # a project: the machine last seen on its job (step_machine())
+
+
 def step_machine(pid: str, where: str | None) -> str | None:
-    """Where a project's step ran, for step_runs: "server", or the name of the machine on its job ("machine" if that's
-    gone)."""
+    """Where a project's step ran, for step_runs: "server", or the name of the machine on its job; once that's gone, the
+    one last seen on it ("machine" if none was). A job's last step ends after its job has: each was kept as run on
+    "machine", so no machine's own time for it was ever told from them."""
     if where != "machine":
         return "server" if where in (None, "server", "server+volunteers") else where
-    return next((j["machine"] for j in MACHINES.running() if j["label"] == pid and j["machine"]), "machine")
+    name = next((j["machine"] for j in MACHINES.running() if j["label"] == pid and j["machine"]), None)
+    if name:
+        _step_machines[pid] = name
+    return name or _step_machines.get(pid, "machine")
 
 
 def keep_step_runs(pid: str, snap: dict, kept: set) -> None:
@@ -17087,6 +17096,30 @@ _sceneries: "queue.PriorityQueue[tuple[int, int, str]]" = queue.PriorityQueue() 
 _scenery_order = itertools.count()
 _scenery_busy: set[str] = set()
 _scenery_now: dict = {}     # {pid} while one is fitted, or waits for a machine
+# what a "splat" job that's a capture of the scenery alone's own is said to be doing (describe_job(), machine_work(): by its
+# label, its project), as it has no mesh for scenery to be of (JOB_KINDS)
+SPLAT_ONLY_JOB = "fitting the splat of"
+
+
+def splat_fitting(pid: str) -> str | None:
+    """How the fit of a capture of the scenery alone stands, for its card and the apps: "running" (on a machine, or
+    waiting for one to take it: its project's progress says which step), "queued" (waiting its turn, or for a machine
+    with a GPU to be there), or None: it isn't being fitted."""
+    return "running" if _scenery_now.get("pid") == pid else "queued" if pid in _scenery_busy else None
+
+
+def splat_fit_progress(pid: str) -> dict | None:
+    """How far the fit of a capture of the scenery alone has got, for the apps to say: {percent, left_s: its seconds
+    left, None where there's no telling, step: the step it's on, in its card's words}; None with nothing to go by."""
+    try:
+        pr = with_typicals(json.loads(q("SELECT progress FROM projects WHERE id=?", pid, one=True)["progress"]), None, pid)
+    except (TypeError, ValueError, KeyError):
+        return None
+    left = steptimes_mod.job_left(pr)
+    return {"percent": pr.get("overall", 0), "left_s": None if left is None else round(left),
+            "step": next((s["label"] for s in pr.get("steps", []) if s.get("state") == "running"), None)}
+
+
 # A capture of the scenery alone (the apps' Splat only, the owner's): a project of this kind, never meshed, its frames
 # fitted as a splat by themselves (splat.splat_only_task()) into a mesh's folder of its own with no mesh in it, listed
 # as a mesh whose source is SPLAT_SOURCE and its project, and seen by the owner alone (withheld_projects()), and by
@@ -17534,9 +17567,12 @@ def _run_splat_only(proj: dict, mid: str | None, failed) -> bool:
     log = lambda s: append_log(pid, "the splat: " + s)  # noqa: E731
     asked = scenery_asked(pid)
     blur = scenery_blur(pid) if asked else {}
+    # its steps (splat.walk_parts(): what the machine says of them, remote_job.py), kept with its project for its card
+    tracker = tracker_for(pid, splat_mod.walk_parts())
     try:
         task = {**splat_mod.splat_only_task(PROJECTS / pid), **blur}
     except (ValueError, OSError) as e:
+        tracker.finish("failed")
         return failed(f"not fitted: {e}")
     left = {s: t for s, t in task["ties"].items() if t["status"] != "tracked"}
     log(f"{task['placed']} of its {task['frames']} frames, where spell {task['spell']} of its tracking had them"
@@ -17551,13 +17587,24 @@ def _run_splat_only(proj: dict, mid: str | None, failed) -> bool:
     version = SCENERY_VERSION
     if kept and kept.is_file() and not (asked and scenery_place(pid)):
         files[splat_mod.PLACING_SENT], version = kept, SCENERY_KEPT_VERSION
+        tracker.skip("splat_place", "not needed: its frames stay where the fit before had them")
+    # how long each step takes is told from fits of about as many frames (steptimes.py), and from splat.py's guess till
+    # there are some
+    for key, seconds in splat_mod.walk_guess(len(task["views"])).items():
+        tracker.units(key, len(task["views"]))
+        tracker.expect(key, seconds)
+    tracker.at("machine")       # kept at once: the steps of the fit before aren't shown as this one's
     try:
         with pullwork.priority(asked[1] if asked and asked[1] is not None else contribution_prio(proj)):     # the owner's, waiting to see it
-            _, back = MACHINES.task("splat", files, task, pid, log, version=version,
+            _, back = MACHINES.task("splat", files, task, pid, log, tracker=tracker, version=version,
                                     same=machine_identity("splat", files, task, version))
     except compute.ComputeUnavailable as e:
         log(f"waiting for a machine with a GPU: {e}")
         return True
+    except BaseException:
+        tracker.finish("failed")
+        raise
+    tracker.finish()
     try:
         made = sorted(f.name for f in (back / "out").iterdir() if f.is_file()) if (back / "out").is_dir() else []
         if splat_mod.FILE not in made:
@@ -23486,6 +23533,8 @@ def projects_listed(rows: list[dict], every: list[dict], warming: bool = False) 
             r["left"] = left[r["id"]]
         if r["id"] in joints:       # a board's capture, or its captures meshed together, to be meshed together (again)
             r["joint_due"] = joints[r["id"]]
+        if r["kind"] == SPLAT_KIND and splat_fitting(r["id"]):      # the scenery alone, being fitted: its card follows its steps
+            r["fitting"] = splat_fitting(r["id"])
         if r["status"] == "done" and r["mesh_id"]:     # for Reconstruct: whether it has anything new to mesh
             here = f"projects/{r['id']}/photos"
             r["since_mesh"] = timed("since mesh", lambda: since_mesh(r, "lost" if here in lost else "away" if here in gone else "", harvests))
@@ -23972,7 +24021,7 @@ def describe_job(task: str, label: str) -> dict:
     if re.fullmatch(r"[0-9a-f]{12}", label or ""):
         row = q("SELECT name, mesh_id FROM projects WHERE id=?", label, one=True)
         name = row["name"] if row else label
-        return {"what": f"{kind} {name}", "url": f"{base}/m/{row['mesh_id']}" if base and row and row["mesh_id"] else None}
+        return {"what": f"{SPLAT_ONLY_JOB if task == 'splat' else kind} {name}", "url": f"{base}/m/{row['mesh_id']}" if base and row and row["mesh_id"] else None}
     return {"what": f"{kind} {re.sub(r'^(?:filter|texture test): ', '', label or '')}".strip()}
 
 
@@ -24017,7 +24066,8 @@ def machine_work() -> dict[str, list]:
                 by_name = {r["name"]: r["id"] for r in q("SELECT id, name FROM projects")}
             pid = by_name.get(label[len("filter: "):])
         if pid:
-            out.setdefault(pid, []).append({"task": j["task"], "what": JOB_KINDS.get(j["task"], j["task"]), "state": j["state"],
+            what = SPLAT_ONLY_JOB if j["task"] == "splat" and not m else JOB_KINDS.get(j["task"], j["task"])
+            out.setdefault(pid, []).append({"task": j["task"], "what": what, "state": j["state"],
                                             "machine": j.get("machine"), "minutes": j.get("minutes"),
                                             **({"kept": True, "drop_at": j["drop_at"]} if j.get("kept") else {})})
     return out
@@ -26397,6 +26447,11 @@ class Handler(BaseHTTPRequestHandler):
                 proj["failure"] = (last_failure(m[1]) if proj["status"] == "failed" else
                                    last_failure(m[1], "INTERRUPTED: ") if proj["status"] == "interrupted" else None)
                 proj["progress"] = with_typicals(json.loads(proj["progress"]), proj.get("harvest"), m[1]) if proj.get("progress") else None
+                if proj["kind"] == SPLAT_KIND:      # the scenery alone: how its fit stands, and the frames it's fitted from (it has no photos)
+                    scenery = PROJECTS / m[1] / "scenery"
+                    proj["frames"] = sum(1 for f in scenery.iterdir() if f.suffix.lower() in (".jpg", ".jpeg")) if scenery.is_dir() else 0
+                    if splat_fitting(m[1]):
+                        proj["fitting"] = splat_fitting(m[1])
                 proj["harvest"] = json.loads(proj["harvest"]) if proj.get("harvest") else None
                 proj["known_object"] = known_object(m[1])
                 proj["area"] = area_view(proj.get("area"))

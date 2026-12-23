@@ -34,6 +34,7 @@ import glbjson
 import json
 import math
 import os
+import shutil
 import time
 from pathlib import Path
 from typing import Callable
@@ -66,6 +67,8 @@ FIT_VERSION = 3         # raised when a capture's fit would come out otherwise: 
 SCENERY_SHARE = 0.7     # of the steps, on the capture's own frames of its scenery rather than its photos of the rock (whose
                         # part of the splat is dropped): with views drawn evenly, the Crack's 173 frames among 907 photos had 16%
                         # (Dec 6, 2026: 70% fitted its held-back frames 1 dB better)
+VIEWS_MOST = 1500       # of a walk's frames taken by themselves, fit_views() is given this many at most (task_views()): each
+                        # is held in memory, 2 MB of it. The apps took 1,000 at most by themselves until Dec 23, 2026
 HOLD_EVERY = 8          # every this-many-th walk frame is held back from the fit, to score it by (the record's "quality"); none taken by hand
 HELD_STEPS = 200        # steps lining a held-back frame up, and its colours, on the fitted splat before it's scored
 # how much less a walk's frame smeared by the phone's turning (its blur_px, in the picture as stored) counts in the fit
@@ -820,14 +823,21 @@ def _walk_mask(path: Path):
     return np.where(occlusion.person_mask(path, lambda s: None), 0, 255).astype(np.uint8)
 
 
-def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:
+def task_views(job: Path, task: dict, max_side: int = MAX_SIDE, log: Log | None = None) -> list[dict]:
     """capture_task()'s views, read from a job's folders and shrunk to fit: as views() gives them, but each image as bytes
     (a walk may have 1,000), and with hand, whether the frame was asked for by hand, blur_px, how much the phone's turning
-    smeared it, and scale, how far it was shrunk."""
+    smeared it, and scale, how far it was shrunk. Of a walk's frames taken by themselves, VIEWS_MOST at most, spread
+    evenly through it: all of them are held in memory at once."""
     import cv2
     import numpy as np
     out = []
-    for v in task["views"]:
+    walk = [k for k, v in enumerate(task["views"]) if v.get("kind") == "walk" and not v.get("hand")]
+    left_out = set(walk) - {walk[k * len(walk) // VIEWS_MOST] for k in range(VIEWS_MOST)} if len(walk) > VIEWS_MOST else set()
+    if left_out and log:
+        log(f"splat: {VIEWS_MOST} of its walk's {len(walk)} frames fitted, spread evenly through it: more aren't held in memory at once")
+    for k, v in enumerate(task["views"]):
+        if k in left_out:
+            continue
         img = cv2.imread(str(job / v["folder"] / v["name"]), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
         if img is None:
             continue
@@ -854,9 +864,10 @@ def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:
     return out
 
 
-def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, max_side: int = MAX_SIDE) -> dict:
+def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, max_side: int = MAX_SIDE, progress=None) -> dict:
     """Fit a capture's scenery as capture_task() (or splat_only_task()) set it out in job/task.json, with the job's scenery/ and photos/, into
     out_dir: the splat (FILE and SMALL_FILE), its RECORD, and the panorama of the turn's frames (PANO_FILE) if it had some.
+    progress: told how far a capture of the scenery alone's fit has got (fit_walk()'s).
     The task's "blur", if it has one, is how smeared frames count: those of BLUR's settings that aren't to be as the fit
     has them (BLUR; a walk's own, WALK_BLUR). A capture of the scenery alone is
     fitted by fit_walk(), from its frames as their own features place them; or, where they can't be placed so (too few
@@ -874,11 +885,11 @@ def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, 
     unplaced = None
     if task.get("splat_only"):
         try:
-            return fit_walk(job, task, out_dir, log)
+            return fit_walk(job, task, out_dir, log, progress=progress)
         except Unplaced as e:
             unplaced = str(e)
             log(f"splat: its frames couldn't be placed by their own features ({e}): fitted where the phone's tracking had them")
-    data = task_views(job, task, max_side)
+    data = task_views(job, task, max_side, log)
     centres = np.array([-v["viewmat"][:3, :3].T @ v["viewmat"][:3, 3] for v in data])
     mesh_dir = job / "mesh"
     points, centre, radius = starting_points(mesh_dir, [{"q": [1, 0, 0, 0], "t": list(-c)} for c in centres])
@@ -911,7 +922,35 @@ PLACING_SENT = f"kept/{PLACING_FILE}"   # where in a job's folder: under kept/, 
 WALK_VERSION = 5        # raised when a capture of the scenery alone would come out otherwise: older ones are fitted again
                         # (3: smeared frames count less, WALK_BLUR; 4: what's beyond its room is in pieces, and it has a backdrop)
 WALK_SIDE = 1600        # its frames are fitted at most this many pixels across
-WALK_STEPS = (7000, 30_000)     # at least and at most: 30 a frame fitted, between them
+WALK_STEPS = (7000, 90_000)     # at least and at most: 30 a frame fitted, between them (the most was 30,000 until Dec 23, 2026,
+                                # when the apps' walks stopped at 1,000 frames: a longer one's frames would each have been
+                                # looked at less often the longer it was)
+FRAMES_IN_MEMORY_MB = 6000      # a walk's frames, as the fit reads them, are held in memory up to this much (1,000 of them at
+                                # 900x1600 are 5,500 MB); a longer walk's are kept in a file in the job's folder and read from
+                                # there as they're wanted (FRAMES_FILE), so that what a fit holds doesn't grow with its walk
+FRAMES_FILE = "frames.npy"
+FIT_SHARE = 0.98        # of fit_walk()'s fitting, for its progress: its steps; the rest is scoring it and writing it (7 s
+                        # of 454, for 120 frames)
+MASKS_SHARE = 0.8       # and of reading a walk's frames (walk_frames()): finding the people in them; the rest is reading
+                        # them (0.13 s a frame and 0.03)
+# The steps of fitting a capture of the scenery alone, as its project's card shows them: what fit_walk() calls each part
+# of itself, and that step's (key, label, weight: its share of the time, roughly). The last's key is the one step a
+# capture's scenery behind a mesh is fitted in (remote_job.py's), which is what a machine's older image says of both
+WALK_PARTS = {"place": ("splat_place", "Place its frames", 5), "read": ("splat_read", "Read its frames", 1), "fit": ("splat", "Fit its splat", 9)}
+# and about how long each takes, in seconds a frame sent (the fit's: a step, 30 a frame fitted), until enough fits have
+# been timed to go by (the server's step_runs): a room's 993 frames on an RTX 3090 that other work shared, Dec 2026
+WALK_PACE = {"splat_place": 1.0, "splat_read": 0.12, "splat": 0.06}
+
+
+def walk_parts() -> list[tuple[str, str, float]]:
+    """The steps of a capture of the scenery alone's fit, for a tracker (WALK_PARTS)."""
+    return list(WALK_PARTS.values())
+
+
+def walk_guess(frames: int) -> dict[str, float]:
+    """About how many seconds each of walk_parts() takes for this many frames (WALK_PACE): a first guess, on a fast GPU."""
+    steps = min(max(30 * (frames * 7 // 8), WALK_STEPS[0]), WALK_STEPS[1])      # an eighth are held back, or not placed
+    return {key: round(WALK_PACE[key] * (steps if key == "splat" else frames)) for key, _, _ in walk_parts()}
 WALK_SPLATS = 1_000_000         # about 32 MB
 # BLUR, as a walk's own fit has it unless its task says: a frame smeared over 3 px is compared only as finely as it shows,
 # so that it doesn't smear what sharper ones show, and is drawn less often by how smeared it is ((3 / its smear) squared),
@@ -1005,8 +1044,9 @@ def _ago(seconds: float) -> str:
     return f"{max(seconds, 0) / 60:.0f} minutes"
 
 
-def walk_placing(job: Path, views: list[dict], out_dir: Path, log: Log = print) -> tuple[dict, bool]:
+def walk_placing(job: Path, views: list[dict], out_dir: Path, log: Log = print, progress=None) -> tuple[dict, bool]:
     """Where a walk's frames are, for fit_walk(): (what walksfm.place() makes of them, whether it's a fit before's).
+    progress: walksfm.place()'s, told nothing where they aren't placed again.
 
     With a placing in the job's folder (PLACING_SENT; or by its name alone, as a trial by hand has it) that's of these
     very frames (walksfm.load()), that: they aren't placed again. Else they're placed now, and the placing is kept in
@@ -1026,7 +1066,7 @@ def walk_placing(job: Path, views: list[dict], out_dir: Path, log: Log = print) 
         except ValueError as e:
             log(f"splat: where its frames were placed before isn't used ({e}): they're placed again")
     try:
-        placed = walksfm.place(job / "scenery", views, job / "sfm", log)
+        placed = walksfm.place(job / "scenery", views, job / "sfm", log, progress=progress)
     except RuntimeError as e:
         raise Unplaced(str(e)) from e
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1034,14 +1074,19 @@ def walk_placing(job: Path, views: list[dict], out_dir: Path, log: Log = print) 
     return placed, False
 
 
-def walk_frames(job: Path, views: list[dict], placed: dict, max_side: int = WALK_SIDE) -> dict:
+def walk_frames(job: Path, views: list[dict], placed: dict, max_side: int = WALK_SIDE, progress=None) -> dict:
     """A walk's frames as walksfm.place() placed them, read for fit_walk(): each with the lens's bend taken out (by the
     lens as place() adjusted it), shrunk to fit max_side, with its people masked (job's masks/, else the masker's).
+    More of them than FRAMES_IN_MEMORY_MB are kept in a file in the job's folder (FRAMES_FILE, there only while it's
+    open here), not in memory. progress(frac, detail): told how far it's got.
 
     Returns:
         {views: the task's own dict of each frame placed, in order; frames: (n, H, W, 4) bytes, a frame's colours and
         then 255 where it counts (not a person, nor past the edge of the picture as straightened); K: of the shrunk
         frames; viewmats (n, 4, 4): world to camera, as placed}.
+
+    Raises:
+        RuntimeError: its frames are too many to hold in memory, and the job's disk hasn't room for them.
     """
     import cv2
     import numpy as np
@@ -1053,13 +1098,23 @@ def walk_frames(job: Path, views: list[dict], placed: dict, max_side: int = WALK
     W, H = round(W0 * scale), round(H0 * scale)
     map1, map2 = cv2.initUndistortRectifyMap(K0, dist, None, K0, (W0, H0), cv2.CV_16SC2)
     edge = cv2.remap(np.full((H0, W0), 255, np.uint8), map1, map2, cv2.INTER_NEAREST)
+    said = progress or (lambda *a, **k: None)
     masks = {}
-    for v in views:      # the people masker isn't one for threads
+    for k, v in enumerate(views):      # the people masker isn't one for threads
         mask = job / "masks" / f"{v['name']}.png"
         m = cv2.imread(str(mask), cv2.IMREAD_GRAYSCALE | cv2.IMREAD_IGNORE_ORIENTATION) if mask.is_file() else _walk_mask(job / v["folder"] / v["name"])
-        if m is not None:       # packed, as a walk has 1,000: 2 MB each as they are
+        if m is not None and (m <= 127).any():      # only where there's someone; packed, as a walk has thousands: 2 MB each as they are
             masks[v["name"]] = np.packbits(cv2.resize(m, (W0, H0), interpolation=cv2.INTER_NEAREST) > 127)
-    frames = np.zeros((len(views), H, W, 4), np.uint8)
+        said(MASKS_SHARE * (k + 1) / len(views), f"finding the people in its frames: frame {k + 1}/{len(views)}")
+    mb = len(views) * H * W * 4 / 2 ** 20
+    if mb > FRAMES_IN_MEMORY_MB:
+        free = shutil.disk_usage(job).free / 2 ** 20
+        if free < mb + 2000:
+            raise RuntimeError(f"its {len(views)} frames need {mb / 1024:.0f} GB on this machine's disk to be fitted from, which has {free / 1024:.0f} GB free")
+        frames = np.lib.format.open_memmap(job / FRAMES_FILE, mode="w+", dtype=np.uint8, shape=(len(views), H, W, 4))
+        (job / FRAMES_FILE).unlink()      # it's there for as long as it's open here: gone with this process, however that ends
+    else:
+        frames = np.zeros((len(views), H, W, 4), np.uint8)
 
     def read(k: int) -> None:
         v = views[k]
@@ -1074,7 +1129,8 @@ def walk_frames(job: Path, views: list[dict], placed: dict, max_side: int = WALK
             valid = np.minimum(edge, cv2.remap(m, map1, map2, cv2.INTER_NEAREST))
         frames[k, :, :, :3] = cv2.resize(cv2.remap(img, map1, map2, cv2.INTER_LINEAR), (W, H), interpolation=cv2.INTER_AREA)[:, :, ::-1]
         frames[k, :, :, 3] = cv2.resize(valid, (W, H), interpolation=cv2.INTER_NEAREST)
-    list(cores.each(read, range(len(views)), min(8, cores.cpu_budget())))
+    for k, _ in enumerate(cores.each(read, range(len(views)), min(8, cores.cpu_budget()))):
+        said(MASKS_SHARE + (1 - MASKS_SHARE) * (k + 1) / len(views), f"reading its frames: frame {k + 1}/{len(views)}")
     return {"views": views, "frames": frames, "K": np.diag([W / W0, H / H0, 1.0]) @ K0,
             "viewmats": np.array([placed["placed"][v["name"]] for v in views], float)}
 
@@ -1494,7 +1550,7 @@ def walk_keep(blobs: tuple, viewmats, K, size: tuple[int, int], cams, radius: fl
     return keep & (by_cam >= BY_CAMERA) & (widest <= HUGE * radius) & ~alone, left, (seen, dirs, front, each, near)
 
 
-def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int | None = None, max_side: int = WALK_SIDE) -> dict:
+def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int | None = None, max_side: int = WALK_SIDE, progress=None) -> dict:
     """Fit a capture of the scenery alone (splat_only_task()'s task, in a job's folder) from its frames as their own
     features place them (walksfm.place(): the phone's tracking has them centimetres and a degree or two off, and knows
     nothing of the lens's bend, which smears whatever is near, as most of a room is), the way 3D Gaussian splatting is
@@ -1524,6 +1580,10 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
     there are no blobs, so it leaves a blur of what's round the walk for the viewer to draw behind them (backdrop(),
     BACK_FILE; the record's "back").
 
+    progress(part, frac, detail, upto) is told how far it's got, in each of its parts in turn: "place" (its frames placed:
+    walksfm.place()'s own; never said where a fit before's placing is used), "read" (its frames read, and the people in
+    them found: walk_frames()'s) and "fit" (its steps, FIT_SHARE of it, then its scoring and writing).
+
     Raises:
         Unplaced: its frames couldn't be placed by their features. RuntimeError: too few of them could be read.
     """
@@ -1538,9 +1598,11 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
     views = [v for v in task["views"] if v["folder"] == "scenery"]
     if len({tuple(v["size"]) for v in views}) != 1:
         raise Unplaced("its frames aren't all of one size")
-    placed, reused = walk_placing(job, views, out_dir, log)
+    said = progress or (lambda *a, **k: None)
+    placed, reused = walk_placing(job, views, out_dir, log, lambda *a, **k: said("place", *a, **k))
     placing_s = 0.0 if reused else placed["stats"]["seconds"]
-    data = walk_frames(job, views, placed, max_side)
+    said("read", 0.0, "finding the people in its frames")
+    data = walk_frames(job, views, placed, max_side, lambda *a, **k: said("read", *a, **k))
     views, frames = data["views"], torch.from_numpy(data["frames"])
     n, (H, W) = len(views), frames.shape[1:3]
     if n < MIN_VIEWS:
@@ -1621,7 +1683,14 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
     total, settled, split_n = 0, {}, 0
     rounds = {settle_at + int(k * (steps - settle_at) * REFILL[2] / REFILL[0]) for k in range(REFILL[0])}
     pull = pulls = None         # how hard the fit pulls at each blob's place on the frames that see it (summed), and how many did
+    told = 0.0
+    # (a fit has all the blobs it's given, WALK_SPLATS, for most of its steps: said, as a round million reads as a fault)
+    given = lambda n: " (all a fit is given)" if n >= WALK_SPLATS else ""
+    said("fit", 0.0, f"step 0 of {steps}")
     for step in range(steps):
+        if time.time() - told >= 2:     # how far it's got, every couple of seconds
+            told = time.time()
+            said("fit", FIT_SHARE * step / steps, f"step {step} of {steps}, {len(params['means']):,} blobs" + given(len(params['means'])))
         if step == settle_at:       # from here on, only what will be kept
             with torch.no_grad():
                 now = (params["means"], F.normalize(params["quats"], dim=1), torch.exp(params["scales"]), torch.sigmoid(params["opacities"]),
@@ -1681,7 +1750,7 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
             opt.zero_grad(set_to_none=True)
         sched.step()
         if step % 1000 == 0 or step == steps - 1:
-            log(f"splat: step {step + 1} of {steps}, {len(params['means'])} blobs, loss {loss.item():.4f} ("
+            log(f"splat: step {step + 1} of {steps}, {len(params['means'])} blobs{given(len(params['means']))}, loss {loss.item():.4f} ("
                 + ", ".join(f"{k} {float(v.detach() if torch.is_tensor(v) else v):.4f}" for k, v in parts.items()) + ")")
             if WALK_DEBUG:
                 with torch.no_grad():
@@ -1691,6 +1760,7 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
                         f"widest median {float(w.median()):.4f} m, max {float(w.max()):.2f} m; ratio median {float(r.median()):.1f}, {float((r > 6).float().mean()):.3f} over 6, "
                         f"{float((r > 100).float().mean()):.4f} over 100, max {float(r.max()):.0f}; nan {int(torch.isnan(params['means']).any(dim=1).sum())}")
     fitted = time.time()
+    said("fit", FIT_SHARE, "scoring it by the frames it held back, and writing it", 1.0)
 
     for p in params.values():
         p.grad = None

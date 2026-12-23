@@ -127,6 +127,26 @@ class Tracker:
             if s is not None:
                 s["units"] = n
 
+    def expect(self, key: str, seconds: float) -> None:
+        """Say about how long the step with this key takes, where there are no runs of it yet to tell from
+        (steptimes.py): its "typical" in the snapshot until it ends, which the server's own estimate takes the place of
+        once it has one (with_typicals())."""
+        with self._lock:
+            s = self._step(key)
+            if s is not None:
+                s["typical"] = round(float(seconds), 1)
+
+    def skip(self, key: str, detail: str | None = None) -> None:
+        """Say the step with this key won't be run (a fit whose frames stay where the one before had them), and why if
+        given: skipped, and left out of the count of steps, unless it's reported on after all."""
+        with self._lock:
+            s = self._step(key)
+            if s is not None and s["state"] == "pending":
+                s["state"] = "skipped"
+                if detail is not None:
+                    s["detail"] = detail
+                self._flush(True)
+
     def callback(self, key: str) -> Callable[..., None]:
         """A progress(frac, detail) function for code that doesn't need to know about steps. Its .at(where) says where
         that step's work is done (at())."""
@@ -173,6 +193,7 @@ class Tracker:
                            **({"parallel": True} if s["parallel"] else {}),
                            **({"where": s["where"]} if s.get("where") else {}),
                            **({"units": s["units"]} if "units" in s else {}),
+                           **({"typical": s["typical"]} if "typical" in s and s["state"] in ("pending", "running") else {}),
                            **({"count": s["count"]} if "count" in s else {}),
                            **({"started": round(s["started"], 1)} if "started" in s else {}),
                            **({"run_started": round(s["run_from"], 1)} if s.get("runs") and "run_from" in s else {}),

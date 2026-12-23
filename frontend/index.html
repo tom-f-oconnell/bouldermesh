@@ -305,7 +305,11 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   .bpanel .brow.out{color:var(--bad)} .bpanel .brow.out i{background:var(--bad)}
   .bpanel .brow.why b{text-decoration:underline dotted}
   .status.offloaded{color:var(--climb)}
-  .statcol{display:inline-flex;flex-direction:column;align-items:flex-end;gap:3px}   /* a state, and below it "data offloaded" */   /* orange: some of its data is in the backup, brought back on resuming */
+  .statcol{display:inline-flex;flex-direction:column;align-items:flex-end;gap:3px}   /* a state, and below it "data offloaded" */
+  /* a project's card's first row: its name keeps the width its words take, and its state and its machines' tags go below it
+     where they don't fit beside it. It was squeezed to nothing by a long state, and written over by it (Dec 23, 2026) */
+  .cardhead>.grow{flex:1 1 auto;overflow-wrap:anywhere} .cardhead>.statcol{max-width:100%}
+  .card label.file[hidden],.card button[hidden]{display:none}   /* orange: some of its data is in the backup, brought back on resuming */
   .status.done,.status.harvested{color:var(--ok)} .status.failed,.status.astopped{color:var(--bad)} .status.running,.status.queued,.status.harvesting,.status.interrupted{color:var(--warn)}
   .thumbs{display:flex;gap:4px;flex-wrap:wrap;margin-top:8px}
   .thumbs img{width:44px;height:44px;object-fit:cover;border-radius:4px;border:1px solid var(--line)}
@@ -1900,7 +1904,7 @@ const stepWhere = s => WHERE[s.where] ? ' · ' + WHERE[s.where] : '';
 // it, which (its first step is said a minute or two later, once it has the photos)
 function machineTake(pr, work){
   if (!(pr?.where === 'machine' && !(pr.steps || []).some(s => s.state === 'running') && (pr.steps || []).some(s => s.state === 'pending'))) return '';
-  const took = (work || []).find(w => w.task === 'reconstruct' && w.state === 'running');
+  const took = (work || []).find(w => (w.task === 'reconstruct' || w.task === 'splat') && w.state === 'running');
   return took ? ` · ${esc(took.machine || 'a machine')} is starting on it` : ' · waiting for a machine to take it';
 }
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -9204,7 +9208,21 @@ const gbOf = b => b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GB` : `${Math.max(
 // "data offloaded", in a bubble of its own below a project's or an area's state, with how much in its title
 const offloadedTag = (bytes, what, resume) => bytes ? `<span class="status offloaded" title="${esc(`${gbOf(bytes)} of ${what} offloaded to the backup `
   + `while it was stopped, to make room. ${resume} brings ${bytes === 1 ? 'it' : 'them'} back first, if the server has room for ${gbOf(bytes)}, and it carries on once they're here.`)}">data offloaded: ${gbOf(bytes)}</span>` : '';
+// A capture of the scenery alone (the owner's Splat only): never meshed, so how its splat stands (its row's fitting,
+// while a machine fits it or it waits to be), not "meshed" and "fitting the scenery" as a capture with a mesh is
+function splatState(p){
+  const has = !!p.mesh_id;
+  if (p.fitting === 'running') return { label: has ? 'splat fitted; fitting it again' : 'fitting its splat', cls: 'running',
+    tip: 'A machine is fitting its splat, or is about to: its steps are below, with the time they have left' + (has ? '. The splat it has is shown until the new one is done' : '') };
+  if (p.fitting === 'queued') return { label: has ? 'splat fitted; waiting to be fitted again' : 'waiting to fit its splat', cls: 'queued',
+    tip: 'Fitted when its turn comes and a machine with a GPU is there to take it' };
+  if (p.status === 'done') return has ? { label: 'splat fitted', cls: 'done', tip: '' } : { label: 'no splat came of it', cls: 'failed', tip: '' };
+  if (p.status === 'failed') return { label: 'fitting its splat failed', cls: 'failed', tip: 'Why is below' };
+  if (p.status === 'new') return { label: 'waiting for its frames', cls: 'queued', tip: 'Its frames are still on their way from the phone: its splat is fitted once they\'re all here' };
+  return { label: PROJECT_NAMES[p.status] || p.status, cls: p.status, tip: PROJECT_TIPS[p.status] || '' };
+}
 function projectState(p){
+  if (p.kind === 'splat') return splatState(p);
   // photos added to a climb (the Upload tab): never meshed by themselves, so how adding them stands, in the server's words
   if (p.adding) return { label: p.adding.state, cls: p.adding.going ? 'queued' : p.adding.mesh ? 'done' : p.status,
     tip: 'Photos added to a climb join that climb\'s own, and its mesh is made again with them: they aren\'t meshed by themselves' };
@@ -9256,7 +9274,7 @@ async function refreshProjects(given = null){
   // three bands, as the Areas tab's: what's going on (running, harvesting, queued, or a machine at work for it); then what's
   // going on at low priority (a low-priority area's, or remaking an old mesh); then the rest (meshed, stopped, failed...),
   // whatever its priority. Within each, worked on first, then waiting, then in order
-  const going = p => ['running', 'harvesting', 'queued'].includes(p.status) || (p.work || []).length > 0;
+  const going = p => ['running', 'harvesting', 'queued'].includes(p.status) || (p.work || []).length > 0 || !!p.fitting;
   const rank = p => (!going(p) ? 6 : p.low_priority ? 3 : 0) + ((['running', 'harvesting'].includes(p.status) || (p.work || []).some(w => w.state === 'running')) ? 0
     : (p.status === 'queued' || (p.work || []).length) ? 1 : 2);
   let fetched = given;
@@ -9384,20 +9402,20 @@ function projectCard(p, into, twin, n){
   {
     const d = document.createElement('div'); d.className = 'card' + (p.id===active ? ' active' : '');
     d._p = p;     // as listed, for loadDetail(): its machines' work and its status in the list's words
-    const busy = BUSY.includes(p.status);
-    d.innerHTML = `<div class="row"><b class="grow">${esc(p.name)}${p.kind==='harvest'?'<span class="tag climb">harvest</span>':p.kind==='boulder'?'<span class="tag climb" title="Every photo its climbs\' harvests found, together">boulder</span>':''}</b><span class="statcol"><span class="status ${projectState(p).cls}" title="${esc(projectState(p).tip)}">${esc(projectState(p).label)}${p.demo?' (demo)':''}</span>${offloadedTag(p.away_bytes, 'its photos were', 'Retry')}</span>${[...(p.work || []), ...(p.kept || [])].map(workTag).join('')}${p.low_priority ? `<span class="tag low" title="${LOW_TIP}">low priority</span>` : ''}</div>
+    const busy = BUSY.includes(p.status), splat = p.kind === 'splat';     // (a splat alone has no photos to add to, mesh or show)
+    d.innerHTML = `<div class="row cardhead"><b class="grow">${esc(p.name)}${p.kind==='harvest'?'<span class="tag climb">harvest</span>':p.kind==='boulder'?'<span class="tag climb" title="Every photo its climbs\' harvests found, together">boulder</span>':''}</b><span class="statcol"><span class="status ${projectState(p).cls}" title="${esc(projectState(p).tip)}">${esc(projectState(p).label)}${p.demo?' (demo)':''}</span>${offloadedTag(p.away_bytes, 'its photos were', 'Retry')}</span>${[...(p.work || []), ...(p.kept || [])].map(workTag).join('')}${p.low_priority ? `<span class="tag low" title="${LOW_TIP}">low priority</span>` : ''}</div>
       ${projectAreasHtml(p)}
       <div class="row" style="margin-top:8px">
-        <label class="file"><button class="sec sm" type="button">Add photos or videos</button><input type="file" multiple accept="image/jpeg,image/png,video/*,.zip,application/zip"></label>
+        <label class="file" ${splat ? 'hidden' : ''}><button class="sec sm" type="button">Add photos or videos</button><input type="file" multiple accept="image/jpeg,image/png,video/*,.zip,application/zip"></label>
         ${editor && ['held', 'queued', 'running', 'stopped', 'failed', 'interrupted'].includes(p.status) ? `<button class="next sm sec" title="Mesh it next, on the machines: ahead of everything else waiting for one, without stopping what's running">Mesh next</button>` : ''}
         ${RETRYABLE.includes(p.status) ? `<button class="retry sm" title="Tries again from the last step it finished, rather than from the start${(p.areas || []).some(a => a.kind === 'climb') ? '. In its area it goes next, resumed if it was paused; a stopped area runs only what\'s asked for again, and stops' : ''}">Retry</button>` : ''}
         ${busy || p.back_wait ? '<button class="stop sm sec" title="Stops its job now, or takes it out of the queue; Retry carries on from the last step it finished. An area\'s climb in progress is paused on its area\'s card instead">Stop</button>' : ''}
-        <button class="rec sm ${recLook(p).sec ? 'sec' : ''}" title="${esc(recLook(p).tip)}" ${busy || (p.adding && ['adding', 'held'].includes(p.status)) ? 'disabled' : ''}>${p.adding ? (p.status === 'new' ? 'Send to its climb' : 'Send again') : 'Reconstruct'}</button>
-        ${p.mesh_id || p.adding?.mesh ? `<button class="sec sm view" data-href="/m/${p.mesh_id || p.adding?.mesh}">View mesh</button>` : ''}
+        <button class="rec sm ${recLook(p).sec ? 'sec' : ''}" title="${esc(recLook(p).tip)}" ${splat ? 'hidden' : ''} ${busy || (p.adding && ['adding', 'held'].includes(p.status)) ? 'disabled' : ''}>${p.adding ? (p.status === 'new' ? 'Send to its climb' : 'Send again') : 'Reconstruct'}</button>
+        ${p.mesh_id || p.adding?.mesh ? `<button class="sec sm view" data-href="/m/${p.mesh_id || p.adding?.mesh}">${splat ? 'View splat' : 'View mesh'}</button>` : ''}
         ${p.adding?.was ? `<button class="sec sm viewwas" data-href="/m/${p.adding.was}" title="The version of ${esc(p.adding.climb)}'s mesh made with these photos, kept as an older version, with the beta marked on it">View it with these</button>` : ''}
         ${p.adding?.in && isOwner() ? `<button class="sec sm takeout owneronly" title="Takes these photos out of ${esc(p.adding.climb)}'s own, and puts its mesh back to the version before them, with that version's beta, size and scenery; or, if it's been meshed again since for other reasons, meshes it again without them">Take out of its climb</button>` : ''}
         ${p.climb_id?`<button class="sec sm climb" data-href="${climbHref(p.climb_id)}">Climb</button>`:''}
-        ${(p.kind === 'user' || p.user_id) && (editor || myProject(p)) ? `<button class="sec sm photovis" title="${p.photos_public
+        ${(p.kind === 'user' || p.user_id) && !splat && (editor || myProject(p)) ? `<button class="sec sm photovis" title="${p.photos_public
           ? 'Anyone may see its photos and play its videos now. Keep them to whoever uploaded them and the site\'s editors again (its mesh and beta stay as they are)'
           : 'Its photos and videos are seen only by whoever uploaded them and the site\'s editors, even where its mesh and beta are anyone\'s. Let anyone see them'}">${p.photos_public ? 'Hide photos and videos' : 'Show photos and videos to all'}</button>` : ''}
         <span class="grow"></span><button class="danger sm del" title="Delete project">✕</button>
@@ -9504,8 +9522,8 @@ function projectCard(p, into, twin, n){
     d.onclick = ev => { if (ev.target.tagName !== 'BUTTON') { active = p.id; loadDetail(p.id, d); } };
     // the rest load when clicked: an area can make hundreds. Only while its pane shows (it opening loads them:
     // projectDetails()), and one not busy only when it's changed since its last (detailKept)
-    d._first = n < 15 || busy || p.id === active;
-    d._sig = busy ? null : JSON.stringify(p);
+    d._first = n < 15 || fitOrBusy(p) || p.id === active;
+    d._sig = fitOrBusy(p) ? null : JSON.stringify(p);
     return d;
   }
 }
@@ -9559,6 +9577,9 @@ function projectDetails(){
 document.addEventListener('visibilitychange', () => { if (projectsShown()) projectDetails(); });
 const LOW_TIP = 'Remaking an old mesh (made before the rules for what an area meshes last changed, or another climb\'s), or of an area set to low priority: it runs only when nothing else is waiting, here or on the machines.';
 const BUSY = ['queued', 'running', 'harvesting'], RETRYABLE = ['failed', 'stopped', 'interrupted'];
+// a project whose job is going, or a capture of the scenery alone whose splat is being fitted (its status stays as it
+// was: the list's fitting says so): its card's progress is followed
+const fitOrBusy = p => BUSY.includes(p.status) || !!p.fitting;
 // a project made for an area: which, and what it is there (a climb's own harvest, with how that climb stands on the
 // list, or the mesh of its boulder, a group of its climbs, or what a boulder's mesh left out)
 const AREA_STATES = { pending: 'still to go', running: 'in progress', waiting: 'waiting for volunteers\' YouTube searches and videos',
@@ -9617,12 +9638,13 @@ async function projectSure(p, what){
 function progressHtml(p){
   const pr = p.progress;
   if (p.status === 'queued') return '<div class="status queued" style="margin-top:8px">Queued: waits for any job ahead of it</div>';
-  if (!pr || !(BUSY.includes(p.status) || p.status === 'failed')) return '';
+  if (p.fitting === 'queued') return '<div class="status queued" style="margin-top:8px">Waiting to be fitted: for its turn, or for a machine with a GPU to be there</div>';
+  if (!pr || !(fitOrBusy(p) || p.status === 'failed')) return '';
   const rows = pr.steps.map(s => `<span class="${s.state}">${s.state==='done'?'✓':s.state==='failed'?'✕':s.state==='running'?'▸':'·'} ${esc(s.label)}${s.seconds != null ? ` (${tookFor(s.seconds)})` : ''}</span>
     ${countBar(stepDone(s).fill, s.state)}${s.state==='running'?`<span></span><span class="detail">${stepDone(s).said}${stepWhere(s)}</span>`
-      + (isHeavy(s) ? `<span></span>${stepTimeBar(s).bar}<span></span><span class="detail time">${stepTimeBar(s).said}</span>` : '') :''}`).join('');
-  const busy = BUSY.includes(p.status);
-  return overallHtml(pr, busy, p.work) + `<div class="steps">${rows}</div>`;
+      + (isHeavy(s) ? `<span></span>${stepTimeBar(s).bar}<span></span><span class="detail time">${stepTimeBar(s).said}</span>` : '')
+      : s.state === 'skipped' && s.detail ? `<span></span><span class="detail">${esc(s.detail)}</span>` : ''}`).join('');     // why one wasn't run, where that's said
+  return overallHtml(pr, fitOrBusy(p), p.work) + `<div class="steps">${rows}</div>`;
 }
 // a project's photo as the admin page allows: shown, a link to where it came from, or nothing
 function photoThumb(id, name, access){
@@ -9907,7 +9929,9 @@ async function loadDetail(id, card, sig = null){
     th.dataset.names = photoNames;
     kept.querySelector('.head').innerHTML = p.photos.length ? `<b>Kept for the mesh (${p.photos.length})</b>${p.photos.length > PHOTOS_SHOWN ? ': open one to go through them all' : ''}` : '';
     keptThumbs(id, th, p, card._photosShown || PHOTOS_SHOWN, card);
-    if (!p.photos.length) th.innerHTML = `<span class="status">${p.kind==='harvest'||p.kind==='boulder'?'No photos harvested yet.':'No photos yet — add 20–80 overlapping shots around the object, or a video walking around it.'}</span>`;
+    if (!p.photos.length) th.innerHTML = `<span class="status">${p.kind==='harvest'||p.kind==='boulder'?'No photos harvested yet.'
+      : p.kind === 'splat' ? `Its splat is fitted from the ${plural(p.frames || 0, 'frame')} of its walk that the phone app sent: it has no photos, and no mesh.`
+      : 'No photos yet — add 20–80 overlapping shots around the object, or a video walking around it.'}</span>`;
   }
   const kn = card.querySelector('.known'), known = JSON.stringify(p.known_object);
   if (p.kind === 'user' && kn.dataset.v !== known) {
@@ -9949,6 +9973,25 @@ async function loadDetail(id, card, sig = null){
 }
 let polling = false;
 let pollWake = null;        // ends poll()'s wait between lookings, for a Projects tab just opened to be drawn at once
+// A capture of the scenery alone is fitted once its frames have all come from the phone, or as asked for on the admin
+// page: nothing done on this page, so nothing here starts poll() for it, and its card sat at "waiting for its frames"
+// through the whole fit. While the projects show with nothing going, how those stand is asked for by itself every
+// SPLAT_WATCH_MS (the apps' question: a few bytes, not the list), and poll() follows one once its fit has begun
+const SPLAT_WATCH_MS = 10000;
+let splatWatch = null;
+function watchSplats(list){
+  clearTimeout(splatWatch);
+  const ids = list.filter(p => p.kind === 'splat' && !p.deleted_at).map(p => p.id);
+  if (!ids.length) return;
+  splatWatch = setTimeout(async () => {
+    if (polling) return;
+    if (!document.hidden && (paneOn('projects') || paneOn('upload'))) {
+      const got = await api('/api/capture/status?ids=' + ids.join(',')).catch(() => null);
+      if (got && ids.some(id => ['running', 'queued'].includes(got[id]?.status))) return poll();
+    }
+    watchSplats(list);
+  }, SPLAT_WATCH_MS);
+}
 let pollMeshes = null;      // the projects' meshes when the lists were last fetched for them
 document.addEventListener('visibilitychange', () => { if (!document.hidden) campaignLoop(); });     // back from another tab
 // given: the projects as just fetched (the page's first, as it opens), for its first look
@@ -9958,14 +10001,14 @@ async function poll(given = null){
     while (true) {
       const list = given || projectsHere(await api(projectsUrl()));
       given = null;
-      const working = list.some(p => BUSY.includes(p.status)), busy = working || list.some(p => p.adding?.going);     // photos on their way into a climb's mesh too, looked at less often
+      const working = list.some(fitOrBusy), busy = working || list.some(p => p.adding?.going);     // photos on their way into a climb's mesh too, looked at less often
       // followed every 2.5 s only on the Projects tab, or while a job asked for here runs: otherwise an area's harvest,
       // always busy, kept every page fetching its projects (over 300 KB) every 2.5 s; the areas' own loop notices new meshes
-      const followed = !document.hidden && (paneOn('projects') || paneOn('upload') || list.some(p => p.id === active && BUSY.includes(p.status)));
+      const followed = !document.hidden && (paneOn('projects') || paneOn('upload') || list.some(p => p.id === active && fitOrBusy(p)));
       if (busy && !followed) break;
       await refreshProjects(list);     // only the cards that changed are drawn again
       // a busy one's progress: those in sight, unless just drawn (and so loaded)
-      await Promise.all(list.filter(p => BUSY.includes(p.status)).flatMap(p => cardsOf(p.id).filter(d => inSight(d) && Date.now() - (d._made || 0) > 1500).map(d => loadDetail(p.id, d))));
+      await Promise.all(list.filter(fitOrBusy).flatMap(p => cardsOf(p.id).filter(d => inSight(d) && Date.now() - (d._made || 0) > 1500).map(d => loadDetail(p.id, d))));
       if (projectsShown()) projectDetails();      // any not loaded yet, as the tab opened while the list was coming
       // a new mesh, whatever else is still going (a queue that never empties kept them from the lists till a reload);
       // only then, as the lists are big to fetch and draw again
@@ -9978,7 +10021,7 @@ async function poll(given = null){
           if (openClimbId) openClimb(openClimbId, false);   // the job may have changed what it shows
         }
       }
-      if (!busy) break;
+      if (!busy) { watchSplats(list); break; }
       await new Promise(r => { pollWake = r; setTimeout(r, working ? 2500 : 15000); });
       pollWake = null;
     }

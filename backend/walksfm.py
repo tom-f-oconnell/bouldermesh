@@ -28,9 +28,11 @@ of the time a fit takes.
 """
 from __future__ import annotations
 
+import collections
 import json
 import math
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -59,6 +61,11 @@ MOVED_M, MOVED_DEG = 0.15, 4.0          # a frame the others' points put further
 JOIN_PX = 16.0          # the round after a stretch of tracking was moved as one onto the rest (recheck()) is this loose
 ITERATIONS = (30, 30, 30)               # of each round's adjustment, at most
 OFF_M = 0.5             # a frame the tracking has further than this from where its points put it had lost its place
+# how far through place() each part of it ends, for its progress (a share of its time, roughly, on a GPU others use too):
+# the frames' features found, their pairs matched, the points tracked through them, and the rounds of adjustment (the
+# first counts as FIRST_ROUND of the others: its places are the furthest off)
+FOUND, MATCHED, TRACKED, ADJUSTED = 0.40, 0.65, 0.68, 0.98
+FIRST_ROUND = 3
 
 
 def colmap_bin() -> str | None:
@@ -97,17 +104,39 @@ def near_pairs(centres, looks, near: int = NEAR, nxt: int = NEXT) -> list[tuple[
     return sorted(pairs)
 
 
-def _run(cmd: list, log: Log) -> None:
+def _run(cmd: list, log: Log, each: Callable[[str], None] | None = None) -> None:
+    """Run a COLMAP command; each line it prints goes to `each` as it comes (how far it's got)."""
     t = time.time()
-    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
-    if r.returncode:
-        raise RuntimeError(f"{cmd[1]} failed ({r.returncode}): {(r.stdout + r.stderr)[-600:].strip()}")
+    proc = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    last: collections.deque = collections.deque(maxlen=30)
+    for line in proc.stdout:
+        last.append(line)
+        if each:
+            each(line)
+    code = proc.wait()
+    if code:
+        raise RuntimeError(f"{cmd[1]} failed ({code}): {''.join(last)[-600:].strip()}")
     log(f"frames' places: {cmd[1]} took {time.time() - t:.0f} s")
 
 
-def match(images: Path, names: list[str], K, size, pairs: list[tuple[int, int]], db: Path, log: Log, use_gpu: bool = True) -> None:
-    """The frames' features, and their matches over these pairs, into a COLMAP database."""
+def match(images: Path, names: list[str], K, size, pairs: list[tuple[int, int]], db: Path, log: Log, use_gpu: bool = True,
+          progress: Callable[..., None] | None = None) -> None:
+    """The frames' features, and their matches over these pairs, into a COLMAP database. progress(frac, detail, upto):
+    how far that is through place(), by COLMAP's own count of the frames and blocks of pairs it's done."""
     import cores
+    said = progress or (lambda *a, **k: None)
+
+    def found(line: str) -> None:
+        m = re.search(r"Processed file \[(\d+)/(\d+)\]", line)
+        if m:
+            said(FOUND * int(m[1]) / max(1, int(m[2])), f"finding what each frame shows: frame {m[1]}/{m[2]}")
+
+    def matched(line: str) -> None:
+        m = re.search(r"Processing block \[(\d+)/(\d+)\]", line)
+        if m:       # said as a block of pairs begins: nothing more till the next
+            k, n = int(m[1]), max(1, int(m[2]))
+            said(FOUND + (MATCHED - FOUND) * (k - 1) / n, f"matching frames that saw the same things: pair {len(pairs) * (k - 1) // n}/{len(pairs)}",
+                 FOUND + (MATCHED - FOUND) * k / n)
     colmap, work, threads = colmap_bin(), db.parent, str(cores.cpu_budget())     # COLMAP's own count is the machine's, whatever a container's quota
     (work / "names.txt").write_text("".join(n + "\n" for n in names))
     (work / "pairs.txt").write_text("".join(f"{names[a]} {names[b]}\n" for a, b in pairs))
@@ -118,16 +147,16 @@ def match(images: Path, names: list[str], K, size, pairs: list[tuple[int, int]],
                "--FeatureExtraction.num_threads", threads]
     matching = [colmap, "matches_importer", "--database_path", db, "--match_list_path", work / "pairs.txt", "--match_type", "pairs",
                 "--FeatureMatching.num_threads", threads]
-    for cmd, flag in ((extract, "--FeatureExtraction.use_gpu"), (matching, "--FeatureMatching.use_gpu")):
+    for cmd, flag, each in ((extract, "--FeatureExtraction.use_gpu", found), (matching, "--FeatureMatching.use_gpu", matched)):
         try:
-            _run(cmd + [flag, "1" if use_gpu else "0"], log)
+            _run(cmd + [flag, "1" if use_gpu else "0"], log, each)
         except RuntimeError as e:
             if not use_gpu:
                 raise
             log(f"frames' places: {cmd[1]} failed on the GPU ({str(e)[-200:]}): on the CPU")
             if cmd is extract:
                 db.unlink(missing_ok=True)
-            _run(cmd + [flag, "0"], log)
+            _run(cmd + [flag, "0"], log, each)
 
 
 def read_db(db: Path, names: list[str]):
@@ -528,7 +557,8 @@ def _onto(R, C, R0, C0, placed, stretch, found: set):
     return R @ Rm.T, s * C @ Rm.T + tm, float(s)
 
 
-def place(images: Path, views: list[dict], work: Path, log: Log = print, use_gpu: bool = True, db: Path | None = None) -> dict:
+def place(images: Path, views: list[dict], work: Path, log: Log = print, use_gpu: bool = True, db: Path | None = None,
+          progress: Callable[..., None] | None = None) -> dict:
     """A walk's frames placed by their own features, starting from where the tracking had them.
 
     Args:
@@ -536,6 +566,8 @@ def place(images: Path, views: list[dict], work: Path, log: Log = print, use_gpu
             the tracking had it), K (3x3), size (w, h), stretch (which stretch of unbroken tracking it's of: 0 or absent,
             the first)}, all of one camera. work: a folder to work in.
         db: a COLMAP database of their features and matches made before, to use rather than make one (a trial's).
+        progress: told how far it's got, as progress(frac, detail, upto): 0 to 1 of its time, roughly (FOUND...), what
+            it's doing, and where it'll be when it next says, where that's a while off (a round of adjustment).
 
     Returns:
         {placed: {name: viewmat} as adjusted, in the same world; K, dist: the lens as adjusted (OpenCV's k1, k2, p1,
@@ -560,12 +592,15 @@ def place(images: Path, views: list[dict], work: Path, log: Log = print, use_gpu
     stretch = np.array([int(v.get("stretch") or 0) for v in views])
     K, size = [list(map(float, r)) for r in views[0]["K"]], [int(x) for x in views[0]["size"]]
     dist = [0.0, 0.0, 0.0, 0.0]
+    said = progress or (lambda *a, **k: None)
     if db is None:
         db = work / "frames.db"
         db.unlink(missing_ok=True)
         pairs = near_pairs(C, R[:, 2, :])
         log(f"frames' places: matching {len(pairs)} pairs of {n} frames, each with those the tracking has near it")
-        match(images, names, K, size, pairs, db, log, use_gpu)
+        said(0.0, f"finding what each frame shows: frame 0/{n}")
+        match(images, names, K, size, pairs, db, log, use_gpu, said)
+    said(MATCHED, "following the points the frames share", TRACKED)
     kps, matched = read_db(db, names)
     obs = tracks(kps, matched)
     del kps, matched
@@ -580,6 +615,10 @@ def place(images: Path, views: list[dict], work: Path, log: Log = print, use_gpu
     while k + 1 < len(rounds):
         k += 1
         max_px, principal, iterations = rounds[k]
+        # the first round is the longest (FIRST_ROUND): the rest share what's left of the rounds' part alike
+        spans = [FIRST_ROUND] + [1] * (len(rounds) - 1)
+        at = lambda j: TRACKED + (ADJUSTED - TRACKED) * sum(spans[:j]) / sum(spans)  # noqa: E731
+        said(at(k), f"adjusting where the frames were: round {k + 1}/{len(rounds)}", at(k + 1))
         tried = set()
         for _ in range(3):
             tri = triangulate(obs, R, C, K, dist, max_px, placed)
@@ -621,6 +660,7 @@ def place(images: Path, views: list[dict], work: Path, log: Log = print, use_gpu
                                 "px_median": round(float(np.median(e)), 3) if len(e) else None, "seconds": round(time.time() - t1, 1)})
         log(f"frames' places: round {k + 1} of {len(rounds)}: {int(placed.sum())} frames and {int(tri['ok'].sum())} points adjusted in "
             f"{time.time() - t1:.0f} s; sightings then a median {np.median(e) if len(e) else float('nan'):.2f} px from where they're drawn")
+    said(ADJUSTED, "the points' colours")
     tri = triangulate(obs, R, C, K, dist, ROUNDS[-1][0], placed)
     seen = np.bincount(obs["frame"][tri["inlier"]], minlength=n)
     placed &= seen >= TIED

@@ -374,6 +374,109 @@ server._sceneries.get()
 assert server.run_scenery(PID) is False and asked["placing"] == (placing, b"placed at 1798000999.0"), asked
 server._scenery_busy.clear()
 
+# ---- its fit's steps, for its project's card: its frames placed (not where the fit before's placing goes with it), read
+# and fitted, as the machine says them (remote_job.py's "@@progress"); how long each takes from splat.py's guess, until
+# there are fits to tell from; its card and the apps told it's being fitted meanwhile, in words of its own; and each
+# step's time kept by its frames, as the machine's that ran it: the last one's too, which ends once its job is gone
+seen: dict = {}
+real_running, real_jobs_now = server.MACHINES.running, server.MACHINES.jobs_now
+
+
+def stepping(kind, files, args, label, log, **kw):
+    tracker = kw["tracker"]
+    server._scenery_now.update(pid=PID)         # as the worker's thread has it while one is fitted
+    seen["before"] = json.loads(server.q("SELECT progress FROM projects WHERE id=?", PID, one=True)["progress"])
+    seen["waiting"] = next(p for p in req("/api/projects", OWNER)[1] if p["id"] == PID)
+    job = {"id": "j1", "task": "splat", "label": PID, "state": "running", "machine": "hal-3", "created": time.time(), "taken": time.time(),
+           "owner": 1, "lasting": True, "drop_at": None}
+    server.MACHINES.running = lambda: [job]
+    server.MACHINES.jobs_now = lambda: [{"id": "j1", "project": PID, "task": "splat", "state": "running", "machine": "hal-3", "machine_id": "m1", "prefer": None,
+                                         "minutes": 2.0, "kept": False, "drop_at": None}]
+    for line in ([] if splat.PLACING_SENT in files else ['@@progress splat_place 0.2000 "finding what each frame shows: frame 2/8"']) + [
+            '@@progress splat_read 0.5000 "finding the people in its frames: frame 4/8"', '@@progress splat 0.2500 "step 60 of 240, 1000 blobs"']:
+        assert server.compute.follow(line, tracker, log) is None
+        time.sleep(0.06)
+    seen["row"] = next(p for p in req("/api/projects", OWNER)[1] if p["id"] == PID)
+    seen["detail"] = req(f"/api/projects/{PID}", OWNER)[1]
+    seen["app"] = req(f"/api/capture/status?ids={PID}", OWNER)[1][PID]
+    server.MACHINES.running, server.MACHINES.jobs_now = real_running, real_jobs_now      # its job is gone by the time its last step ends
+    return machine(kind, files, args, label, log, **kw)
+
+
+def steps_of(progress: dict) -> dict:
+    return {st["key"]: st for st in progress["steps"]}
+
+
+server.MACHINES.task = stepping
+frames_fitted = len(asked["files"]) - 1       # the fit before's: its frames, and the placing that went with them
+runs_before = server.q("SELECT COUNT(*) AS n FROM step_runs WHERE project_id=?", PID, one=True)["n"]
+try:
+    fit(place=True)         # placed again: all three steps
+finally:
+    server._scenery_now.clear()
+    server._scenery_busy.clear()       # as the worker's thread does once it's done
+    server.MACHINES.running, server.MACHINES.jobs_now = real_running, real_jobs_now
+guess = splat.walk_guess(frames_fitted)
+before = steps_of(seen["before"])
+assert list(before) == ["splat_place", "splat_read", "splat"] and all(st["state"] == "pending" for st in before.values()), before
+assert {k: st["typical"] for k, st in before.items()} == {k: float(v) for k, v in guess.items()} and seen["before"]["where"] == "machine", (before, guess)
+assert all(st["units"] == frames_fitted for st in before.values()), "told by its frames, not its project's photos (it has none)"
+assert seen["waiting"]["fitting"] == "running" and seen["row"]["fitting"] == "running" and seen["detail"]["fitting"] == "running"
+assert seen["detail"]["frames"] == len(list((server.PROJECTS / PID / "scenery").glob("*.jpg"))) and not seen["detail"]["photos"]
+assert seen["app"]["status"] == "running" and seen["app"]["mesh"] == MID, seen["app"]
+assert seen["app"]["fit"]["step"] == "Fit its splat" and seen["app"]["fit"]["percent"] == round(100 * (5 + 1 + 0.25 * 9) / 15, 1), seen["app"]["fit"]
+assert 0.7 * guess["splat"] < seen["app"]["fit"]["left_s"] <= guess["splat"], "its time left, for the apps: the step it's on, by splat.py's guess"
+mid_fit = steps_of(seen["detail"]["progress"])
+assert [st["state"] for st in mid_fit.values()] == ["done", "done", "running"], mid_fit
+assert mid_fit["splat"]["frac"] == 0.25 and mid_fit["splat"]["detail"] == "step 60 of 240, 1000 blobs" and mid_fit["splat"]["typical"] == guess["splat"]
+assert mid_fit["splat_place"]["seconds"] > 0 and mid_fit["splat"]["where"] == "machine" and "typical" not in mid_fit["splat_place"]
+after = json.loads(server.q("SELECT progress FROM projects WHERE id=?", PID, one=True)["progress"])
+assert after["overall"] == 100 and [st["state"] for st in after["steps"]] == ["done"] * 3, after
+runs = server.q("SELECT step, kind, machine, units FROM step_runs WHERE project_id=? ORDER BY rowid", PID)[runs_before:]
+assert sorted((r["step"], r["kind"], r["machine"], r["units"]) for r in runs) == sorted((k, "splat", "hal-3", frames_fitted) for k in before), [dict(r) for r in runs]
+gone = next(p for p in req("/api/projects", OWNER)[1] if p["id"] == PID)
+assert not gone.get("fitting") and "fitting" not in req(f"/api/projects/{PID}", OWNER)[1] and req(f"/api/capture/status?ids={PID}", OWNER)[1][PID]["status"] == "done"
+assert "fit" not in req(f"/api/capture/status?ids={PID}", OWNER)[1][PID]
+(server.PROJECTS / PID / "scenery" / server.SCENERY_ASKED).unlink(missing_ok=True)
+# one whose frames stay where the fit before had them: nothing is placed, and that step isn't counted among its steps
+try:
+    fit()
+finally:
+    server._scenery_now.clear()
+    server._scenery_busy.clear()       # as the worker's thread does once it's done
+    server.MACHINES.running, server.MACHINES.jobs_now = real_running, real_jobs_now
+assert splat.PLACING_SENT in asked["files"]
+assert [st["state"] for st in seen["before"]["steps"]] == ["skipped", "pending", "pending"] and "typical" not in seen["before"]["steps"][0], seen["before"]
+assert "where the fit before had them" in seen["before"]["steps"][0]["detail"]
+assert [st["state"] for st in seen["detail"]["progress"]["steps"]] == ["skipped", "done", "running"], seen["detail"]["progress"]
+assert seen["detail"]["progress"]["overall"] == round(100 * (1 + 0.25 * 9) / 10, 1), "of the steps it runs"
+after = json.loads(server.q("SELECT progress FROM projects WHERE id=?", PID, one=True)["progress"])
+assert [st["state"] for st in after["steps"]] == ["skipped", "done", "done"] and after["overall"] == 100, after
+assert len(server.q("SELECT 1 FROM step_runs WHERE project_id=?", PID)) == runs_before + 5, "no time kept for a step that wasn't run"
+(server.PROJECTS / PID / "scenery" / server.SCENERY_ASKED).unlink(missing_ok=True)
+# waiting its turn (or for a machine with a GPU to be there): said so, with the splat it has still shown
+server._scenery_busy.add(PID)
+waits = next(p for p in req("/api/projects", OWNER)[1] if p["id"] == PID)
+assert waits["fitting"] == "queued" and waits["status"] == "done" and req(f"/api/capture/status?ids={PID}", OWNER)[1][PID]["status"] == "queued"
+server._scenery_busy.clear()
+# a machine that fails at it: the step it was on failed, the rest not run; the splat it had stays, and its project done
+def failing(kind, files, args, label, log, **kw):
+    server.compute.follow('@@progress splat_read 0.5000 "finding the people in its frames: frame 4/8"', kw["tracker"], log)
+    raise RuntimeError("CUDA out of memory")
+
+
+server.MACHINES.task = failing
+fit()
+server._scenery_busy.clear()
+after = json.loads(server.q("SELECT progress FROM projects WHERE id=?", PID, one=True)["progress"])
+assert [st["state"] for st in after["steps"]] == ["skipped", "failed", "skipped"], after
+assert server.q("SELECT status FROM projects WHERE id=?", PID, one=True)["status"] == "done" and "CUDA out of memory" in (server.PROJECTS / PID / "job.log").read_text()
+(server.PROJECTS / PID / "scenery" / server.SCENERY_ASKED).unlink(missing_ok=True)
+# what its card's tag and the machines' log call its job: the fit of a splat, not of a mesh's scenery
+assert seen["row"]["work"] == [{"task": "splat", "what": server.SPLAT_ONLY_JOB, "state": "running", "machine": "hal-3", "minutes": 2.0}], seen["row"]["work"]
+assert server.describe_job("splat", PID)["what"] == "fitting the splat of Garden" and server.describe_job("splat", f"scenery: {MID}")["what"].startswith(server.JOB_KINDS["splat"])
+server.MACHINES.task = again
+
 # ---- a restart: fitted as fit_walk() fits now, so not again; one fitted under an older WALK_VERSION, or by a machine
 # whose image knew nothing of it, again; never for FIT_VERSION, which is of the fits behind meshes
 server._scenery_busy.clear()
