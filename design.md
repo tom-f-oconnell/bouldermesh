@@ -3378,6 +3378,8 @@ room that's 9% of its blobs, seen from over a median 17 degrees for the rest's 4
 its furniture, rug and tree are left, with gaps where plain floor and wall were (Dec 23, 2026).
 - **Tried and dropped:** leaving out blobs by their shape instead (needles 4 times as long as wide, anything over 15
   cm). From outside it changed little, and the needles that aren't loosely held are table edges and picture frames.
+  And leaving the outskirts out from within the walk as well, now that there's a backdrop behind them: the wall
+  behind the sofa went, with its picture, the curtain and half the sofa. From within, they are the room.
 
 **Beyond the room, piece by piece.** What a walk glimpsed through a doorway is a room seen from one side, and what it
 saw in a mirror is the room behind the wall: worth looking at from within the walk or a mess, and nothing measured
