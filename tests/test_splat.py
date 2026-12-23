@@ -434,6 +434,17 @@ in_view = splat.shown(means, quats, scales, facing, torch.tensor([3.0, 0.5, 0.2]
 out_view = splat.shown(means, quats, scales, facing, torch.tensor([3.0, 0.5, 0.2]), torch.tensor(far), 1.0).tolist()
 half_way = splat.shown(means, quats, scales, facing, torch.tensor([3.0, 0.5, 0.2]), torch.tensor(far), 0.5).tolist()
 assert in_view == [1, 1, 1, 1] and out_view == [1, 0, 0, 1] and half_way == [1, 0.5, 0.5, 1], (in_view, out_view, half_way)
+# and what's right by the view fades out, within a bubble that's small on the walk and wider off it
+assert splat.bubble() == splat.NEAR[0] == splat.bubble(splat.OFF_WALK[0]) and splat.bubble(splat.OFF_WALK[1]) == splat.NEAR[1] == splat.bubble(50.0)
+mid_way = splat.bubble(sum(splat.OFF_WALK) / 2)
+assert all(abs(m - (a + b) / 2) < 1e-9 for m, a, b in zip(mid_way, *splat.NEAR)), mid_way
+lined = torch.tensor([[0.0, 0.0, 0.1], [0.0, 0.0, 0.25], [0.0, 0.0, 0.35], [0.0, 0.0, 3.0]])
+no_side = torch.full((4,), -1)
+by_eye = splat.shown(lined, quats, scales, no_side, torch.zeros(3), near=splat.bubble()).tolist()
+assert by_eye[0] == 0 and abs(by_eye[1] - 0.5) < 1e-6 and by_eye[2:] == [1, 1], by_eye
+off_it = splat.shown(lined, quats, scales, no_side, torch.zeros(3), near=splat.bubble(2.0)).tolist()
+assert off_it[:2] == [0, 0] and 0 < off_it[2] < 0.1 and off_it[3] == 1, off_it
+assert splat.shown(lined, quats, scales, no_side, torch.zeros(3)).tolist() == [1, 1, 1, 1], "none unless asked"
 # and as its record tells the viewer
 (out / "scene.json").write_text(json.dumps({"facing": {"one_sided": 3, "far": 2}, "view": {"eye": [0, 1, 2], "target": [1, 1, 1]}, "quality": {"psnr": 26.5}}))
 told = splat.quality(out)

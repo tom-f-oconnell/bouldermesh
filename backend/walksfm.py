@@ -317,6 +317,11 @@ def adjust(model: Path, R, C, X, principal: bool, use_gpu: bool = True, iteratio
         opts.ceres.solver_options.num_threads = cores.cpu_budget()      # a container's quota, where it has one: 48 threads on 6 cores took twice as long
     except (AttributeError, TypeError):
         pass
+    try:        # its own report of each round would go to the job's log, a dozen lines a time
+        opts.print_summary = False
+        pycolmap.logging.minloglevel = pycolmap.logging.Level.WARNING.value
+    except (AttributeError, TypeError):
+        pass
     pycolmap.bundle_adjustment(rec, opts)
     R, C, X = R.copy(), C.copy(), X.copy()
     for im in rec.images.values():

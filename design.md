@@ -3308,12 +3308,29 @@ It's then fitted as 3D Gaussian splatting usually is, which the fit behind a mes
 the frames share, by colour and structure (SSIM), with gsplat's MCMC strategy up to a million blobs, and needles (blobs
 over 6 times longer than wide) held back, as they fit one frame's edge and streak from anywhere else.
 
-**The last fifth of it is of what's kept alone** (`SETTLE`). That fit leans on a haze of faint blobs (seven in ten of
-the room's were under 0.15 opaque), which it keeps moving about, and what's dropped from the file afterwards (blobs
-under 3 frames saw, the faintest, specks alone in the air) was holding up what's left. So at four-fifths of the steps
-those are dropped (`walk_keep()`), and the rest are fitted on with nothing moved about and nothing pressing their
-opacity down: the file is what was fitted. Its quality is of the file's blobs as the viewer draws them from where each
-held-back frame was taken: 23 to 25 dB for the room, whose first fit drew them at 18.
+**The last three tenths of it are of what's kept alone** (`SETTLE`). That fit leans on a haze of faint blobs (seven in
+ten of the room's were under 0.15 opaque), which it keeps moving about, and what's dropped from the file afterwards
+(blobs under 3 frames saw, the faintest, specks alone in the air) was holding up what's left. So at seven tenths of the
+steps those are dropped (`walk_keep()`), and the rest are fitted on with nothing moved about and nothing pressing their
+opacity down: the file is what was fitted.
+
+**What the haze had of the budget goes to where detail is missing** (`REFILL`). The settle keeps under half of the
+million blobs, spread as a fit full of haze left them, and close up a tree's needles were soft. So over the next half
+of the steps left, in four rounds, the blobs whose places on the frames the fit pulls at hardest (the summed size of
+each pixel's pull, as AbsGS counts it) are split in two, at most four in ten of them a round, up to the million again:
+3D Gaussian splatting's own densification, after MCMC's. The room's held-back frames were drawn at 24.6 dB for 23.7
+(the same placing, Dec 23, 2026), needles and ornaments sharper close up, and the file kept 826,000 blobs for 426,000
+(26 MB for 14). Settling at seven tenths, for four fifths, gave the split blobs longer to be fitted (24.6 dB for 24.4).
+A phone's copy is the 600,000 most visible of them, for 400,000: what's split leaves holes where the rest were, and
+400,000 of these drew the held-back frames at 22.4 dB, 600,000 at 24.0, as a phone's copy did before. (A copy fitted
+on its own at that size would do better than a cut: not built.)
+- **Tried and dropped:** a budget of two million (the fit became all haze, and 3 blobs were left at the settle;
+  whatever the budget, 450,000 to 500,000 of the room's blobs are solid), and telling gsplat's MCMC to count blobs
+  under 0.02 opaque as dead (it moved four in ten of them every hundred steps, and the fit's loss doubled).
+- **If a fit does become all haze,** the settle drops at most three in four of its blobs as faint: the faintest.
+
+Its quality is of the file's blobs as the viewer draws them from where each held-back frame was taken: 24 to 25 dB for
+the room, whose first fit drew them at 18.
 
 **Seen from outside.** A room's splat is hidden by its own walls from anywhere the walk didn't go. So after the fit
 each blob is checked against every frame for whether it was really seen (drawn, and not behind what the frame sees
@@ -3326,13 +3343,25 @@ where it was seen from. The same pass drops blobs under 3 frames saw, and small 
 or in a mirror, as a lit room's windows are at night) and what only a few frames caught is a litter of dark smears
 round the room. Those blobs (over 1.2 m, on the plan, from where any frame was taken, or seen by under a quarter of the
 frames the median blob was) are marked in the file too (the next bit of opacity), and the viewer fades them out as the
-view leaves the walk: by how far it is from the nearest frame's place, over 1.2 to 2.2 m (`outsideOf()`). From within
+view leaves the walk: by how far it is from the nearest frame's place, over 1.2 to 2.2 m (`OUTSIDE_M`). From within
 the walk they're all drawn. Only where nine in ten of the blobs are within that 1.2 m, as a room's are: a walk outdoors
 has no outskirts, and is drawn whole from anywhere.
 
+**Right by the view.** What's next to the view is a smear across it: a curtain it has backed into, a lampshade, a wall
+it's turning through. So blobs fade out within a bubble round the view: from 35 cm to 15 where it's on the walk, whose
+frames saw what was near them, widening to 80 cm to 30 as it leaves the walk (0.4 to 0.9 m from the nearest frame's
+place), from where nobody saw what's near (`splat.NEAR`, `OFF_WALK`; the page's `NEAR_M`, `OFF_WALK_M`). The fit's
+quality counts the bubble as the page draws it on the walk.
+- **Tried and dropped (Dec 23, 2026):** leaving a one-sided blob out from further round (from over 90 or 60 degrees off
+  where it was seen from, for 117), and a needle lying along where it was seen from, from anywhere else. Neither
+  changed the streaks there are from where nobody stood (behind the room's tree), which are of blobs seen from all
+  round and of floor nobody saw, and the tighter of them cost 0.2 dB on the held-back frames.
+
 **Moving round it.** With no mesh to find a spot on, a double-click (and a scroll's zoom to the pointer) finds it among
 the blobs themselves: the page reads the file a second time for where they are, and follows the pointer's ray through
-them, front to back, to where what's behind is half hidden (`splatUnder()`), skipping those seen from behind. The view
+them, front to back, to where what's behind is half hidden (`splatUnder()`), skipping those seen from behind. A
+double-click turns the view to the spot from where it is, to be turned about it from there: a mesh's view moves over
+instead, by as far as the spot is from where it looked, which in a room put it in a wall or a curtain. The view
 opens where the sharp frame that saw the most was, looking where it looked (the record's `view`), and *Walk through*
 takes it along the whole walk, smoothed, at a walk's pace (`scene-cameras.json`: where each frame was): the splat is
 sharpest from where it was seen, and whoever walked it could walk there.

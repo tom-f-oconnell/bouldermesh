@@ -881,16 +881,27 @@ def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, 
 
 # ---- a walk's own fit: its frames placed by their own features (walksfm.py), then fitted as 3DGS usually is -----------
 CAMERAS_FILE = "scene-cameras.json"     # where a walk's frames were, as fit_walk() placed them
-WALK_VERSION = 1        # raised when a capture of the scenery alone would come out otherwise: older ones are fitted again
+WALK_VERSION = 2        # raised when a capture of the scenery alone would come out otherwise: older ones are fitted again
 WALK_SIDE = 1600        # its frames are fitted at most this many pixels across
 WALK_STEPS = (7000, 30_000)     # at least and at most: 30 a frame fitted, between them
 WALK_SPLATS = 1_000_000         # about 32 MB
 WALK_BLUR = {"from_px": 3.0, "coarse": True}    # BLUR, as a walk's own fit has it unless its task says: a frame smeared over 3 px
                                 # is compared only as finely as it shows, so that it doesn't smear what sharper ones show
-WALK_SMALL = 400_000            # its copy for phones (SMALL_FILE): it's all there is to see, so more than a rock's surroundings get
+WALK_SMALL = 600_000            # its copy for phones (SMALL_FILE): it's all there is to see, so more than a rock's surroundings get.
+                                # The most visible of what REFILL split leave holes where the rest were: of a room's 826,000,
+                                # 400,000 drew its held-back frames at 22.4 dB, 600,000 at 24.0 (as 400,000 of an unsplit fit's
+                                # 426,000 did), all of them at 24.6
 SSIM_SHARE = 0.2        # of what the fit goes by: how unlike in structure what's drawn and the frame are (1 - SSIM), beside
                         # how far apart their colours
-SETTLE = (0.8, 0.05)    # from this share of its steps on, the fit is of the blobs it will keep alone: those fainter than this, and
+WALK_DEBUG = False      # more of each thousandth step in the log: how faint, wide and long its blobs are
+REFILL = (4, 0.4, 0.5, 2000, WALK_SPLATS)   # what the haze dropped at SETTLE leaves of the budget goes to where detail is missing, as
+                        # 3D Gaussian splatting's own densification finds it: in this many rounds (0: none), over this share (the
+                        # third) of the steps left, each splits in two at most this share (the second) of the blobs, those whose
+                        # places on the frames the fit pulls at hardest (the summed size of each pixel's pull, AbsGS's), counted
+                        # over the steps since the last round (before the first, this many: the fourth), up to this many blobs
+                        # in all (the fifth). A room's held-back frames: 24.6 dB for 23.7, a tree's needles sharper close up,
+                        # and twice the blobs kept (826,000, 26 MB)
+SETTLE = (0.7, 0.05)    # from this share of its steps on, the fit is of the blobs it will keep alone: those fainter than this, and
                         # the rest it would drop in the end, go there and then, and what's left is fitted on without them. A fit
                         # leans on a haze of faint blobs otherwise (four in ten of a room's were under 0.02), that the file
                         # then lacks, and that drifts apart into mist from anywhere no frame was taken
@@ -912,6 +923,11 @@ OUTSKIRTS = (1.2, 0.9, 0.25)    # a walk that has this share (the second) of its
                         # under this share (the third) of the frames that saw the median blob saw (its corners, and what a
                         # frame or two caught in passing), are marked in the file (write()'s far) for the viewer to leave out
                         # from outside the walk, where they're a litter of dark smears round the room
+NEAR = ((0.15, 0.35), (0.3, 0.8))       # what's right by a view is a smear across it (a curtain it has backed into, a lampshade): the
+                        # viewer fades a blob out as the view nears it, from the second distance (m) to the first: the first
+                        # pair where the view is on the walk, whose frames saw what was near them; the second where it's
+OFF_WALK = (0.4, 0.9)   # this far (the second) or more from the nearest frame's place; between the two, between (bubble()).
+                        # The page's NEAR_M and OFF_WALK_M
 BY_CAMERA = 0.1         # one nearer than this (m) to where a frame was taken is a smear on its lens: nobody holds a phone that
                         # near anything (the 0.1 of the radius that fit_views() drops would take the furniture a room's walk passes)
 
@@ -1055,11 +1071,19 @@ def sides(seen, dirs, front, quats, scales):
     return torch.where(one, octa(side), torch.full_like(seen, -1, dtype=torch.long))
 
 
-def shown(means, quats, scales, facing, eye, far=None, outside: float = 0.0):
+def bubble(off_m: float = 0.0) -> tuple[float, float]:
+    """The bubble round a view within which blobs fade out (NEAR): from..to in metres, by how far the view is from the
+    nearest of the walk's frames' places (OFF_WALK)."""
+    t = min(1.0, max(0.0, (off_m - OFF_WALK[0]) / (OFF_WALK[1] - OFF_WALK[0])))
+    t = t * t * (3 - 2 * t)
+    return NEAR[0][0] + (NEAR[1][0] - NEAR[0][0]) * t, NEAR[0][1] + (NEAR[1][1] - NEAR[0][1]) * t
+
+
+def shown(means, quats, scales, facing, eye, far=None, outside: float = 0.0, near: tuple[float, float] | None = None):
     """How much of each blob a viewer at eye is shown (0 to 1), by sides()'s facing, as the page's shader has it
-    (splatFacing() in index.html): a one-sided blob fades out from behind; and one of the walk's outskirts (far, as
-    write() has it) by how far outside the walk the viewer is (outside, 0 to 1). For drawing a splat here as the viewer
-    would."""
+    (splatFacing() in index.html): a one-sided blob fades out from behind; one of the walk's outskirts (far, as write()
+    has it) by how far outside the walk the viewer is (outside, 0 to 1); and one right by the viewer, within near (a
+    bubble()), by how near. For drawing a splat here as the viewer would."""
     import torch
     thin, flat = thin_axes(quats, scales)
     side = unocta(facing.clamp(min=0))
@@ -1067,6 +1091,9 @@ def shown(means, quats, scales, facing, eye, far=None, outside: float = 0.0):
     own = thin * torch.where((thin * side).sum(dim=1) < 0, -1.0, 1.0)[:, None]
     t = torch.where(flat, ((own * to_eye).sum(dim=1) + 0.16) / 0.16, ((side * to_eye).sum(dim=1) + 0.53) / 0.16).clamp(0, 1)
     t = torch.where(facing >= 0, t * t * (3 - 2 * t), torch.ones_like(t))
+    if near:
+        n = (((eye[None] - means).norm(dim=1) - near[0]) / (near[1] - near[0])).clamp(0, 1)
+        t = t * n * n * (3 - 2 * n)
     return t if far is None or not outside else t * torch.where(far, 1.0 - outside, 1.0)
 
 
@@ -1138,8 +1165,9 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
 
     The last part of it (SETTLE) is of the blobs it keeps alone: by which blobs the frames really saw (walk_keep()), one
     seen by under MIN_VIEWS, faint, huge, right by a camera, or a speck alone in the air is dropped there, and the rest
-    are fitted on without them, so that the file is what was fitted. In the end the same again (the few that have
-    become so since), and a blob only ever seen from one side (sides()) is marked so in the file (write()'s facing),
+    are fitted on without them, so that the file is what was fitted. What that frees of the budget goes to where the
+    frames ask for more detail (REFILL): the blobs pulled at hardest are split in two, in rounds. In the end the same
+    dropping again (the few that have become so since), and a blob only ever seen from one side (sides()) is marked so in the file (write()'s facing),
     for the viewer to leave it out from behind, so that a room's walls and ceiling don't hide it from outside. The
     record's "view" is where a visitor starts: the sharp frame that saw the most; its "quality", how the file draws the
     frames held back, as the viewer shows it from where each was taken.
@@ -1151,7 +1179,7 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
     import torch
     from gsplat import rasterization
     from gsplat.strategy import MCMCStrategy
-    from gsplat.strategy.ops import remove
+    from gsplat.strategy.ops import remove, split
     import walksfm
     t0, dev = time.time(), "cuda"
     F = torch.nn.functional
@@ -1218,25 +1246,59 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
         return rasterization(params["means"], params["quats"], torch.exp(params["scales"]), torch.sigmoid(params["opacities"]),
                              torch.sigmoid(params["colors"]), vm[None], K[None], W, H, packed=False, **kw)
 
+    def refill() -> int:
+        """Splits the blobs the fit pulls at hardest in two (pull, pulls), as many as REFILL allows and the budget has
+        room for; how many."""
+        nonlocal pull, pulls
+        n_now = len(params["means"])
+        n = min(int(REFILL[1] * n_now), REFILL[4] - n_now)
+        if n > 0 and pull is not None and len(pull) == n_now:
+            mean = torch.where(pulls >= MIN_VIEWS, pull / pulls.clamp(min=1), torch.zeros_like(pull))
+            n = min(n, int((mean > 0).sum()))
+            if n > 0:
+                mask = torch.zeros(n_now, dtype=torch.bool, device=dev)
+                mask[mean.topk(n).indices] = True
+                split(params, optimizers, {}, mask, revised_opacity=True)
+        else:
+            n = 0
+        pull = pulls = None
+        return n
+
     rng = np.random.default_rng(0)
     upto = np.cumsum(weights[train])
     cams = torch.tensor(centres, dtype=torch.float32, device=dev)
-    total, settled = 0, {}
+    total, settled, split_n = 0, {}, 0
+    rounds = {settle_at + int(k * (steps - settle_at) * REFILL[2] / REFILL[0]) for k in range(REFILL[0])}
+    pull = pulls = None         # how hard the fit pulls at each blob's place on the frames that see it (summed), and how many did
     for step in range(steps):
         if step == settle_at:       # from here on, only what will be kept
             with torch.no_grad():
                 now = (params["means"], F.normalize(params["quats"], dim=1), torch.exp(params["scales"]), torch.sigmoid(params["opacities"]),
                        torch.sigmoid(params["colors"]))
-                keep, settled, _ = walk_keep(now, vms[train], K, (W, H), cams, radius, SETTLE[1])
+                # the fainter than SETTLE's go, but never more than three in four: a fit that has become all haze keeps its best
+                faint = min(SETTLE[1], float(torch.quantile(now[3][::max(1, len(now[3]) // 500_000)], 0.75)))
+                keep, settled, _ = walk_keep(now, vms[train], K, (W, H), cams, radius, faint)
             total = len(keep)
             remove(params, optimizers, {}, ~keep)
+            if pull is not None and len(pull) == total:
+                pull, pulls = pull[keep], pulls[keep]
             del now, keep
             torch.cuda.empty_cache()
-            log(f"splat: step {step} of {steps}: {len(params['means'])} of {total} blobs kept, and fitted on without the rest")
+            log(f"splat: step {step} of {steps}: {len(params['means'])} of {total} blobs kept, and fitted on without the rest"
+                + (f" (the fainter than {faint:.3f}: most were under {SETTLE[1]})" if faint < SETTLE[1] else ""))
+        if step in rounds:      # the budget the haze had goes to where detail is missing
+            with torch.no_grad():
+                got = refill()
+            split_n += got
+            if got:
+                log(f"splat: step {step} of {steps}: {got} blobs split in two where the frames ask for more, {len(params['means'])} now")
         settling = step >= settle_at
+        tracking = bool(rounds) and settle_at - REFILL[3] <= step < max(rounds)
         i = train[min(int(np.searchsorted(upto, rng.random() * upto[-1], side="right")), len(train) - 1)]
         gt, m = image(i)
-        colors, alphas, info = render(vms[i])
+        colors, alphas, info = render(vms[i], absgrad=True) if tracking else render(vms[i])
+        if tracking:
+            info["means2d"].retain_grad()
         rgb = colors[0] + (1 - alphas[0]) * torch.rand(3, device=dev)     # a random background: only what the frames show becomes opaque
         rgb = rgb @ (eye3 + looks[i, :, :3]).T + looks[i, :, 3]
         if squares[i] > 1:      # a smeared one, compared only as finely as it shows, if asked
@@ -1246,9 +1308,21 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
             loss = (1 - SSIM_SHARE) * (torch.abs(rgb - gt) * m).sum() / (m.sum() * 3 + 1) + SSIM_SHARE * (1 - ssim(rgb * m, gt * m, window))
         sc = torch.exp(params["scales"])
         # MCMC's own: nothing opaque or big without cause. Once settling, what's kept may be as opaque as it takes
-        loss = loss + (0.0 if settling else 0.01 * torch.sigmoid(params["opacities"]).mean()) + 0.01 * sc.mean()
-        loss = loss + NEEDLE[1] * (sc.max(dim=1).values / sc.median(dim=1).values.clamp(min=1e-9) - NEEDLE[0]).clamp(min=0).mean()
+        parts = {"the frame": loss, "opacity": 0.0 if settling else 0.01 * torch.sigmoid(params["opacities"]).mean(), "size": 0.01 * sc.mean(),
+                 "needles": NEEDLE[1] * (sc.max(dim=1).values / sc.median(dim=1).values.clamp(min=1e-9) - NEEDLE[0]).clamp(min=0).mean()}
+        loss = sum(parts.values())
         loss.backward()
+        if tracking:
+            with torch.no_grad():
+                g = info["means2d"].absgrad[0].norm(dim=-1)
+                vis = (info["radii"][0] > 0).reshape(len(g), -1).all(dim=1)
+                if pull is None or len(pull) > len(g):
+                    pull, pulls = torch.zeros_like(g), torch.zeros_like(g)
+                elif len(pull) < len(g):        # MCMC's new blobs come last
+                    pad = torch.zeros(len(g) - len(pull), device=dev)
+                    pull, pulls = torch.cat([pull, pad]), torch.cat([pulls, pad])
+                pull[vis] += g[vis]
+                pulls[vis] += 1
         if not settling:
             strategy.step_post_backward(params, optimizers, state, step, info, lr=sched.get_last_lr()[0])
         for opt in [*optimizers.values(), look_opt]:
@@ -1256,7 +1330,15 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
             opt.zero_grad(set_to_none=True)
         sched.step()
         if step % 1000 == 0 or step == steps - 1:
-            log(f"splat: step {step + 1} of {steps}, {len(params['means'])} blobs, loss {loss.item():.4f}")
+            log(f"splat: step {step + 1} of {steps}, {len(params['means'])} blobs, loss {loss.item():.4f} ("
+                + ", ".join(f"{k} {float(v.detach() if torch.is_tensor(v) else v):.4f}" for k, v in parts.items()) + ")")
+            if WALK_DEBUG:
+                with torch.no_grad():
+                    o, w = torch.sigmoid(params["opacities"]), sc.max(dim=1).values
+                    r = w / sc.median(dim=1).values.clamp(min=1e-9)
+                    log(f"splat:   opacity median {float(o.median()):.4f}, {float((o < 0.005).float().mean()):.3f} under 0.005, {float((o < 0.05).float().mean()):.3f} under 0.05; "
+                        f"widest median {float(w.median()):.4f} m, max {float(w.max()):.2f} m; ratio median {float(r.median()):.1f}, {float((r > 6).float().mean()):.3f} over 6, "
+                        f"{float((r > 100).float().mean()):.4f} over 100, max {float(r.max()):.0f}; nan {int(torch.isnan(params['means']).any(dim=1).sum())}")
     fitted = time.time()
 
     for p in params.values():
@@ -1283,13 +1365,13 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
             far |= seen < OUTSKIRTS[2] * float(seen[order].float().median())
         args = [x[order].cpu().numpy() for x in (means, scales, quats, colors, opacity, facing, far)]
         # scored on the frames held back, as the file's blobs draw them from where each was taken (one-sided blobs left
-        # out from behind, as the viewer has them), each in its own light: the colours drawn are fitted to the frame's as
+        # out from behind and those right by the view faded, as the viewer has them), each in its own light: the colours drawn are fitted to the frame's as
         # a whole (as the fit learns each of its frames' "looks"), in one go. They aren't lined up first as score_held()
         # does: they were placed along with the rest
         kept, scores = tuple(x[order] for x in blobs), {}
         for i in held:
             gt, m = image(i)
-            faced = kept[3] * shown(kept[0], kept[1], kept[2], facing[order], cams[i])
+            faced = kept[3] * shown(kept[0], kept[1], kept[2], facing[order], cams[i], near=bubble())
             drawn, alphas, _ = rasterization(kept[0], kept[1], kept[2], faced, kept[4], vms[i][None], K[None], W, H, packed=False)
             rgb = drawn[0] + (1 - alphas[0]) * 0.5
             x = torch.cat([rgb, torch.ones_like(rgb[..., :1])], dim=-1)
@@ -1317,8 +1399,10 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
          "down": [round(float(x), 4) for x in data["viewmats"][i][1][:3]], **({"blur_px": round(float(v["blur_px"]), 1)} if isinstance(v.get("blur_px"), (int, float)) else {})}
         for i, v in enumerate(views)]}))
     stats = placed["stats"]
-    record = {"splats": len(order), "dropped": total - len(order), "left_out": left, "photos": n, "steps": steps, "seconds": round(time.time() - t0),
+    record = {"splats": len(order), "dropped": total + split_n - len(order), "left_out": left, "photos": n, "steps": steps, "seconds": round(time.time() - t0),
               "fit_seconds": round(fitted - t0 - stats["seconds"]), "created": time.time(), "centre": [float(x) for x in centre], "radius": radius,
+              "gpu_mb": round(torch.cuda.max_memory_allocated() / 2 ** 20),      # the most of the GPU's memory it held: what a machine needs for one like it
+              "split": split_n,      # blobs split in two after the settle, where detail was missing (REFILL)
               "small": min(len(order), WALK_SMALL), "size": [W, H], "sources": "capture", "ties": task.get("ties"), "frames": task.get("frames"),
               "splat_only": True, "subject": task.get("subject"), "spell": task.get("spell"), "level": task.get("level"), "blinks": task.get("blinks"),
               "facing": {"one_sided": int((args[5] >= 0).sum()), "far": int(args[6].sum())}, "view": view_,
@@ -1338,7 +1422,8 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
             log(f"splat: the panorama failed: {type(e).__name__}: {e}")
     record.update(rock=None, fit_version=FIT_VERSION, walk_version=WALK_VERSION)
     (out_dir / RECORD).write_text(json.dumps(record))
-    log(f"splat: {record['splats']} blobs kept of {total} ({left['unseen']} seen by under {MIN_VIEWS} frames, {left['faint']} faint, {left['by_camera']} by a camera, "
+    log(f"splat: {record['splats']} blobs kept of {total}" + (f" and the {split_n} split from them since" if split_n else "")
+        + f" ({left['unseen']} seen by under {MIN_VIEWS} frames, {left['faint']} faint, {left['by_camera']} by a camera, "
         f"{left['huge']} huge, {left['specks']} specks in the air), {record['facing']['one_sided']} of them only seen from one side, "
         f"{record['facing']['far']} of its outskirts; in {record['seconds']} s")
     return record

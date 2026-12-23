@@ -2708,7 +2708,8 @@ function shownObjects(roots){
 // A blob only ever seen from one side (its facing, as splatFacing() below reads it from its colour's lowest bits) isn't
 // drawn from behind, so isn't hit from there either: side holds the way each such blob faces (its own thin axis if it's
 // flat, else where it was seen from), and edge how far round behind it the view may go (2: any way, a blob with no side).
-// Nor is one of the walk's outskirts (far, where the file marks them) from outside the walk, as far as it's faded there.
+// Nor is one of the walk's outskirts (far, where the file marks them) from outside the walk, as far as it's faded there,
+// nor one right by the view (splatFacing()'s near).
 let splatCloud = null;     // {id, n, pos, rad, alpha, side, edge, far}
 async function readSplatCloud(id, url, facing, marked){
   try {
@@ -2753,7 +2754,7 @@ function splatUnder(ev){
   const inv = new THREE.Matrix4().copy(v.matrixWorld).invert(), unit = v.matrixWorld.getMaxScaleOnAxis();
   const o = raycaster.ray.origin.clone().applyMatrix4(inv), d = raycaster.ray.direction.clone().transformDirection(inv);
   const { n, pos, rad, alpha, side, edge, far } = c, ox = o.x, oy = o.y, oz = o.z, dx = d.x, dy = d.y, dz = d.z, least = .03 / unit;
-  const within = far ? 1 - (splat?.facing?.uniforms.outside.value || 0) : 1;
+  const within = far ? 1 - (splat?.facing?.uniforms.outside.value || 0) : 1, near = splat?.facing?.uniforms.near.value;
   const ts = [], as = [];
   for (let i = 0, j = 0; i < n; i++, j += 3) {
     const x = pos[j] - ox, y = pos[j + 1] - oy, z = pos[j + 2] - oz, t = x * dx + y * dy + z * dz;
@@ -2761,7 +2762,7 @@ function splatUnder(ev){
     const s2 = rad[i] * rad[i], l2 = x * x + y * y + z * z, d2 = l2 - t * t;
     if (d2 > 9 * s2) continue;
     if (edge[i] < 1 && -(side[j] * x + side[j + 1] * y + side[j + 2] * z) < edge[i] * Math.sqrt(l2)) continue;     // seen from behind: not drawn
-    const a = alpha[i] * (far?.[i] ? within : 1) * Math.exp(-d2 / (2 * s2));
+    const a = alpha[i] * (far?.[i] ? within : 1) * (near?.y > 0 ? THREE.MathUtils.smoothstep(Math.sqrt(l2), near.x, near.y) : 1) * Math.exp(-d2 / (2 * s2));
     if (a > .02) { ts.push(t); as.push(a); }
   }
   const order = ts.map((_, k) => k).sort((p, q) => ts[p] - ts[q]);
@@ -3093,7 +3094,10 @@ renderer.domElement.addEventListener('dblclick', ev => {
   if (!hit) return;
   if (hit.object.userData.terrain && seeThroughOn)      // a mesh behind the ground there: that, and the ground goes see-through
     hit = surfaceUnder(ev, false, [current, nearby?.group]) || hit;
-  camera.position.add(hit.point.clone().sub(controls.target));
+  // A mesh is looked at from outside: the view moves over, by as far as the spot is from where it looked. A splat alone is
+  // looked at from within what it shows (a room), where moving over by that would put the view in a wall or a curtain: it
+  // stays where it is and turns to the spot, to be turned about it from there
+  if (!current.userData.splatAlone) camera.position.add(hit.point.clone().sub(controls.target));
   controls.target.copy(hit.point);
   // a spot on a mesh to look at (the one in view, or one nearby): what comes in front of it is see-through
   xrayPicked = !!(hit.object.userData.model || hit.object.userData.nearby);
@@ -3192,14 +3196,14 @@ function walkOf(of){
     .then(rec => (rec.frames || []).filter(x => x.eye?.length === 3 && x.ahead?.length === 3));
   return of.walk;
 }
-// How far outside the walk a view from e (in the splat's own coordinates) is, 0 to 1, by the nearest of its frames' places
-function outsideOf(e, eyes){
+// How far a view from e (in the splat's own coordinates) is from the nearest of the walk's frames' places
+function offWalk(e, eyes){
   let least = Infinity;
   for (let i = 0; i < eyes.length; i += 3) {
     const x = eyes[i] - e.x, y = eyes[i + 1] - e.y, z = eyes[i + 2] - e.z, d = x * x + y * y + z * z;
     if (d < least) least = d;
   }
-  return THREE.MathUtils.smoothstep(Math.sqrt(least), OUTSIDE_M[0], OUTSIDE_M[1]);
+  return Math.sqrt(least);
 }
 async function startTour(){
   const id = shownMesh, of = splat;
@@ -3290,7 +3294,11 @@ function frame(now){
   if (splat?.viewer && current) splat.viewer.matrix.copy(current.matrixWorld);   // the splat is in the mesh's own frame
   if (splat?.facing && current) {
     const e = splat.facing.uniforms.eyeLocal.value.copy(camera.position).applyMatrix4(new THREE.Matrix4().copy(current.matrixWorld).invert());
-    if (splat.eyes) splat.facing.uniforms.outside.value = outsideOf(e, splat.eyes);
+    if (splat.eyes) {
+      const off = offWalk(e, splat.eyes), wide = THREE.MathUtils.smoothstep(off, OFF_WALK_M[0], OFF_WALK_M[1]);
+      if (splat.far) splat.facing.uniforms.outside.value = THREE.MathUtils.smoothstep(off, OUTSIDE_M[0], OUTSIDE_M[1]);
+      splat.facing.uniforms.near.value.set(THREE.MathUtils.lerp(NEAR_M[0][0], NEAR_M[1][0], wide), THREE.MathUtils.lerp(NEAR_M[0][1], NEAR_M[1][1], wide));
+    }
   }
   if (bowlMesh.visible && current) bowlFit();   // and so is its backdrop
   const near = THREE.MathUtils.clamp(camera.position.distanceTo(controls.target) / 50, 1e-4, .01);   // so a close surface isn't clipped
@@ -5631,15 +5639,24 @@ function splatBehind(m, id){
 // through a door or a window, or in a mirror, which from outside the room is a litter of smears round it). Those are
 // drawn only from within the walk: they fade as the view leaves it (outside, by how far the view is from the nearest
 // frame's place, OUTSIDE_M), so that from outside there's the room alone.
-const OUTSIDE_M = [1.2, 2.2];
+// And what's right by the view is a smear across it: a curtain the view has backed into, a wall it's turning through, a
+// lampshade. Blobs fade out as the view nears them, within a bubble round it: a small one where the view is on the walk
+// (NEAR_M's first from..to, in metres: its frames saw what was near them), widening to its second as the view leaves the
+// walk (by OFF_WALK_M from the nearest frame's place), where nobody saw what's near from there. splat.py's NEAR and
+// OFF_WALK are the same, for its scoring of a fit. (So far off the walk nothing is looked at from under 0.3 m: a narrower
+// bubble there left the smears in a room's corners.)
+const OUTSIDE_M = [1.2, 2.2], NEAR_M = [[.15, .35], [.3, .8]], OFF_WALK_M = [.4, .9];
 const SPLAT_COV_AT = 'mat3 J;';     // in GaussianSplats3D's vertex shader (0.4.7), once the blob's covariance, Vrk, is known
 function splatFacing(m){
   const mat = m?.material;
   if (!mat?.vertexShader.includes(SPLAT_COV_AT) || !mat.vertexShader.includes(SPLAT_AT)) throw new Error("its walls can't be seen through from behind");
-  Object.assign(mat.uniforms, { eyeLocal: { value: new THREE.Vector3() }, facingOn: { value: 1 }, outside: { value: 0 } });
-  mat.vertexShader = mat.vertexShader.replace('void main', 'uniform vec3 eyeLocal; uniform float facingOn; uniform float outside;\nvoid main')
+  Object.assign(mat.uniforms, { eyeLocal: { value: new THREE.Vector3() }, facingOn: { value: 1 }, outside: { value: 0 }, near: { value: new THREE.Vector2() } });
+  mat.vertexShader = mat.vertexShader.replace('void main', 'uniform vec3 eyeLocal; uniform float facingOn; uniform float outside; uniform vec2 near;\nvoid main')
     .replace(SPLAT_COV_AT, `
       { uint by = sampledCenterColor.r;      // its colour as stored: red, green, blue and opacity, a byte each from the lowest
+        if (near.y > 0.0) {      // right by the view: not drawn
+          vColor.a *= smoothstep(near.x, near.y, distance(eyeLocal, splatCenter));
+          if (vColor.a < 0.01) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; } }
         if (outside > 0.0 && ((by >> 25) & 1u) == 1u) {      // of the walk's outskirts: not from outside it
           vColor.a *= 1.0 - outside;
           if (vColor.a < 0.01) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; } }
@@ -5700,7 +5717,8 @@ async function loadSplat(){
       readSplatCloud(id, url, !!so.facing, !!so.far);
       showWalkButton();
       if (so.facing) try { mine.facing = splatFacing(viewer.splatMesh || viewer.viewer?.splatMesh); } catch (e) { viewNote(`Showing its walls from behind too: ${e.message || e}.`); }
-      if (mine.facing && so.far && so.walk) walkOf(mine).then(f => { mine.eyes = new Float32Array(f.flatMap(x => x.eye)); woke(); }, () => { mine.walk = null; });
+      mine.far = !!so.far;     // whether its file marks outskirts: in one that doesn't, that bit is of a blob's opacity
+      if (mine.facing && so.walk) walkOf(mine).then(f => { mine.eyes = new Float32Array(f.flatMap(x => x.eye)); woke(); }, () => { mine.walk = null; });
     }
     applySplatTune();
     viewer.visible = true;
