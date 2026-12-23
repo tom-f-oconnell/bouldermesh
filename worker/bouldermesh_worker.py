@@ -18,7 +18,8 @@ Jobs' photos and results, and the models they download, go there too, or under -
 checks there's room for a couple of climbs there, and for the image in Docker's storage, before starting either, and
 stops saying what's short rather than filling a disk partway through a job. For an image, only the layers that the
 images it pulled before don't already hold count: a server's next build mostly differs by a few MB. Each job's folder
-is deleted after it, and an image it pulled once it pulls a newer one.
+is deleted after it, and an image it pulled once it pulls a newer one. A job's folder left by a run that was killed, or
+whose computer went off, is deleted as the script next starts, once it's a week old.
 Stop it with Ctrl-C: the climb it was on goes back to the server, for this or another machine.
 
 It keeps a record of its time in usage.jsonl in ~/.bouldermesh-worker (each job, and each change between working, waiting
@@ -1655,6 +1656,27 @@ class Worker:
                     "stay where they are)")
         return why
 
+    def clear_left(self) -> None:
+        """Delete jobs' folders that a run of this script left behind: each job's goes as the job ends (do()), so a
+        run killed mid-job, or whose computer went off, left its job's for good, GBs of it. Those named as a job's
+        that nothing has put a file in or taken one from for LEFT_DAYS, which no job lasts: another copy of this
+        script given the same --data may have a job in a newer one."""
+        cut = time.time() - LEFT_DAYS * 86400
+        try:
+            kids = [d for d in (self.home / "jobs").iterdir() if JOB_ID.fullmatch(d.name) and d.is_dir() and not d.is_symlink()]
+        except OSError:
+            return
+        for d in kids:
+            try:
+                newest = max(p.lstat().st_mtime for p in (d, *d.iterdir()))
+            except OSError:
+                continue
+            if newest < cut:
+                size = tree_size(d)
+                shutil.rmtree(d, ignore_errors=True)
+                log(f"deleted job {d.name}'s folder ({size / GB:.1f} GB), left {(time.time() - newest) / 86400:.0f} days ago by a "
+                    "run of this script that stopped before it could")
+
     def layers_here(self) -> dict[str, int]:
         """The layers ({digest: compressed bytes}) of the images this script pulled before that are still here, which
         Docker neither downloads nor unpacks again for another image that has them. Each image's are kept as it's
@@ -2305,6 +2327,8 @@ class Worker:
 
     def run(self) -> None:
         client = self.client()
+        if not self.args.check:
+            self.clear_left()
         short = self.data_room()
         if self.args.check:
             for attempt in range(2):
@@ -2471,6 +2495,7 @@ def have_image(image: str) -> bool:
 IMAGE_LEAST_GB = 1.0        # the least room asked of Docker's storage for an image, however little of it isn't here yet
 LAYERS_FILE = "layers.json"     # beside pulled.json: each image this script pulled and still has, with its layers
 WHY_MAX = 600               # the most said to the server of why a job was given back, or why this script stopped
+LEFT_DAYS = 7               # a job's folder untouched this long was left by a run that died (clear_left()): no job lasts it
 
 
 def image_layers(image: str) -> dict[str, int] | None:

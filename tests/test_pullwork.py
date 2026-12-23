@@ -1310,8 +1310,19 @@ denv = {**ENV, "FAKE_GPU": str(gpu_file), "FAKE_GPU_INFO": "NVIDIA GeForce RTX 2
 (TMP / "gbox" / "holiday").mkdir(exist_ok=True)     # its owner's, beside the script's own (as --data on a shared disk has)
 (TMP / "gbox" / "holiday" / "film.bin").write_bytes(b"\0" * (12 * 2**20))
 gpu_file.write_text("[N/A], 800, 8192")     # a card whose utilization nvidia-smi can't give: its memory still read
+then = time.time() - 8 * 86400      # a job's folder left by a run that died goes as the script starts, once it's a week old
+left, fresh, other = (TMP / "gbox" / "jobs" / n for n in ("0123456789ab", "ba9876543210", "notes"))
+for d in (left, fresh, other):
+    (d / "job").mkdir(parents=True)
+    (d / "job" / "photo.jpg").write_bytes(b"x" * 1000)
+for p in (left / "job", left, other / "job", other):
+    os.utime(p, (then, then))
 r = subprocess.run([sys.executable, str(SCRIPT), "--server", URL, "--token", box["token"], "--home", str(TMP / "gbox"), "--once",
                     "--gpu", "all"], env=denv, capture_output=True, text=True, timeout=120)
+assert not left.exists() and fresh.exists() and other.exists(), "only a folder named as a job's, and a week untouched"
+assert "deleted job 0123456789ab's folder (0.0 GB), left 8 days ago by a run of this script that stopped before it could" in r.stdout, r.stdout
+shutil.rmtree(fresh)
+shutil.rmtree(other)
 assert "GPU, as nvidia-smi has it: NVIDIA GeForce RTX 2070, 8.0 GB, driver 550.54, CUDA 12.4" in r.stdout, r.stdout
 assert "the server asked for this machine's diagnostics: sent" in r.stdout, r.stdout
 d = board.diagnostics_of(box["id"])

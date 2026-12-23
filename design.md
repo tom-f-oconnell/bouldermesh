@@ -1145,10 +1145,14 @@ written, so its free room is inferred, not seen.
   the same otherwise.
 - **It's in trouble until it finishes a job**: on its row, on the phone once (and daily while it lasts, and when it's
   over), and its diagnostics asked for at that moment, as the reason scrolls out of its log's last lines within hours.
+- **Folders left behind go.** A job's folder is deleted as the job ends, so a script killed mid-job, or a computer
+  that went off, left that job's for good, up to 3 GB each: nothing cleared them. As it starts, the script deletes
+  those nothing has touched for a week (`clear_left()`), which no job lasts. Whether atlas had any isn't known;
+  diagnostics' folder sizes (`used_gb`) say, for any machine.
 
 **Not done:** the script still stops where it has no room, as it did, so a service starts it again each minute; the
-rest is what keeps that from taking a job each time. And the room it lacks isn't freed for it: deleting images or
-files on someone's computer is theirs to do.
+rest is what keeps that from taking a job each time. And beyond its own jobs' folders, the room it lacks isn't freed
+for it: deleting images or other files on someone's computer is theirs to do.
 
 ## Work in the background (`backend/background.py`)
 

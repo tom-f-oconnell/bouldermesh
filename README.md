@@ -2894,7 +2894,8 @@ machine. *Run more on* adds up to that many machines (2 by default):
   of it: its layers that the images it pulled before don't already hold, 1 GB at the least (18 GB if the registry won't
   say). The next build is mostly the same layers, so it needs room for the few MB that changed, not for all 6 GB again.
   Short of either, it gives the job back and stops, saying what's short, to the server too. Each job's folder goes when
-  it's done, and an image it pulled goes once it pulls a newer one. It shares the machine: it takes no climb while others
+  it's done, and an image it pulled goes once it pulls a newer one; a folder left by a run that was killed mid-job, or
+  whose computer went off, goes as the script next starts, once it's a week old. It shares the machine: it takes no climb while others
   keep its GPU busier than 50% (`--busy-gpu-util`; a median over 3 min, and quiet again over 5 before it carries on), or
   while less than 12 GB of memory is free (`--need-ram-gb`; also `BOULDERMESH_NEED_RAM_GB`), taking filtering, beta and
   size jobs meanwhile while 4 GB is, and only one whose GPU
