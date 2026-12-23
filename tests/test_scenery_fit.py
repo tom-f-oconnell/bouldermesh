@@ -77,6 +77,41 @@ tried = json.loads((server.PROJECTS / PID / "scenery" / server.SCENERY_TRIED).re
 assert tried["mesh"] == OTHER, tried
 assert f"for mesh {OTHER}, asked for" in (server.PROJECTS / PID / "job.log").read_text()
 
+# with settings of its own for smeared frames, which its machine is given, a restart keeps, and its score is noted with
+for bad in ({"least": 2}, {"from_px": 0}, {"soft": 1}, {"power": True}, {"coarse": 1}, "least"):
+    try:
+        server.admin_scenery_fit({"mesh": OTHER, "blur": bad})
+        raise AssertionError(f"taken: {bad}")
+    except ValueError:
+        pass
+server._scenery_busy.clear()
+got = server.admin_scenery_fit({"mesh": OTHER, "blur": {"least": 0.3, "drop_px": 30}})
+assert "least 0.3, drop_px 30" in got["result"], got
+server._sceneries.get()
+server._scenery_busy.clear()
+assert server.sceneries_left() == 1 and server._sceneries.get()[2] == PID
+WANT = {**server.splat_mod.BLUR, "least": 0.3, "drop_px": 30}
+assert server.scenery_blur(PID) == {"blur": WANT}, "kept over the restart"
+given = {}
+plain = server.MACHINES.task
+
+
+def fits(kind, files, args, label, log, **kw):
+    given.update(args)
+    (server.MESHES / OTHER / server.splat_mod.RECORD).write_text(json.dumps({"sources": "capture", "fit_version": server.splat_mod.FIT_VERSION, "photos": 40,
+        "splats": 9, "seconds": 5, "quality": {"psnr": 19.5, "held": 4}, "blur": {**args["blur"], "smeared": 7, "left_out": 2, "px_max": 41.0}}))
+    return None, back
+
+
+server.MACHINES.task = fits
+assert server.run_scenery(PID) is False
+server.MACHINES.task = plain
+(server.MESHES / OTHER / server.splat_mod.RECORD).unlink()
+assert given["blur"] == WANT, given
+row = server.splat_fits()[0]
+assert (row["mesh"], row["name"], row["psnr"], row["views"], row["asked"], row["blur"]["left_out"]) == (OTHER, "A Rock", 19.5, 40, WANT, 2), row
+assert "drawn at 19.5 dB; 7 frames smeared over 8 px (to 41), 2 left out" in (server.PROJECTS / PID / "job.log").read_text()
+
 # once done (the worker's thread), it's forgotten: the next is for the mesh its project shows again, at its own priority
 server._sceneries.put((0, 0, PID))
 server.threading.Thread(target=server.scenery_worker, daemon=True).start()

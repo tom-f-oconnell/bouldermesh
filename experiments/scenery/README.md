@@ -87,10 +87,36 @@ The new frames don't make the splat better (one run each). Unlike the web photos
 photos beat the backdrop on 91% of photos in the held-out wedge. The backdrop "+ frames" is worse because its 160 are
 then mostly video frames.
 
+## Should smeared frames count less? (`smeared.py`, Dec 22, 2026)
+
+Since that day the apps' walks take a frame however smeared once one is overdue. Tried on frames of one capture
+(269e810c928f, a Pixel 6), all sharp, fitted by themselves with 7,000 steps: its walk (131 frames, a median 0.5 m and 18
+degrees apart), and 240 of its photos in a row as a denser one (0.13 m apart). About 40% of those fitted were smeared in
+a line by 10 to 45 px (of 1920), either 6 in a row, as over a pan ("runs"), or here and there ("mixed"). Scored on every
+6th frame, held back sharp: PSNR in dB, one run each, about 0.2 either way being chance.
+
+| Smeared frames | Walk, runs | (those in runs) | Walk, mixed | Dense, runs | (those in runs) | Dense, mixed |
+|---|---|---|---|---|---|---|
+| None smeared at all | 19.07 | 19.11 | 19.07 | 19.00 | 18.65 | 19.00 |
+| Count as sharp ones | 18.93 | 19.18 | 18.98 | 18.91 | 18.38 | 19.08 |
+| Compared coarsely | 18.84 | 19.00 | 18.88 | 18.88 | 18.42 | 18.85 |
+| Count less (at least 0.1) | 18.46 | 18.47 | 18.18 | 18.75 | 17.70 | 18.88 |
+| Left out | 17.99 | 16.82 | 17.37 | 18.62 | 17.25 | 18.42 |
+
+- Counting them less was worse on the walk, most where only they looked. On the denser one it was worse there too, and
+  overall about as far below as chance. SSIM said much the same.
+- Counting them less only as far as sharp frames near by show the same (not kept) was no better: 18.23, 18.35, 18.88, 18.49.
+- The smear itself cost little: 0.1 dB. A splat this soft draws 8 to 16% of a held-back frame's fine detail anyway.
+- Less weight made the drawings a little crisper on the dense walk (9% of the detail, against 8%).
+
+So every fit counts them as sharp ones (`splat.BLUR`, least 1), and the admin page's *Splat fits* tries other settings on
+one capture. Real smears may do worse than these, which are straight and have sharp frames' places.
+
 ## To run
 
     python3 experiments/scenery/census.py <video> <frames dir> <out.json>
     # in the machines' image (gsplat, COLMAP, pycolmap), with the repo mounted:
     python3 experiments/scenery/heldout.py <mesh dir> <photos> <masks> <work dir> [--mode every|wedge] [--extra <dense cameras.json>]
     python3 experiments/scenery/dense.py <mesh dir> <project dir> <video> <work dir>
+    python3 experiments/scenery/smeared.py <project dir> <out dir> [--scenes runs mixed] [--only less coarse] [--seeds 2]
     python3 experiments/scenery/pans.py <mesh dir> <project dir> <work dir> [--fps 2] [--gpu]   # then pans_run.sh

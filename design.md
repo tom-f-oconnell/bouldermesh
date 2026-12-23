@@ -3275,6 +3275,12 @@ each step keeps blobs only where photos show something. Afterwards it drops blob
 the rock's box (the mesh shows the rock, and blobs over it would hide it), blobs by the cameras, and big blobs near the
 scene. Where those were, the plain sky and ground show.
 
+**Smeared frames.** A walk's frame says how much the phone's turning smeared it (blur_px), and one over 8 px is never
+held back to score the fit by. It counts in the fit as much as a sharp one: counting it less, or leaving it out, drew the
+frames held back worse on a sparse walk and no better on a dense one, as a blur of what nothing else looked at is better
+than a hole (`experiments/scenery/README.md`; the smears were made ones, so a real capture may say otherwise). `splat.BLUR` has the settings, which a job's task may change; the admin page's *Splat
+fits* fits one capture again with others, and lists each fit's score.
+
 Tried on hal's 3090 with gsplat 1.5.3 (torch 2.4.1 with CUDA 12.4, Python 3.10, in a scratch environment) on Monkey Gone
 to Heaven, whose 115 placed photos are the most of any mesh: 7,000 steps took 62 s, and kept 88,600 of 278,000 blobs
 (2.8 MB). From the framing it shows trees and nearby rock in place, with smears where only a photo or two looked.

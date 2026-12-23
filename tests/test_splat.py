@@ -297,6 +297,14 @@ with tempfile.TemporaryDirectory() as td:
         raise AssertionError("no scenery")
     except ValueError as e:
         assert "no frames" in str(e)
+    # how much less smeared frames count, as set
+    how = splat.blur_settings(None)
+    assert how == splat.BLUR and all(splat.blur_weight(px, how) == 1.0 for px in (None, 8.0, 80.0)), "as every fit has it: no less"
+    assert abs(splat.blur_weight(16.0, {**how, "from_px": 8.0, "power": 2.0, "least": 0.1}) - 0.25) < 1e-9
+    assert splat.blur_weight(80.0, {**how, "least": 0.1}) == 0.1 and splat.blur_weight(31.0, splat.blur_settings({"drop_px": 30})) == 0.0
+    assert splat.coarseness(40.0, 0.5, {**how, "coarse": False}) == 1 and splat.coarseness(40.0, 0.5, {**how, "coarse": True}) == 10
+    assert splat.coarseness(5.0, 0.5, {**how, "coarse": True}) == 1
+    assert read[0]["scale"] == 0.5 and all("blur_px" in v and v["hand"] is False for v in read)
 print("a capture's scenery placed OK")
 
 # --- the turn's frames, stitched into a panorama of what's far off -----------------------------------------------------

@@ -66,6 +66,12 @@ SCENERY_SHARE = 0.7     # of the steps, on the capture's own frames of its scene
                         # (Dec 6, 2026: 70% fitted its held-back frames 1 dB better)
 HOLD_EVERY = 8          # every this-many-th walk frame is held back from the fit, to score it by (the record's "quality"); none taken by hand
 HELD_STEPS = 200        # steps lining a held-back frame up, and its colours, on the fitted splat before it's scored
+# how much less a walk's frame smeared by the phone's turning (its blur_px, in the picture as stored) counts in the fit
+# (blur_weight()): one over from_px is drawn (from_px / its smear) ** power as often as a sharp one, but never under
+# least (1: as often, as every fit has it: less drew frames held back worse, or no better, experiments/scenery/README.md);
+# over drop_px (None: never) it's left out. "coarse": over from_px, compared with what's drawn only as finely as it shows
+# (coarseness()). A job's task.json may have others ("blur"), and its record says which it had
+BLUR = {"from_px": 8.0, "power": 2.0, "least": 1.0, "drop_px": None, "coarse": False}
 NEAR_PHOTOS = 30        # a loosely tied spell is tied again by this many of its photos taken nearest in time to its frames
 TIE_LOOSE = 0.03        # a spell tied to the mesh this far off (rms, in shares of the rock box's diagonal) is left out: the
                         # Crack's first, 1.35 off on a box 13 wide, put a ghost of the rock in its panorama
@@ -278,11 +284,47 @@ def fit(mesh_dir: Path, photos: Path, masks: Path | None, log: Log = print, step
     return fit_views(data, centres, points, centre, radius, rock_box(mesh_dir), log, steps, out or mesh_dir / FILE)
 
 
+def blur_settings(given: dict | None) -> dict:
+    """BLUR with what's given in place of its own.
+
+    Raises:
+        ValueError: something given isn't one of its settings, or can't be what it is.
+    """
+    got = {**BLUR, **(given or {})}
+    if unknown := sorted(set(got) - set(BLUR)):
+        raise ValueError(f"no such setting of smeared frames: {', '.join(unknown)} (there are {', '.join(BLUR)})")
+    number = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)  # noqa: E731
+    for k, ok, what in (("from_px", lambda x: number(x) and x > 0, "over 0"), ("power", lambda x: number(x) and 0 <= x <= 20, "0 to 20"),
+                        ("least", lambda x: number(x) and 0 <= x <= 1, "0 to 1"), ("drop_px", lambda x: x is None or number(x) and x > 0, "over 0, or none"),
+                        ("coarse", lambda x: isinstance(x, bool), "true or false")):
+        if not ok(got[k]):
+            raise ValueError(f"{k} is {what}, not {got[k]!r}")
+    return got
+
+
+def blur_weight(px: float | None, how: dict) -> float:
+    """How often a frame smeared px pixels is drawn in the fit, as a share of how often a sharp one is (how: blur_settings())."""
+    if not isinstance(px, (int, float)) or px <= how["from_px"]:
+        return 1.0
+    if how["drop_px"] is not None and px > how["drop_px"]:
+        return 0.0
+    return max(how["least"], (how["from_px"] / px) ** how["power"])
+
+
+def coarseness(px: float | None, scale: float, how: dict) -> int:
+    """How many pixels across the squares are that a frame and what's drawn of it are averaged over before they're compared
+    (1: as they are): half its smear, as fitted at `scale` of its size, for one over from_px with "coarse"."""
+    if not how["coarse"] or not isinstance(px, (int, float)) or px <= how["from_px"]:
+        return 1
+    return min(32, max(1, round(px * scale / 2)))
+
+
 def fit_views(data: list[dict], centres, points, centre, radius: float, box, log: Log = print, steps: int = 7000, out: Path | None = None,
-              extra: dict | None = None) -> dict:
+              extra: dict | None = None, blur: dict | None = None) -> dict:
     """Fit a splat to views (views()' dicts; one with "refine" has its pose refined as it goes, by a small turn and shift
     of its own) from blobs starting at points, and write it as out, with what it is in out's folder's RECORD; also
     SMALL_FILE beside it, its most visible SMALL_SPLATS. centres: where the cameras are, round which blobs are dropped.
+    blur: how smeared frames count, where not as BLUR has it.
 
     Raises:
         RuntimeError: too few views to go on.
@@ -292,6 +334,7 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
     from gsplat import rasterization
     from gsplat.strategy import DefaultStrategy
     t0, dev = time.time(), "cuda"
+    how = blur_settings(blur)
     if len(data) < MIN_VIEWS:
         raise RuntimeError(f"only {len(data)} placed photo(s) could be read: at least {MIN_VIEWS} are needed")
     log(f"splat: {len(data)} views, {steps} steps")
@@ -321,10 +364,16 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
     nudge_opt = torch.optim.Adam([{"params": [nudges], "lr": 1e-4}])
     refined = torch.tensor([bool(v.get("refine")) for v in data], device=dev)
     # every HOLD_EVERY-th walk frame held back, to score the fit by (never one taken by hand: somebody wanted what it
-    # shows); the rest drawn SCENERY_SHARE from the frames
-    walks = [i for i, v in enumerate(data) if v.get("kind") == "walk" and not v.get("hand")]
+    # shows; nor a smeared one, which no good splat would match, by BLUR's own from_px whatever `blur` says, so that a
+    # capture's fits are scored by the same frames); the rest drawn SCENERY_SHARE from the frames
+    weights = np.array([blur_weight(v.get("blur_px"), how) for v in data])
+    smeared = [i for i, v in enumerate(data) if isinstance(v.get("blur_px"), (int, float)) and v["blur_px"] > how["from_px"]]
+    walks = [i for i, v in enumerate(data) if v.get("kind") == "walk" and not v.get("hand") and not (v.get("blur_px") or 0) > BLUR["from_px"]]
     held = set(walks[HOLD_EVERY // 2::HOLD_EVERY]) if len(walks) >= 2 * HOLD_EVERY else set()
-    train = [i for i in range(len(data)) if i not in held]
+    train = [i for i in range(len(data)) if i not in held and weights[i] > 0]
+    if len(train) < MIN_VIEWS:      # all smeared: better than nothing
+        weights[:] = 1.0
+        train = [i for i in range(len(data)) if i not in held]
     frames_ = [i for i in train if data[i].get("refine")]
     photos_ = [i for i in train if not data[i].get("refine")]
     # kept as bytes, a quarter of the room: a walk's 1,000 frames would be 7 GB of the GPU's memory as floats
@@ -356,12 +405,32 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
                              torch.sigmoid(params["colors"]), nudged(i)[None], Ks[i][None], w, h,
                              packed=False, render_mode=mode)
 
+    if smeared := [i for i in smeared if i not in held]:
+        log(f"splat: {len(smeared)} of its frames smeared over {how['from_px']:g} px: {sum(1 for i in smeared if not weights[i])} left out, the rest drawn "
+            f"{min((weights[i] for i in smeared if weights[i]), default=0):.2g} to {max(weights[i] for i in smeared):.2g} times as often as a sharp one"
+            + (", and compared coarsely" if how["coarse"] else ""))
+    ups_to = {id(p): np.cumsum(weights[p]) for p in (frames_, photos_, train) if p and not (weights[p] == 1).all()}
+
     def pick() -> int:
         if frames_ and photos_:
             pool = frames_ if rng.random() < SCENERY_SHARE else photos_
         else:
             pool = train
-        return pool[int(rng.integers(len(pool)))]
+        upto = ups_to.get(id(pool))
+        if upto is None:        # all alike
+            return pool[int(rng.integers(len(pool)))]
+        return pool[min(int(np.searchsorted(upto, rng.random() * upto[-1], side="right")), len(pool) - 1)]
+
+    squares = [coarseness(v.get("blur_px"), v.get("scale", 1.0), how) for v in data]
+
+    def off(i: int, rgb, m):
+        """How far what's drawn of a view is from it, a pixel's colour on average; coarsely for a smeared one, if asked."""
+        k = squares[i]
+        if k == 1:
+            return (torch.abs(rgb - image(i)) * m).sum() / (m.sum() * 3 + 1)
+        pool = lambda x: torch.nn.functional.avg_pool2d(x.permute(2, 0, 1)[None], k)[0]  # noqa: E731
+        share = pool(m.float())
+        return torch.abs(pool((rgb - image(i)) * m)).sum() / (share.sum() * 3 + 1)
 
     for step in range(steps):
         i = pick()
@@ -371,7 +440,7 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
         rgb = colors[0] + (1 - alphas[0]) * bg
         rgb = rgb @ (torch.eye(3, device=dev) + looks[i, :, :3]).T + looks[i, :, 3]
         m = valid[i][..., None]
-        loss = (torch.abs(rgb - image(i)) * m).sum() / (m.sum() * 3 + 1)
+        loss = off(i, rgb, m)
         if bool(refined[i]):        # a frame's own nudge stays small unless the photos really want it; its shift more so,
             # as where a frame was is what the tracking knows best, and what's far off says little of it
             loss = loss + 1e-2 * (nudges[i, :3] ** 2).sum() + SHIFT_PENALTY * (nudges[i, 3:] ** 2).sum()
@@ -439,6 +508,9 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
         record["quality"] = {"psnr": round(float(np.median(list(scores.values()))), 2), "held": len(scores),
                              "each": {k: round(x, 2) for k, x in scores.items()}}
         log(f"splat: its {len(scores)} held-back frames drawn at {record['quality']['psnr']} dB (median)")
+    if smeared:
+        record["blur"] = {**how, "smeared": len(smeared), "left_out": sum(1 for i in smeared if not weights[i]),
+                          "px_max": round(max(data[i]["blur_px"] for i in smeared), 1)}
     record["rock"] = rock_plan(box)
     record["fit_version"] = FIT_VERSION
     record.update(extra or {})
@@ -448,9 +520,10 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
     return record
 
 
-def score_held(held: list[int], render_with, viewmats, images, valid, radius: float, names: list[str]) -> dict[str, float]:
+def score_held(held: list[int], render_with, viewmats, images, valid, radius: float, names: list[str], look_at=None) -> dict[str, float]:
     """Each held-back frame's PSNR (dB) as the fitted splat draws it, once its pose (a small turn and shift) and colours
-    are lined up on it for HELD_STEPS (as the fit does for the frames it's given): {name: dB}. The splat isn't changed."""
+    are lined up on it for HELD_STEPS (as the fit does for the frames it's given): {name: dB}. The splat isn't changed.
+    look_at: called with each one's name, drawing, picture and mask, to score it other ways (experiments/scenery/smeared.py)."""
     import torch
     dev = viewmats[0].device
     out = {}
@@ -477,7 +550,10 @@ def score_held(held: list[int], render_with, viewmats, images, valid, radius: fl
             loss.backward()
             opt.step()
         with torch.no_grad():
-            mse = float((((view().clamp(0, 1) - images[i]) ** 2) * m).sum() / (m.sum() * 3 + 1))
+            drawn = view().clamp(0, 1)
+            mse = float((((drawn - images[i]) ** 2) * m).sum() / (m.sum() * 3 + 1))
+            if look_at:
+                look_at(names[i], drawn, images[i], m)
         out[names[i]] = -10 * math.log10(max(mse, 1e-10))
     return out
 
@@ -571,7 +647,7 @@ def capture_task(mesh_dir: Path, project_dir: Path) -> dict:
         c = s * Rt @ np.asarray(f["ar"]["p"], float) + t      # where it was, in the mesh's
         R = Rcw @ Rt.T
         k = f["k"]
-        views.append({"name": f["name"], "folder": "scenery", "kind": f["kind"], "refine": True, **({"hand": True} if f.get("hand") else {}),
+        views.append({"name": f["name"], "folder": "scenery", "kind": f["kind"], "refine": True, "blur_px": f.get("blur_px"), **({"hand": True} if f.get("hand") else {}),
                       "K": [[k["fx"], 0, k["cx"]], [0, k["fy"], k["cy"]], [0, 0, 1]], "size": [k["w"], k["h"]],
                       "viewmat": [list(map(float, R[0])) + [float(-(R @ c)[0])], list(map(float, R[1])) + [float(-(R @ c)[1])],
                                   list(map(float, R[2])) + [float(-(R @ c)[2])], [0.0, 0.0, 0.0, 1.0]]})
@@ -683,7 +759,7 @@ def splat_only_task(project_dir: Path) -> dict:
         k = f["k"]
         vm = np.eye(4)
         vm[:3, :3], vm[:3, 3] = R, -R @ c
-        views.append({"name": f["name"], "folder": "scenery", "kind": f["kind"], "refine": True, **({"hand": True} if f.get("hand") else {}),
+        views.append({"name": f["name"], "folder": "scenery", "kind": f["kind"], "refine": True, "blur_px": f.get("blur_px"), **({"hand": True} if f.get("hand") else {}),
                       "K": [[k["fx"], 0, k["cx"]], [0, k["fy"], k["cy"]], [0, 0, 1]], "size": [k["w"], k["h"]], "viewmat": vm.tolist()})
     ties = {s: {"status": "tracked", "frames": n, **({"settling": settling} if settling else {})} if s == spell else
             {"status": "left out", "frames": n, "why": "another spell of tracking: with no photos of a rock, nothing ties it to the one used"}
@@ -709,7 +785,8 @@ def _walk_mask(path: Path):
 
 def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:
     """capture_task()'s views, read from a job's folders and shrunk to fit: as views() gives them, but each image as bytes
-    (a walk may have 1,000), and with hand, whether the frame was asked for by hand."""
+    (a walk may have 1,000), and with hand, whether the frame was asked for by hand, blur_px, how much the phone's turning
+    smeared it, and scale, how far it was shrunk."""
     import cv2
     import numpy as np
     out = []
@@ -735,7 +812,7 @@ def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:
         size = (round(img.shape[1] * scale), round(img.shape[0] * scale))
         img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
         valid = cv2.resize(valid, size, interpolation=cv2.INTER_NEAREST)
-        out.append({"name": v["name"], "kind": v["kind"], "refine": v["refine"], "hand": bool(v.get("hand")), "image": np.ascontiguousarray(img[:, :, ::-1]),
+        out.append({"name": v["name"], "kind": v["kind"], "refine": v["refine"], "hand": bool(v.get("hand")), "blur_px": v.get("blur_px"), "scale": scale, "image": np.ascontiguousarray(img[:, :, ::-1]),
                     "valid": valid.astype(bool), "K": np.diag([scale, scale, 1.0]) @ K, "viewmat": np.asarray(v["viewmat"], float)})
     return out
 
@@ -743,6 +820,7 @@ def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:
 def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, max_side: int = MAX_SIDE) -> dict:
     """Fit a capture's scenery as capture_task() (or splat_only_task()) set it out in job/task.json, with the job's scenery/ and photos/, into
     out_dir: the splat (FILE and SMALL_FILE), its RECORD, and the panorama of the turn's frames (PANO_FILE) if it had some.
+    The task's "blur", if it has one, is how smeared frames count (BLUR's settings).
 
     Raises:
         RuntimeError: it can't be done here, or there are too few views.
@@ -770,7 +848,7 @@ def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, 
             extra["pano"] = panorama(job, task, out_dir / PANO_FILE)
         except Exception as e:      # a backdrop without its far part is still one
             log(f"splat: the panorama failed: {type(e).__name__}: {e}")
-    return fit_views(data, centres, points, centre, radius, box, log, steps, out_dir / FILE, extra)
+    return fit_views(data, centres, points, centre, radius, box, log, steps, out_dir / FILE, extra, task.get("blur"))
 
 
 def panorama(job: Path, task: dict, out: Path, width: int = PANO_W) -> dict:

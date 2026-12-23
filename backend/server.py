@@ -16896,7 +16896,8 @@ def splat_worker() -> None:
 # ---- a capture's scenery: frames walked round the rock, fitted as a splat behind its mesh (splat.py) ------------------
 SCENERY_DONE = "DONE"           # in a project's scenery/: its app has sent every frame
 SCENERY_TRIED = "TRIED"         # and once it's been fitted, or found unfit, for a mesh: which (sceneries_left())
-SCENERY_ASKED = "ASKED"         # a fit asked for on the admin page, for which mesh and how soon, until it's done (kept over a restart)
+SCENERY_ASKED = "ASKED"         # a fit asked for on the admin page, for which mesh, how soon and with how smeared frames count, until it's done (kept over a restart)
+SPLAT_FITS = DATA / "splat-fits.jsonl"      # each splat fitted from a capture: its mesh, how it scored and how smeared frames counted (note_splat_fit())
 SCENERY_VERSION = 27            # the oldest machines' script that fits it (remote_job.py --task splat): 18 to 26 refused its frames
 SCENERY_WAIT = 1800             # seconds before trying again, when no machine with a GPU could take it
 _sceneries: "queue.PriorityQueue[tuple[int, int, str]]" = queue.PriorityQueue()     # (0 if asked for at once, else 1, order, pid)
@@ -16947,7 +16948,7 @@ def sceneries_left() -> int:
         pid = done.parent.parent.name
         asked = scenery_asked(pid)
         if asked:
-            queue_scenery(pid, *asked)
+            queue_scenery(pid, *asked, blur=scenery_blur(pid).get("blur"))
             n += 1
             continue
         proj = q("SELECT status, mesh_id, kind FROM projects WHERE id=?", pid, one=True)
@@ -16977,11 +16978,12 @@ def sceneries_left() -> int:
     return n
 
 
-def queue_scenery(pid: str, mid: str | None = None, prio: float | None = None) -> None:
+def queue_scenery(pid: str, mid: str | None = None, prio: float | None = None, blur: dict | None = None) -> None:
     """Queue a capture's scenery: for its project's mesh, or one of its other meshes (mid), ahead of the queue and at
-    pullwork priority prio on the machines if that's given (admin_scenery_fit())."""
+    pullwork priority prio on the machines if that's given, its smeared frames counting as blur says (some of splat.BLUR's
+    settings) rather than as they do (admin_scenery_fit())."""
     if mid:
-        (PROJECTS / pid / "scenery" / SCENERY_ASKED).write_text(json.dumps({"mesh": mid, "prio": prio, "at": time.time()}))
+        (PROJECTS / pid / "scenery" / SCENERY_ASKED).write_text(json.dumps({"mesh": mid, "prio": prio, "at": time.time(), **({"blur": blur} if blur else {})}))
     if pid not in _scenery_busy or prio is not None:
         _scenery_busy.add(pid)
         _sceneries.put((0 if prio is not None else 1, next(_scenery_order), pid))
@@ -17017,8 +17019,45 @@ def scenery_asked(pid: str) -> tuple[str, float | None] | None:
         mid = a["mesh"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    ok = isinstance(mid, str) and re.fullmatch(r"[0-9a-f]{12}", mid) and (MESHES / mid / "cameras.json").exists()
+    ok = isinstance(mid, str) and re.fullmatch(r"[0-9a-f]{12}", mid) and ((MESHES / mid / "cameras.json").exists() or (MESHES / mid / splat_mod.RECORD).exists())
     return (mid, a.get("prio") if isinstance(a.get("prio"), (int, float)) else None) if ok else None
+
+
+def scenery_blur(pid: str) -> dict:
+    """How a fit asked for on the admin page has smeared frames count (some of splat.BLUR's settings), as its task gives
+    it: {"blur": …}, or {} where nothing was said of it."""
+    try:
+        blur = json.loads((PROJECTS / pid / "scenery" / SCENERY_ASKED).read_text()).get("blur")
+        return {"blur": splat_mod.blur_settings(blur)} if blur else {}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def note_splat_fit(pid: str, mid: str, asked: dict) -> str:
+    """Note a splat just fitted from a capture in SPLAT_FITS, and say in words how it came out: its score, and how its
+    smeared frames counted. asked: scenery_blur() of it, kept beside what the fit says it had, as a machine with an older
+    image doesn't heed it."""
+    try:
+        rec = json.loads((MESHES / mid / splat_mod.RECORD).read_text())
+    except (OSError, ValueError):
+        return ""
+    psnr, blur = (rec.get("quality") or {}).get("psnr"), rec.get("blur")
+    row = {"at": time.time(), "mesh": mid, "project": pid, "psnr": psnr, "held": (rec.get("quality") or {}).get("held"), "views": rec.get("photos"),
+           "splats": rec.get("splats"), "seconds": rec.get("seconds"), "blur": blur, "asked": asked.get("blur")}
+    with SPLAT_FITS.open("a") as f:
+        f.write(json.dumps(row) + "\n")
+    return (f"; its held-back frames drawn at {psnr:g} dB" if psnr is not None else "") + (
+        f"; {plural(blur['smeared'], 'frame')} smeared over {blur['from_px']:g} px (to {blur['px_max']:g}), {blur['left_out']} left out" if blur else "")
+
+
+def splat_fits(most: int = 12) -> list[dict]:
+    """The latest splats fitted from captures (SPLAT_FITS), newest first, each with its mesh's name."""
+    try:
+        rows = [json.loads(line) for line in SPLAT_FITS.read_text().splitlines()[-most:]]
+    except (OSError, ValueError):
+        return []
+    names = {r["id"]: r["name"] for r in q(f"SELECT id, name FROM meshes WHERE id IN ({','.join('?' * len(rows))})", *[r["mesh"] for r in rows])} if rows else {}
+    return [{**r, "name": names.get(r["mesh"])} for r in reversed(rows)]
 
 
 def run_scenery(pid: str) -> bool:
@@ -17033,8 +17072,9 @@ def run_scenery(pid: str) -> bool:
         return False
     log = lambda s: append_log(pid, "the scenery: " + s + (f" (for mesh {mid}, asked for)" if asked is not None else ""))  # noqa: E731
     tried = lambda what: (PROJECTS / pid / "scenery" / SCENERY_TRIED).write_text(json.dumps({"mesh": mid, "at": time.time(), "what": what}))  # noqa: E731
+    blur = scenery_blur(pid) if asked is not None else {}
     try:
-        task = splat_mod.capture_task(MESHES / mid, PROJECTS / pid)
+        task = {**splat_mod.capture_task(MESHES / mid, PROJECTS / pid), **blur}
     except ValueError as e:
         log(f"not fitted: {e}")
         tried(f"not fitted: {e}")
@@ -17059,7 +17099,7 @@ def run_scenery(pid: str) -> bool:
             return True
         try:
             moved = take_made(back, mid, "splat")
-            log(f"fitted: {', '.join(moved) or 'nothing came back'}")
+            log(f"fitted: {', '.join(moved) or 'nothing came back'}" + (note_splat_fit(pid, mid, blur) if splat_mod.FILE in moved else ""))
             tried(f"fitted: {', '.join(moved) or 'nothing came back'}")
         finally:
             shutil.rmtree(back, ignore_errors=True)
@@ -17091,8 +17131,10 @@ def run_splat_only(proj: dict) -> bool:
 def _run_splat_only(proj: dict, mid: str | None, failed) -> bool:
     pid = proj["id"]
     log = lambda s: append_log(pid, "the splat: " + s)  # noqa: E731
+    asked = scenery_asked(pid)
+    blur = scenery_blur(pid) if asked else {}
     try:
-        task = splat_mod.splat_only_task(PROJECTS / pid)
+        task = {**splat_mod.splat_only_task(PROJECTS / pid), **blur}
     except (ValueError, OSError) as e:
         return failed(f"not fitted: {e}")
     left = {s: t for s, t in task["ties"].items() if t["status"] != "tracked"}
@@ -17103,7 +17145,7 @@ def _run_splat_only(proj: dict, mid: str | None, failed) -> bool:
         + ("" if task["subject"]["tapped"] else "; no middle was tapped: the walk's own taken"))
     files = {f"scenery/{v['name']}": PROJECTS / pid / "scenery" / v["name"] for v in task["views"]}
     try:
-        with pullwork.priority(contribution_prio(proj)):     # the owner's, waiting to see it
+        with pullwork.priority(asked[1] if asked and asked[1] is not None else contribution_prio(proj)):     # the owner's, waiting to see it
             _, back = MACHINES.task("splat", files, task, pid, log, version=SCENERY_VERSION,
                                     same=machine_identity("splat", files, task, SCENERY_VERSION))
     except compute.ComputeUnavailable as e:
@@ -17117,7 +17159,7 @@ def _run_splat_only(proj: dict, mid: str | None, failed) -> bool:
         (MESHES / mid).mkdir(parents=True, exist_ok=True)
         moved = take_made(back, mid, "splat")
         splat_only_mesh(proj, mid)
-        log(f"fitted: {', '.join(moved)}; seen by the owner alone, at " + (f"{SITE_URL.rstrip('/')}/m/{mid}" if SITE_URL else f"mesh {mid}"))
+        log(f"fitted: {', '.join(moved)}{note_splat_fit(pid, mid, blur)}; seen by the owner alone, at " + (f"{SITE_URL.rstrip('/')}/m/{mid}" if SITE_URL else f"mesh {mid}"))
         (PROJECTS / pid / "scenery" / SCENERY_TRIED).write_text(json.dumps({"mesh": mid, "at": time.time(), "what": f"fitted: {', '.join(moved)}"}))
     finally:
         shutil.rmtree(back, ignore_errors=True)
@@ -29710,7 +29752,7 @@ def _admin_state() -> dict:
                       "system": _usage.get("system") and {**_usage["system"], "cap": system_cap() or None, **system_room()}}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
             "texture_again": texture_again_state(), "texture_again_counts": texture_again_counts(), "texture_carried": texture_carried(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
-            "packing": pack_progress(), "splats": splat_counts(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "texture_tests": texture_tests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": tiers_state(), "boulder_shares": SLOW["boulder_shares"].get(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
+            "packing": pack_progress(), "splats": splat_counts(), "splat_fits": splat_fits(), "splat_blur": splat_mod.BLUR, "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "texture_tests": texture_tests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": tiers_state(), "boulder_shares": SLOW["boulder_shares"].get(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
             "offload": offload_mod.state(DATA, q), "backup": backup_state(), "addresses": addresses().listing(),
             "manifest": {**manifest_state(), "quiet": manifest_quiet(), "hours": MANIFEST_HOURS}, "lost_blocks": lost_blocks()}
 
@@ -29741,19 +29783,27 @@ def admin_ec2_start(body: dict) -> dict:
 
 
 def admin_scenery_fit(body: dict) -> dict:
-    """Fit a capture's scenery for one of its meshes ({"mesh": id or link}), whichever its project shows, ahead of every
-    other job on the machines (PRIO_NEXT): the next machine with a GPU takes it."""
+    """Fit a capture's scenery for one of its meshes ({"mesh": id or link}), whichever its project shows, or a Splat only
+    capture's splat again, ahead of every other job on the machines (PRIO_NEXT): the next machine with a GPU takes it.
+    blur: how smeared frames count in it, some of splat.BLUR's settings, where not as they do for every fit."""
+    blur = body.get("blur") or None
+    if blur is not None:
+        if not isinstance(blur, dict):
+            raise ValueError("blur is the settings of smeared frames, by name")
+        splat_mod.blur_settings(blur)
     m = re.search(r"(?:^|/m/)([0-9a-f]{12})(?:$|[/?#])", str(body.get("mesh") or "").strip())
     mid = m and m[1]
     row = q("SELECT source FROM meshes WHERE id=?", mid, one=True) if mid else None
-    pid = (row["source"] or "")[len("project:"):] if row and (row["source"] or "").startswith("project:") else None
+    source = (row["source"] or "") if row else ""
+    pid = next((source[len(s):] for s in ("project:", SPLAT_SOURCE) if source.startswith(s)), None)
     if not pid or not (PROJECTS / pid / "scenery" / SCENERY_DONE).exists():
         raise ValueError("that isn't a capture's mesh whose scenery has all come")
-    if not (MESHES / mid / "cameras.json").exists():
+    if not is_splat_only(source) and not (MESHES / mid / "cameras.json").exists():
         raise ValueError("that mesh has no cameras to fit its scenery to")
-    queue_scenery(pid, mid, PRIO_NEXT)
-    append_log(pid, f"the scenery: asked for, for mesh {mid}, ahead of other jobs")
-    return {"result": f"queued: the scenery of {pid} for mesh {mid}, ahead of other jobs"}
+    queue_scenery(pid, mid, PRIO_NEXT, blur)
+    how = f", smeared frames counting as {', '.join(f'{k} {v}' for k, v in blur.items())}" if blur else ""
+    append_log(pid, f"the scenery: asked for, for mesh {mid}, ahead of other jobs{how}")
+    return {"result": f"queued: the scenery of {pid} for mesh {mid}, ahead of other jobs{how}"}
 
 
 def admin_ec2_stop(body: dict) -> dict:

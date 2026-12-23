@@ -218,6 +218,25 @@ assert m["kept_to"] == "owner" and m["splat"] is True and m["splat_only"]["box"]
 assert not m["old"] and m["pack"] is None and m["thumb"] is None and m["texture"] == "full", m
 assert MID not in {x["id"] for x in server.labels_view()["meshes"]}
 
+# ---- fitted again as asked for on the admin page, its smeared frames counting otherwise: into the same splat, ahead of all
+got = server.admin_scenery_fit({"mesh": MID, "blur": {"coarse": True}})
+assert MID in got["result"] and server.scenery_asked(PID) == (MID, server.PRIO_NEXT), got
+server._sceneries.get()
+given, plain = {}, machine
+
+
+def again(kind, files, args, label, log, **kw):
+    given.update(args)
+    return plain(kind, files, args, label, log, **kw)
+
+
+server.MACHINES.task = again
+asked.clear()
+assert server.run_scenery(PID) is False and asked["prio"] == server.PRIO_NEXT and given["blur"] == {**splat.BLUR, "coarse": True}, (asked, given.get("blur"))
+assert server.q("SELECT mesh_id FROM projects WHERE id=?", PID, one=True)["mesh_id"] == MID
+assert [r["mesh"] for r in server.splat_fits()] == [MID, MID] and server.splat_fits()[0]["psnr"] == 12.0
+(server.PROJECTS / PID / "scenery" / server.SCENERY_ASKED).unlink()        # as the worker's thread does
+
 # ---- a restart: fitted as fit_views() fits now, so not again; one fitted under an older FIT_VERSION, again
 server._scenery_busy.clear()
 assert server.sceneries_left() == 0

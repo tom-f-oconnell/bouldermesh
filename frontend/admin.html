@@ -373,6 +373,24 @@
       <div class="row"><button id="tt-run">Run texture test</button></div>
       <div id="tt-runs"></div>
     </div>
+    <div id="splatfits">
+      <h3>Splat fits</h3>
+      <div class="note">Fits a capture's splat again (its scenery's, or a Splat only's), ahead of other jobs, in place of the one it
+        has. Frames smeared by the phone's turning count as much as sharp ones, unless this fit is told otherwise here: try
+        a share of 0.1. An empty box is as every fit has it (shown in grey), and a later fit goes back to that. The score is
+        how well the splat draws sharp frames it wasn't given, so compare fits of the same capture; about 0.2 dB either way
+        is chance.</div>
+      <div class="grid">
+        <div><label>A mesh or splat <small>(its id or link)</small></label><input type="text" id="sf-mesh" placeholder="https://boulderme.sh/m/…"></div>
+        <div><label>Smeared means over <small>(pixels, of a 1920-pixel picture)</small></label><input type="number" id="sf-from_px" min="0.5" step="0.5"></div>
+        <div><label>Falls off by the power <small>(0: not at all; 2: twice the smear, a quarter as often)</small></label><input type="number" id="sf-power" min="0" max="20" step="0.5"></div>
+        <div><label>Never counting under this share of a sharp one <small>(0 to 1; 1: no less than one)</small></label><input type="number" id="sf-least" min="0" max="1" step="0.05"></div>
+        <div><label>Left out over <small>(pixels)</small></label><input type="number" id="sf-drop_px" min="0.5" step="1"></div>
+        <div><label>Compare smeared ones only as finely as they show</label><select id="sf-coarse"><option value=""></option><option value="yes">Yes</option><option value="no">No</option></select></div>
+      </div>
+      <div class="row"><button id="sf-run">Fit it again</button></div>
+      <div id="sf-runs"></div>
+    </div>
     <div id="ec2">
       <h3>EC2 machines that connect here</h3>
       <div class="note">Each runs the worker script on an EC2 instance (GPU or not) with a token of its own, so it works like the
@@ -789,6 +807,17 @@ function renderTextureTests(t, ms){
       <td class="${r.state === 'done' ? 'ok' : r.state === 'failed' ? 'bad' : ''}">${esc(r.state)}${r.minutes != null ? ` (${r.minutes} min)` : ''}${r.failed ? `<div class="note">${esc(r.failed)}</div>` : ''}</td>
       <td>${r.seconds != null ? `${mins(r.seconds)}${r.peak_gb ? `, up to ${r.peak_gb} GB` : ''}` : ''}${r.stages?.length ? `<details><summary class="note">Stages</summary><table>${r.stages.map(stage).join('')}</table></details>` : ''}</td></tr>`).join('')}</table>`;
 }
+// splats fitted from captures (server splat_fits()), with how smeared frames counted; blur: how they do in every fit
+function renderSplatFits(rows, blur){
+  for (const k of ['from_px', 'power', 'least', 'drop_px']) $(`#sf-${k}`).placeholder = blur?.[k] ?? 'none';
+  $('#sf-coarse').options[0].textContent = blur?.coarse ? 'As every fit: yes' : 'As every fit: no';
+  const how = b => `over ${b.from_px} px: ${b.least < 1 ? `counting less, by the power ${b.power}, at least ${b.least}` : 'counting as sharp ones'}${b.drop_px != null ? `, left out over ${b.drop_px} px` : ''}${b.coarse ? ', compared coarsely' : ''}`;
+  $('#sf-runs').innerHTML = !rows?.length ? '' : `<table><tr><th>Fitted</th><th>Of</th><th>Score</th><th>Smeared frames</th></tr>${rows.map(r =>
+    `<tr><td>${esc(new Date(r.at * 1000).toLocaleString())}<div class="note">${mins(r.seconds)}</div></td><td><a href="/m/${esc(r.mesh)}" target="_blank" rel="noopener">${esc(r.name || r.mesh)}</a></td>
+      <td>${r.psnr != null ? `${r.psnr.toFixed(2)} dB<div class="note">on ${r.held} frames</div>` : '–'}</td>
+      <td>${r.blur ? `${r.blur.smeared} of ${r.views}, to ${r.blur.px_max} px${r.blur.left_out ? `; ${r.blur.left_out} left out` : ''}<div class="note">${esc(how(r.blur))}</div>` : 'None'}${
+        r.asked ? '<div class="note">asked for here</div>' : ''}</td></tr>`).join('')}</table>`;
+}
 // A/B tests of COLMAP 3.9.1 against 4.2.1 (server abtests_state()): each run's time, photos placed, faces and check
 const abBoth = t => ['3.9.1', '4.2.1'].every(v => t.runs?.[v] && !t.runs[v].failed);    // both made a mesh, which the site's page can compare
 function abNote(tests){
@@ -1066,7 +1095,7 @@ function render(s){
   if (!$('#ec2-spot').dataset.touched) $('#ec2-spot').checked = !!v['compute.aws.spot'];
   renderFleet('ec2', 'EC2', s.compute.ec2, ms);
   $('#textests').style.display = v['compute.provider'] === 'pull' || (s.texture_tests?.runs || []).length ? '' : 'none';
-  renderTextureTests(s.texture_tests, ms);
+  renderTextureTests(s.texture_tests, ms); renderSplatFits(s.splat_fits, s.splat_blur);
   renderFleet('vast', 'vast.ai', s.compute.vast, ms);
   if ((ms.changes || []).length) $('#mach-list').innerHTML += `<details${machChangesOpen ? ' open' : ''} id="mach-changes"><summary class="note">Latest changes</summary><table>${
     ms.changes.map(c => `<tr><td>${new Date(c.start * 1000).toLocaleString()}</td><td>${esc(c.name || c.machine)}</td><td>${esc(c.state)}${c.why ? `: ${esc(c.why)}` : ''}</td></tr>`).join('')}</table></details>`;
@@ -1696,6 +1725,12 @@ $('#tt-run').onclick = async () => {
     args: $('#tt-args').value, keep: $('#tt-keep').checked, end_after: $('#tt-end').checked };
   if (body.end_after && !confirm('End its machine once the test is done, whatever else it was doing?')) return;
   try { msg((await call('/api/admin/actions/texture-test', body)).result, 10000); refresh(); } catch (e) { msg(e.message, 10000); }
+};
+$('#sf-run').onclick = async () => {
+  const blur = {};
+  for (const k of ['from_px', 'power', 'least', 'drop_px']) if ($(`#sf-${k}`).value !== '') blur[k] = +$(`#sf-${k}`).value;
+  if ($('#sf-coarse').value) blur.coarse = $('#sf-coarse').value === 'yes';
+  try { msg((await call('/api/admin/actions/scenery-fit', { mesh: $('#sf-mesh').value.trim(), blur })).result, 10000); refresh(); } catch (e) { msg(e.message, 10000); }
 };
 $('#mach-list').addEventListener('click', async ev => {
   const row = ev.target.closest('tr[data-mshow]');
