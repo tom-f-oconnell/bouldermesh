@@ -16,8 +16,9 @@ Python 3.9 or newer and Docker (with NVIDIA's container toolkit, for a GPU), whi
 and token are remembered (in ~/.bouldermesh-worker), so after the first time it's only `python3 bouldermesh_worker.py`.
 Jobs' photos and results, and the models they download, go there too, or under --data, such as on a bigger disk. It
 checks there's room for a couple of climbs there, and for the image in Docker's storage, before starting either, and
-stops saying what's short rather than filling a disk partway through a job. Each job's folder is deleted after it, and
-an image it pulled once it pulls a newer one.
+stops saying what's short rather than filling a disk partway through a job. For an image, only the layers that the
+images it pulled before don't already hold count: a server's next build mostly differs by a few MB. Each job's folder
+is deleted after it, and an image it pulled once it pulls a newer one.
 Stop it with Ctrl-C: the climb it was on goes back to the server, for this or another machine.
 
 It keeps a record of its time in usage.jsonl in ~/.bouldermesh-worker (each job, and each change between working, waiting
@@ -70,8 +71,13 @@ during one; --no-auto-update stops that.
 With an NVIDIA GPU, it tells the server what nvidia-smi says of it (each card's name, memory, use and driver, and the
 CUDA version) as it starts, before taking any job. Whoever runs the server can also ask it for diagnostics, to see why
 it's stuck: what it's doing and since when, nvidia-smi's view again, Docker's version and this script's containers and
-images, free room and memory, its last 150 lines of log, and its service's journal if it runs as one. That's all it
-ever sends: the server can't name a command for it to run. --no-diagnostics turns that off (remembered).
+images, free room and memory, how much each of its own folders takes, its last 150 lines of log, and its service's
+journal if it runs as one. That's all it ever sends: the server can't name a command for it to run. --no-diagnostics
+turns that off (remembered).
+
+When it gives a job back for another machine, or stops itself (no room, Docker not answering, an error it didn't
+expect), it tells the server why, in the words it logs here, so that whoever runs the server can see what's wrong
+without this machine's log. Stopped with Ctrl-C or by its service, it says only that it was stopped.
 """
 from __future__ import annotations
 
@@ -1649,15 +1655,58 @@ class Worker:
                     "stay where they are)")
         return why
 
+    def layers_here(self) -> dict[str, int]:
+        """The layers ({digest: compressed bytes}) of the images this script pulled before that are still here, which
+        Docker neither downloads nor unpacks again for another image that has them. Each image's are kept as it's
+        pulled (LAYERS_FILE, beside pulled.json); for one pulled by a script that kept none, its registry is asked
+        once, if it still has it. A name that's moved to newer builds (latest...) says nothing of what's here."""
+        known, found, here = self.layers_kept(), False, {}
+        try:
+            pulled = json.loads((self.settings / "pulled.json").read_text())
+        except (FileNotFoundError, ValueError):
+            pulled = []
+        for old in pulled if isinstance(pulled, list) else []:
+            if not isinstance(old, str) or old.rsplit(":", 1)[-1].startswith("latest") or not have_image(old):
+                continue
+            if not isinstance(known.get(old), dict):
+                layers = image_layers(old)
+                if not layers:
+                    continue
+                known[old], found = layers, True
+            here.update(known[old])
+        if found:
+            (self.settings / LAYERS_FILE).write_text(json.dumps(known))
+        return here
+
+    def layers_kept(self) -> dict[str, dict[str, int]]:
+        try:
+            kept = json.loads((self.settings / LAYERS_FILE).read_text())
+        except (FileNotFoundError, ValueError):
+            return {}
+        return {k: v for k, v in kept.items() if isinstance(v, dict)} if isinstance(kept, dict) else {}
+
     def image_room(self, image: str) -> str | None:
-        """Why Docker's storage hasn't room to pull image, or None if it has (or can't be checked)."""
-        size = image_download(image)
-        need = size * IMAGE_TIMES / GB if size else IMAGE_GUESS_GB
+        """Why Docker's storage hasn't room to pull image, or None if it has (or can't be checked). Only its layers
+        that aren't here yet count (layers_here()), with IMAGE_LEAST_GB at the least: a deploy's image is the one before
+        with a few MB of layers changed, of 6 GB, and asking room for it whole (24 GB) has a machine with less free than
+        that give back every job from a deploy on, though the pull needs 2 MB."""
+        layers = image_layers(image)
+        self.layers_asked = (image, layers)     # kept once it's pulled (prune_pulled())
+        size = sum(layers.values()) if layers else 0
+        if size:
+            here = self.layers_here()
+            new = sum(n for digest, n in layers.items() if digest not in here)
+            need = max(new * IMAGE_TIMES / GB, IMAGE_LEAST_GB)
+            what = ("its layers, kept and unpacked" if new == size else
+                    f"the {new / GB:.1f} GB of its layers that aren't here yet, of {size / GB:.1f}, kept and unpacked") \
+                + (f", or {IMAGE_LEAST_GB:g} GB at the least" if need == IMAGE_LEAST_GB else "")
+        else:
+            need, what = IMAGE_GUESS_GB, "a guess, as the registry did not say its size"
         for where, free in docker_free():
             if free < need:
                 vm = where.startswith(DESKTOP_DISK)
                 return (f"Docker keeps images in {where}, which has {free:.1f} GB free, and {image} needs about {need:.1f} GB "
-                        f"({'its layers, kept and unpacked' if size else 'a guess, as the registry did not say its size'}). Make room "
+                        f"({what}). Make room "
                         "there (docker image prune deletes images nothing uses), or " + (
                             "give Docker Desktop a bigger disk (Settings, Resources, Disk usage limit), or free some on this "
                             "computer's own disk, which that grows into" if vm else
@@ -1676,6 +1725,9 @@ class Worker:
             if old != keep and subprocess.run(["docker", "image", "rm", old], capture_output=True).returncode:
                 left.append(old)    # in use, or gone already: tried again next time
         state.write_text(json.dumps(left))
+        asked = getattr(self, "layers_asked", None)     # what the registry said of keep, as its room was checked
+        known = {**self.layers_kept(), **({keep: asked[1]} if asked and asked[0] == keep and asked[1] else {})}
+        (self.settings / LAYERS_FILE).write_text(json.dumps({k: v for k, v in known.items() if k in left}))
 
     def tasks_now(self) -> tuple[str, ...]:
         """The kinds of job it takes now: without Docker, those the tools it has so far can do (native_tasks())."""
@@ -1719,34 +1771,42 @@ class Worker:
         return {"platform": self.native, "tools": sorted(self.tools), **self.unfetched_now()}
 
     # -- one job --------------------------------------------------------------------------------------------------------
+    def give_back(self, api: str, why: BaseException, tries: int = 8) -> BaseException:
+        """Give a job back to the server for another machine, saying why in the words this script logs (the error
+        that stopped it here, which is returned, to raise), for whoever runs the server to see without this machine's
+        log: one that gives back job after job is rested there, and they're told. A stop by its owner or its service
+        (KeyboardInterrupt) says only that, and isn't counted against this machine."""
+        stopped = isinstance(why, KeyboardInterrupt)
+        said = "its script was stopped" if stopped else str(why) if isinstance(why, (NotHere, SystemExit)) else f"{type(why).__name__}: {why}"
+        self.server.call(f"{api}/done", {"status": "released", "why": " ".join(said.split())[:WHY_MAX],
+                                         **({"stopped": True} if stopped else {})}, tries=tries)
+        return why
+
     def do(self, job: dict) -> None:
         jid, image, task = str(job.get("id") or ""), str(job.get("image") or ""), str(job.get("task") or "reconstruct")
         if not JOB_ID.fullmatch(jid) or not IMAGE.fullmatch(image) or task not in TASKS:
             raise RuntimeError(f"the server sent a job this script can't run: {job}")
         api = f"/worker/api/jobs/{jid}"
         if task not in self.tasks:      # a server too old to know what it takes
-            self.server.call(f"{api}/done", {"status": "released"})
-            raise NotHere(f"the server sent a job of a kind this machine doesn't take ({task}; it takes {', '.join(self.tasks)})")
+            raise self.give_back(api, NotHere(f"the server sent a job of a kind this machine doesn't take ({task}; it takes "
+                                              f"{', '.join(self.tasks)})"))
         short = getattr(self, "short", None)
         if short and task not in short[1]:      # a server too old to know it's short of memory for a climb
-            self.server.call(f"{api}/done", {"status": "released"})
-            raise NotHere(f"the server sent a {task} job, and only {', '.join(short[1])} fit now: {short[0]}")
+            raise self.give_back(api, NotHere(f"the server sent a {task} job, and only {', '.join(short[1])} fit now: {short[0]}"))
         if self.in_image and image != self.in_image:    # a server too old to know (pullwork.Board.work())
-            self.server.call(f"{api}/done", {"status": "released"})
-            raise NotHere(f"the job is for {image}, and this machine runs only in {self.in_image}")
+            raise self.give_back(api, NotHere(f"the job is for {image}, and this machine runs only in {self.in_image}"))
         here = bool(self.in_image or self.native)      # run as a process of this script's, not in a container
         if self.args.image_prefix and not self.native and not image.startswith(self.args.image_prefix):
-            self.server.call(f"{api}/done", {"status": "released"})
-            raise SystemExit(f"the server asked for {image}, and this machine only runs images starting {self.args.image_prefix}")
+            raise self.give_back(api, SystemExit(f"the server asked for {image}, and this machine only runs images starting "
+                                                 f"{self.args.image_prefix}"))
         nat = job.get("native") if isinstance(job.get("native"), dict) else {}
         tools = self.tools.get(nat.get("tools")) if self.native else None
         if self.native and not tools:      # a server too old to know it runs without Docker, or tools gone since it asked
-            self.server.call(f"{api}/done", {"status": "released"})
-            raise NotHere(f"the job needs version {nat.get('tools')} of the tools jobs run with, which isn't in {self.tools_root}")
+            raise self.give_back(api, NotHere(f"the job needs version {nat.get('tools')} of the tools jobs run with, which "
+                                              f"isn't in {self.tools_root}"))
         short = self.data_room() or (self.image_room(image) if not here and not have_image(image) else None)
         if short:
-            self.server.call(f"{api}/done", {"status": "released"})
-            raise SystemExit(f"not enough room for the job, so it's given back: {short}")
+            raise self.give_back(api, SystemExit(f"not enough room for the job, so it's given back: {short}"))
         work = self.home / "jobs" / jid
         shutil.rmtree(work, ignore_errors=True)
         (work / "job").mkdir(parents=True)
@@ -1844,11 +1904,11 @@ class Worker:
         except Gone as e:
             log(f"job {jid} is no longer wanted ({e}): leaving it")
             self.outcome = "gone"
-        except (KeyboardInterrupt, NotHere, OSError, http.client.HTTPException):     # this machine's trouble (or its
-            # link's), not the job's: someone else's to do
+        except (KeyboardInterrupt, NotHere, OSError, http.client.HTTPException) as e:     # this machine's trouble (or
+            # its link's), not the job's: someone else's to do
             self.outcome = "given back"
             try:
-                self.server.call(f"{api}/done", {"status": "released"}, tries=1)
+                self.give_back(api, e, tries=1)
             except Exception:  # noqa: S110 - giving it up anyway
                 pass
             raise
@@ -2190,10 +2250,17 @@ class Worker:
                 self.diag_busy = False
         threading.Thread(target=send, daemon=True).start()
 
+    def own_folders(self) -> list[Path]:
+        """The folders this script makes and fills: jobs' (deleted after each, unless one died), what jobs download
+        and keep (the models among it, counted by themselves too), and its tools and code."""
+        return [self.home / "jobs", self.home / "data", self.home / "data" / "cache" / "models", self.settings / "code",
+                self.tools_root or self.settings / "tools"]
+
     def diagnostics(self) -> dict:
         """What this machine sends when the server asks: always this, never anything the server names. What it's
         doing and since when, nvidia-smi's view now and the last GPU samples, Docker's version and this script's
-        containers and images, room and memory, this script's last lines, and its service's journal if it runs as one."""
+        containers and images, room and memory, how much each of this script's own folders takes (folder_sizes()),
+        this script's last lines, and its service's journal if it runs as one."""
         def run(cmd: list[str], most: int = 6000) -> str:
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -2213,7 +2280,7 @@ class Worker:
                "gpu": gpu_report(), "gpu_samples": [list(x) for x in list(self.watch.samples)[-6:]] if self.watch else None,
                "docker": run(["docker", "version", "--format", "{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}"], 300),
                "containers": run(["docker", "ps", "-a", "--filter", "name=bmw-", "--format", "{{.Names}} {{.Status}} {{.Image}}"]),
-               "images": images, "room_gb": room, "memory_gb": mem_available_gb(),
+               "images": images, "room_gb": room, "used_gb": folder_sizes(self.own_folders()), "memory_gb": mem_available_gb(),
                "load": list(os.getloadavg()) if hasattr(os, "getloadavg") else None, "log": list(RECENT)[-150:]}
         if self.container:
             out["job_tail"] = run(["docker", "logs", "--tail", "40", self.container], 8000)
@@ -2401,20 +2468,47 @@ def have_image(image: str) -> bool:
     return subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode == 0
 
 
-def image_download(image: str) -> int | None:
-    """How many bytes pulling an image downloads, its layers' compressed sizes for this machine, as its registry says
-    (docker manifest inspect); None if it won't say."""
+IMAGE_LEAST_GB = 1.0        # the least room asked of Docker's storage for an image, however little of it isn't here yet
+LAYERS_FILE = "layers.json"     # beside pulled.json: each image this script pulled and still has, with its layers
+WHY_MAX = 600               # the most said to the server of why a job was given back, or why this script stopped
+
+
+def image_layers(image: str) -> dict[str, int] | None:
+    """An image's layers for this machine as its registry lists them, {digest: compressed bytes}, which is what
+    pulling it downloads where none is here yet (docker manifest inspect); None if it won't say."""
     try:
         r = subprocess.run(["docker", "manifest", "inspect", "-v", image], capture_output=True, text=True, timeout=120)
         found = json.loads(r.stdout) if r.returncode == 0 else None
-    except (subprocess.SubprocessError, ValueError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
     for m in found if isinstance(found, list) else [found] if found else []:
         platform = (m.get("Descriptor") or {}).get("platform") or {}
         layers = (m.get("SchemaV2Manifest") or m.get("OCIManifest") or {}).get("layers") or []
         if layers and platform.get("os", "linux") == "linux" and platform.get("architecture", "amd64") == docker_arch():
-            return sum(int(layer.get("size") or 0) for layer in layers)
+            # (a layer the registry names no digest for is counted by its place, as one that's never here already)
+            return {str(layer.get("digest") or f"layer {i}"): int(layer.get("size") or 0) for i, layer in enumerate(layers)}
     return None
+
+
+def folder_sizes(folders: list[Path], wait: float = 8.0) -> dict[str, float]:
+    """How much each of these folders takes (GB), for diagnostics: which of this script's own (jobs left behind, what
+    jobs download, its tools and code) fills a disk that's short of room. Only the folders named, each as a whole and
+    of 10 MB or more: nothing of what else is beside them, which with --data is its owner's. Stops counting after wait
+    seconds, leaving out what it hadn't finished."""
+    until, out = time.time() + wait, {}
+    for folder in dict.fromkeys(folders):
+        total = 0
+        for at, _, files in os.walk(folder):
+            if time.time() > until:
+                return out
+            for f in files:
+                try:
+                    total += os.lstat(os.path.join(at, f)).st_size
+                except OSError:
+                    pass
+        if total >= 10 * 2**20:
+            out[str(folder)] = round(total / GB, 2)
+    return out
 
 
 def docker_arch() -> str:
@@ -2636,14 +2730,26 @@ def main() -> None:
     if as_agent():
         trim_agent_log()
     signal.signal(signal.SIGTERM, _stop)    # as Ctrl-C: the job goes back to the server
+    worker, why = None, None
     try:
-        Worker(args).run()
+        worker = Worker(args)
+        worker.run()
     except KeyboardInterrupt:
         log("stopped")
+    except SystemExit as e:     # it stopped itself: what it says as it does (a number says nothing: turned away, --setup's)
+        why = e.code if isinstance(e.code, str) else None
+        raise
+    except Exception as e:
+        why = f"an error it didn't expect: {type(e).__name__}: {e}"
+        raise
     finally:
         if not args.check:      # gone, as whoever runs the server is told (not when it updates itself: that carries on)
-            try:
-                Server(args.server, args.token).call("/worker/api/bye", {}, tries=1)
+            for _ in range(40):     # diagnostics it was asked for go before it stops, as one that stops each time it
+                if not (worker and worker.diag_busy):   # takes a job would otherwise never send them
+                    break
+                time.sleep(0.5)
+            try:    # with why, where it stopped itself: a service starts it again in a minute, only to stop again
+                Server(args.server, args.token).call("/worker/api/bye", {"why": " ".join(why.split())[:WHY_MAX]} if why else {}, tries=1)
             except Exception:  # noqa: S110 - stopping anyway
                 pass
 

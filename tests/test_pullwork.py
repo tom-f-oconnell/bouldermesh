@@ -56,12 +56,14 @@ if args[:1] == ["info"]:
     print("x86_64" if "Architecture" in fmt else str(64 * 2**30) if "MemTotal" in fmt else state); sys.exit(0)
 if args[:2] == ["manifest", "inspect"]:
     size = int(os.environ.get("FAKE_IMAGE_BYTES", "1000"))
-    print(json.dumps({{"Descriptor": {{"platform": {{"architecture": "amd64", "os": "linux"}}}}, "SchemaV2Manifest": {{"layers": [{{"size": size}}]}}}}))
+    named = json.loads(os.environ.get("FAKE_LAYERS", "{{}}")).get(args[-1])      # its layers by digest, where the test names them
+    layers = [{{"digest": d, "size": n}} for d, n in named.items()] if named else [{{"size": size}}]
+    print(json.dumps({{"Descriptor": {{"platform": {{"architecture": "amd64", "os": "linux"}}}}, "SchemaV2Manifest": {{"layers": layers}}}}))
     sys.exit(0)
 if args[:2] == ["image", "rm"]:
     sys.exit(0)
 if args[:2] == ["image", "inspect"]:
-    sys.exit(0 if os.path.exists(os.path.join(state, "have-image")) else 1)
+    sys.exit(0 if os.path.exists(os.path.join(state, "have-image")) or args[-1] in os.environ.get("FAKE_HAVE", "").split(",") else 1)
 if args[:1] == ["pull"]:
     open(os.path.join(state, "have-image"), "w").close(); print("sha256:0123"); sys.exit(0)
 if args[:2] == ["rm", "-f"]:
@@ -359,6 +361,94 @@ assert "held" not in board.work(m, "127.0.0.1", {**ask, "version": SCRIPT_VERSIO
 assert me not in board.rested and me not in board.died
 print("jobs that die at once OK")
 
+# --- a machine that gives jobs back: why it did is kept with the job and as its state, which is no longer "working";
+# GAVE_BACK_MOST in a row with none finished between rest it and put it in trouble (told once, its diagnostics asked
+# for), until it finishes a job; and a script that stops itself says why as it goes (atlas, Dec 18-23) -------------------
+troubles: list = []
+board.trouble = lambda m, why: troubles.append((m["name"], why))
+p = project("back")
+logged = []
+got = in_thread(board.reconstruct, p / "photos", p / "work", TMP / "out-back", logged.append)
+for _ in range(100):
+    if any(j.state == "queued" for j in board.jobs.values()):
+        break
+    time.sleep(0.1)
+
+
+def gives_back(report: dict, held: float = 0, said: dict | None = None) -> str:
+    took = board.work(board.machine(hal["token"]), "127.0.0.1", said or ask)
+    assert "job" in took, took
+    board.jobs[took["job"]["id"]].taken -= held
+    assert call(f"/worker/api/jobs/{took['job']['id']}/done", report, hal["token"])[0] == 200
+    return took["job"]["id"]
+
+
+now = lambda: board.current(me)     # noqa: E731
+jid = gives_back({"status": "released", "why": "not enough room for the job,\n  so it's given back: /var/lib/docker has 9.0 GB free"})
+for _ in range(50):
+    if any("stopped before finishing" in line for line in logged):
+        break
+    time.sleep(0.1)
+room = "not enough room for the job, so it's given back: /var/lib/docker has 9.0 GB free"
+assert f"remote: hal stopped before finishing ({room}): waiting for another machine" in logged, logged
+assert board.q("SELECT outcome, error FROM machine_jobs WHERE id=?", jid, one=True) == {"outcome": "released", "error": room}
+assert now()["state"] == "idle" and now()["why"].startswith("gave back meshing (back) 0 s after taking it: not enough room"), now()
+assert board.gave_back == {me: 1} and me not in board.rested and not troubles
+gives_back({"status": "released"})          # a script that says no reason: counted where it had the job for seconds
+assert board.gave_back == {me: 2} and now()["why"].endswith("0 s after taking it: it didn't say why (an older script)"), now()
+gives_back({"status": "released"}, held=300)    # ... but not where it had it longer, as when its owner stopped it mid-job
+assert board.gave_back == {me: 2} and now()["why"] == "gave back meshing (back) 300 s after taking it, without saying why", now()
+gives_back({"status": "released", "why": "its script was stopped", "stopped": True})    # nor a stop it says is one
+assert board.gave_back == {me: 2} and now()["why"].endswith("after taking it: its script was stopped"), now()
+assert board.asks(board.machine(hal["token"])) == {} and not troubles and me not in board.rested
+gives_back({"status": "released", "why": "Docker couldn't run it: no space left on device"}, held=700)     # the third: rested
+assert me in board.rested and board.rested[me][1] == SCRIPT_VERSION, board.rested
+assert board.rested[me][2] == ("it gave back its last 3 jobs, with none finished between: given no more for 30 min, or until its "
+                               "script changes"), board.rested[me]
+assert now()["state"] == "held back" and now()["why"] == board.rested[me][2], now()
+assert troubles == [("hal", "the last of 3 jobs it gave back in a row, meshing (back) 12 min after taking it: Docker couldn't run it: "
+                            "no space left on device")], troubles
+row = {x["name"]: x for x in board.state()["machines"]}["hal"]
+assert row["status"] == "held back" and row["trouble"]["why"] == troubles[0][1] and row["trouble"]["since"] > time.time() - 60, row
+assert board.asks(board.machine(hal["token"])) == {"diagnostics": True}, "its diagnostics are asked for as it's told"
+r = board.work(board.machine(hal["token"]), "127.0.0.1", ask)
+assert "job" not in r and r["why"] == f"held back: {board.rested[me][2]}" and r["held"], r
+board.rested[me] = (0.0, *board.rested[me][1:])     # the rest over: it's tried with one job, and rested at once if that comes back
+gives_back({"status": "released", "why": "Docker couldn't run it: no space left on device"})
+assert me in board.rested and "its last 4 jobs" in board.rested[me][2] and len(troubles) == 1, (board.rested, troubles)
+since = board.q("SELECT trouble, trouble_at FROM machines WHERE id=?", me, one=True)
+assert since["trouble"].startswith("the last of 4 jobs it gave back in a row, meshing (back) 0 s after") and \
+    since["trouble_at"] == row["trouble"]["since"], "the same trouble, since it began"
+gives_back({"status": "released", "why": "Docker couldn't run it"}, said={**ask, "version": SCRIPT_VERSION + 1})   # another script: tried
+assert board.rested[me][1] == SCRIPT_VERSION + 1 and "its last 5 jobs" in board.rested[me][2] and len(troubles) == 1
+board.q("UPDATE machines SET trouble_told=? WHERE id=?", time.time() - pullwork.TROUBLE_AGAIN - 1, me)
+board.rested.pop(me)
+gives_back({"status": "released", "why": "Docker couldn't run it"})
+assert len(troubles) == 2 and troubles[1][1].startswith("the last of 6 jobs it gave back in a row"), "still so a day on: told again"
+board.rested.pop(me)
+board.q("UPDATE machines SET diag_asked=NULL WHERE id=?", me)
+r = worker(hal["token"], "--once")      # a job finished: no longer in trouble, and counted from nothing again
+got["thread"].join(60)
+assert "value" in got, (got, r.stdout, r.stderr)
+assert troubles[2:] == [("hal", None)] and not board.gave_back, (troubles, board.gave_back)
+assert board.q("SELECT trouble, trouble_at, trouble_told FROM machines WHERE id=?", me, one=True) == {"trouble": None, "trouble_at": None, "trouble_told": None}
+assert {x["name"]: x for x in board.state()["machines"]}["hal"]["trouble"] is None
+# a script that stops itself says why with its goodbye: offline from then, for that reason, and in trouble
+assert call("/worker/api/bye", {}, hal["token"])[0] == 200 and now()["state"] != "offline" and len(troubles) == 3, "stopped by its owner: nothing to say"
+short = "not starting: /home/x/.bouldermesh-worker has 2.0 GB free, and jobs need about 6.0 GB there"
+assert call("/worker/api/bye", {"why": short}, hal["token"])[0] == 200
+assert now() == {"state": "offline", "why": f"its script stopped: {short}", "start": now()["start"]}, now()
+assert troubles[3:] == [("hal", f"its script stopped: {short}")], troubles
+assert {x["name"]: x for x in board.state()["machines"]}["hal"]["status"] == "not connected", "not waiting for work, though heard from just now"
+assert call("/worker/api/bye", {"why": short}, hal["token"])[0] == 200 and len(troubles) == 4, "started again by its service, and stopped again: told once"
+assert call("/worker/api/bye", {"why": ["not", "text"]}, hal["token"])[0] == 200 and len(troubles) == 4
+board._trouble(board.machine(hal["token"]), None)
+board.q("UPDATE machines SET diag_asked=NULL WHERE id=?", me)
+assert troubles[4:] == [("hal", None)]
+board.trouble = lambda m, why: None
+board.work(board.machine(hal["token"]), "127.0.0.1", ask)
+print("jobs given back OK")
+
 # --- a project's jobs sent to a machine first (send_first()): kept from others while it's there and could take them,
 # until it hands one back or PREFER_WAIT passes; and taken by it ahead of other work --------------------------------
 board.project_of = lambda label: "firstproj" if label == "first" else None
@@ -542,6 +632,9 @@ board.native = lambda: {KIND: {"version": 2, "url": f"http://127.0.0.1:{tools_ht
 r = worker(hal["token"], "--once", *mac, env={**ENV, "FAKE_JOB": made})
 assert r.returncode and "isn't the file its .sha256 names" in r.stderr and "value" not in got, (r.stdout, r.stderr)
 assert not list((TMP / "mac" / "tools").glob("*")), "nothing kept of a pack that isn't what was published"
+assert board.q("SELECT trouble FROM machines WHERE id=?", hal["id"], one=True)["trouble"].startswith("its script stopped: what came from "), \
+    "and the server hears why it stopped"
+board.q("UPDATE machines SET diag_asked=NULL WHERE id=?", hal["id"])    # (asked for with that; diagnostics look at Docker, which isn't what's checked next)
 (served / "tools.tar.gz.sha256").write_text(hashlib.sha256((served / "tools.tar.gz").read_bytes()).hexdigest() + "  tools.tar.gz\n")
 there = TMP / "mac" / "tools" / f"{KIND}-v2"
 native_job = (made + f' && test "$DATA_DIR" = "{TMP / "mac" / "data"}" && test "$COLMAP4_BIN" = "{there}/bin/colmap4" && test "$TOOLS_PYTHON" = 1'
@@ -713,6 +806,36 @@ assert "value" in got, (got, r.stdout, r.stderr)
 shutil.rmtree(got["value"][1])
 assert "image rm ghcr.io/me/bouldermesh:older" in (fake / "calls").read_text(), "the image it pulled before is deleted"
 assert json.loads((TMP / "home" / "pulled.json").read_text()) == ["ghcr.io/me/bouldermesh:abc123"]
+assert board.q("SELECT trouble FROM machines WHERE id=?", hal["id"], one=True)["trouble"] is None, "over, with a job finished"
+# only the layers that the images it pulled before don't already hold count: the next build, which shares its big ones,
+# needs little room (a deploy's image asked room for all of itself, 24 GB for 2 MB of new layers, until Dec 23, 2026)
+(fake / "have-image").unlink()
+older, huge = "ghcr.io/me/bouldermesh:older", 10**15
+layers = {older: {"sha256:base": huge, "sha256:was": 1000}, image[0]: {"sha256:base": huge, "sha256:now": 2000}}
+(TMP / "home" / "pulled.json").write_text(json.dumps([older]))
+assert json.loads((TMP / "home" / "layers.json").read_text()) == {image[0]: {"layer 0": 1000}}, "kept with the image it pulled"
+(TMP / "home" / "layers.json").unlink()
+got = in_thread(board.task, "beta", {"mesh/cameras.json": src / "cameras.json"}, {"why": "test"}, "beta: m3 layers", print)
+time.sleep(0.5)
+r = worker(hal["token"], "--once", env={**ENV, "FAKE_LAYERS": json.dumps(layers)})      # the older image is gone: all of it to pull
+assert r.returncode and "needs about 3725290.3 GB (its layers, kept and unpacked)" in r.stderr, r.stdout + r.stderr
+why = board.q("SELECT trouble FROM machines WHERE id=?", hal["id"], one=True)["trouble"]
+assert why.startswith("its script stopped: not enough room for the job, so it's given back: Docker keeps images in "), why
+assert board.current(hal["id"])["state"] == "offline" and board.current(hal["id"])["why"] == why, "the server has why it gave the job back and stopped"
+assert not (TMP / "home" / "layers.json").exists()
+r = worker(hal["token"], "--once", env={**ENV, "FAKE_LAYERS": json.dumps({**layers, image[0]: {"sha256:base": 1000, "sha256:now": huge}}),
+                                        "FAKE_HAVE": older})        # here, but what's new is too big
+assert r.returncode and "(the 931322.6 GB of its layers that aren't here yet, of 931322.6, kept and unpacked)" in r.stderr, r.stdout + r.stderr
+assert json.loads((TMP / "home" / "layers.json").read_text()) == {older: layers[older]}, "the older image's layers, asked of its registry once"
+r = worker(hal["token"], "--once", env={**ENV, "FAKE_LAYERS": json.dumps(layers), "FAKE_HAVE": older, "FAKE_JOB": made})
+got["thread"].join(30)
+assert "value" in got, (got, r.stdout, r.stderr)
+shutil.rmtree(got["value"][1])
+assert (fake / "calls").read_text().count(f"manifest inspect -v {older}") == 1, (fake / "calls").read_text()[-2000:]
+assert json.loads((TMP / "home" / "layers.json").read_text()) == {image[0]: layers[image[0]]}, "the one it has now, for the next build's room"
+assert json.loads((TMP / "home" / "pulled.json").read_text()) == [image[0]]
+assert board.q("SELECT trouble FROM machines WHERE id=?", hal["id"], one=True)["trouble"] is None
+board.q("UPDATE machines SET diag_asked=NULL WHERE id=?", hal["id"])
 # Docker failing to start the container (exit 125, as on hal-2 with its disk full, Nov 15): given back, with Docker's
 # own words, not failed
 got = in_thread(board.task, "beta", {"mesh/cameras.json": src / "cameras.json"}, {"why": "test"}, "beta: m4", print)
@@ -720,6 +843,9 @@ time.sleep(0.5)
 r = worker(hal["token"], "--once", env={**ENV, "FAKE_JOB": "echo 'docker: Error response from daemon: no space left on device.'; "
                                                          "echo \"Run 'docker run --help' for more information\"; exit 125"})
 assert "Docker couldn't run it: docker: Error response from daemon: no space left on device." in r.stdout, r.stdout + r.stderr
+gave = board.current(hal["id"])
+assert gave["state"] == "idle" and gave["why"].startswith("gave back beta (beta: m4) ") and \
+    gave["why"].endswith("after taking it: Docker couldn't run it: docker: Error response from daemon: no space left on device."), gave
 assert [j["state"] for j in board.state()["jobs"]] == ["queued"], "Docker's own failure gives the job back"
 r = worker(hal["token"], "--once", env={**ENV, "FAKE_JOB": made})
 got["thread"].join(30)
@@ -733,6 +859,10 @@ got = in_thread(board.reconstruct, p / "photos", p / "work", TMP / "out6", print
 time.sleep(0.5)
 r = worker(hal["token"], "--once", "--image-prefix", "ghcr.io/someone-else/")
 assert r.returncode and "only runs images starting ghcr.io/someone-else/" in r.stderr, r.stderr
+assert board.q("SELECT trouble FROM machines WHERE id=?", hal["id"], one=True)["trouble"] == \
+    "its script stopped: the server asked for ghcr.io/me/bouldermesh:abc123, and this machine only runs images starting ghcr.io/someone-else/"
+board._trouble(board.machine(hal["token"]), None)
+board.q("UPDATE machines SET diag_asked=NULL WHERE id=?", hal["id"])
 st = board.state()
 assert [j["state"] for j in st["jobs"]] == ["queued"], st["jobs"]
 ctl.stop()
@@ -1175,6 +1305,10 @@ assert board.diagnostics_of(card["id"])["report"] == {"declined": "its owner tur
 # the script: says what nvidia-smi has of its GPU as it starts, sends its diagnostics when asked, and none with --no-diagnostics
 board.ask_diagnostics(box["id"])
 denv = {**ENV, "FAKE_GPU": str(gpu_file), "FAKE_GPU_INFO": "NVIDIA GeForce RTX 2070, 8192, 800, 7392, [N/A], 550.54"}
+(TMP / "gbox" / "data" / "models").mkdir(parents=True, exist_ok=True)
+(TMP / "gbox" / "data" / "models" / "weights.bin").write_bytes(b"\0" * (12 * 2**20))
+(TMP / "gbox" / "holiday").mkdir(exist_ok=True)     # its owner's, beside the script's own (as --data on a shared disk has)
+(TMP / "gbox" / "holiday" / "film.bin").write_bytes(b"\0" * (12 * 2**20))
 gpu_file.write_text("[N/A], 800, 8192")     # a card whose utilization nvidia-smi can't give: its memory still read
 r = subprocess.run([sys.executable, str(SCRIPT), "--server", URL, "--token", box["token"], "--home", str(TMP / "gbox"), "--once",
                     "--gpu", "all"], env=denv, capture_output=True, text=True, timeout=120)
@@ -1183,6 +1317,7 @@ assert "the server asked for this machine's diagnostics: sent" in r.stdout, r.st
 d = board.diagnostics_of(box["id"])
 assert d["report"]["version"] == SCRIPT_VERSION and d["report"]["gpu"]["gpus"][0]["util"] is None and d["report"]["log"], d["report"]
 assert d["report"]["doing"]["what"] == "asking for work" and d["gpu_info"]["gpus"][0]["total_mb"] == 8192.0, d
+assert d["report"]["used_gb"] == {str(TMP / "gbox" / "data"): 0.01}, "its own folders of 10 MB and more, in GB: nothing of what's beside them"
 assert "isn't known yet" not in (board.current(box["id"])["why"] or ""), "its memory was read"
 board.ask_diagnostics(box["id"])
 r = subprocess.run([sys.executable, str(SCRIPT), "--server", URL, "--token", box["token"], "--home", str(TMP / "gbox"), "--once",

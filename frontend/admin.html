@@ -1091,7 +1091,9 @@ function render(s){
       m.reserve ? `<div><span class="tag">kept for ${esc(m.reserve.map(t => TASK_LABELS[t] || t).join(' and ') || 'nothing')}</span></div>` : ''}${
       m.firsts?.length ? `<div><span class="tag" title="These projects' jobs go to it first: ${esc(m.firsts.map(f => f.id).join(', '))}">sent first: ${esc(m.firsts.map(f => f.name).join(', '))}</span></div>` : ''}${m.held ? `<div class="note warn">${m.held} mesh(es) made, waiting for its approval</div>` : ''}</td>
       <td class="${m.status === 'working' ? 'ok' : m.status === 'revoked' || m.status === 'denied' ? 'bad' : m.status === 'awaiting approval' || m.status === 'held back' ? 'warn' : ''}">${esc(m.status)}${m.job ? ` (${esc(m.job.project)}, ${m.job.minutes} min)` : ''}${
-        m.now && ['held back', 'idle', 'offline'].includes(m.now.state) ? `<div class="note">${esc(m.now.state)} for ${ago(m.now.start)}${m.now.why ? `: ${esc(m.now.why)}` : ''}</div>` : ''}</td>
+        m.now && ['held back', 'idle', 'offline'].includes(m.now.state) ? `<div class="note">${esc(m.now.state)} for ${ago(m.now.start)}${m.now.why ? `: ${esc(m.now.why)}` : ''}</div>` : ''}${
+        m.trouble ? `<div class="note warn" title="Kept until it finishes a job. Its diagnostics were asked for as this began: Show has its own log of then.">can't run jobs${m.trouble.since ? `, for ${ago(m.trouble.since)}` : ''}${
+          m.now && m.now.why === m.trouble.why ? '' : `: ${esc(m.trouble.why)}`}</div>` : ''}</td>
       <td>${shares(m.day)}<div class="note">${shares(m.week).replace(/ <small.*/, '')}</div></td>
       <td>${seen(m.last_seen)}</td><td>${esc(m.address || '')}</td><td>${m.done} / ${m.failed}</td><td>${m.status === 'revoked' || m.status === 'denied' ? '' : m.provisional
         ? `<button data-mapprove="${esc(m.id)}">Approve</button> <button class="danger" data-mdeny="${esc(m.id)}">Deny</button>`

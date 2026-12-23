@@ -21904,6 +21904,22 @@ def machine_gpu_fault(m: dict, fault: str | None) -> None:
     threading.Thread(target=NOTIFIER.send, args=(title, text), kwargs={"priority": 4 if fault else 2}, daemon=True).start()
 
 
+def machine_trouble(m: dict, why: str | None) -> None:
+    """Tells your phone a worker can't do its work (pullwork.Board._trouble(): it gives back job after job, or its
+    script stopped itself, with its reason where its script says one), or with None that it has finished a job again,
+    in the background. The admin page's Machines list keeps the reason on its row meanwhile, and its diagnostics,
+    asked for as this is told, once they come."""
+    name = m.get("name") or f"#{m['id']}"
+    if why:
+        title = f"Worker {name} can't run jobs"
+        text = (f"{why[:1].upper()}{why[1:]}{'' if why.endswith('.') else '.'} Its diagnostics are asked for, with its own log of this: "
+                "Machines, on the admin page.")
+    else:
+        title, text = f"Worker {name} runs jobs again", "It finished one."
+    threading.Thread(target=NOTIFIER.send, args=(title, text), kwargs={"priority": 4 if why else 2, "tags": ["warning"] if why else None},
+                     daemon=True).start()
+
+
 ACCOUNTS = accounts_mod.Accounts(DATA / "accounts.sqlite")
 # what an account's token may change (a method and a path): anything else needs the site's owner. The account's own
 # routes (/api/account/...) check for themselves.
@@ -24407,6 +24423,7 @@ MACHINES = pullwork.Board(DATA / "compute" / "machines.sqlite", DATA / "compute"
                           came_went=came_went("machine"), idle_why=lambda: machines_idle_why(), downloaded=script_downloaded("worker"),
                           cpu_image=lambda image: cpu_image_for(image), describe=lambda task, label: describe_job(task, label),
                           gpu_fault=lambda m, fault: machine_gpu_fault(m, fault), models=MODELS,
+                          trouble=lambda m, why: machine_trouble(m, why),
                           native=lambda: native_tools.offered(compute_settings()["compute.image"], os.environ.get("BOULDERMESH_MAC_TOOLS_URL")))
 MACHINES.refingerprint = kept_fingerprint
 MACHINES.project_of = lambda label: job_project(label)

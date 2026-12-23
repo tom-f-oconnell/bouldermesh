@@ -44,6 +44,15 @@ does whose memory others keep for 20 min then (pipeline.VGGT_WAIT), and the job 
 every mesh is made as it would be with VGGT. Each machine's state as it asks
 (working, idle, held back, awaiting approval, or offline once it stops asking) is kept as it changes, in machine_states,
 and logged, for the admin page's share of time in each.
+
+A machine that can't run a job gives it back for another (finish(), "released"), and its script says why where it
+knows to (the image has no room, Docker wouldn't start, the job's files wouldn't come); one whose script stops itself
+says why as it goes (bye()). Both are kept with what was given back (machine_jobs.error, redolog) and as the machine's
+state, which is no longer "working". A machine that gives back GAVE_BACK_MOST jobs in a row with none finished between
+is rested (GAVE_BACK_REST, then tried with one job), and it, like one whose script stopped itself, is in trouble
+(_trouble()): kept on its row for the admin page, told once to whoever runs the site, and its diagnostics asked for,
+until it finishes a job. Before this a machine in that state looked busy: atlas took and gave back 4,595 jobs in five
+days (Dec 18-23, 2026), about one a minute, its row saying "working" throughout and nothing saying why.
 """
 from __future__ import annotations
 
@@ -288,7 +297,8 @@ class Board:
                  idle_why: Callable[[], str | None] = lambda: None, cpu_image: Callable[[str], str] = lambda image: image,
                  describe: Callable[[str, str], dict] = lambda task, label: {},
                  gpu_fault: Callable[[dict, str | None], None] = lambda m, fault: None, models: Path | None = None,
-                 native: Callable[[], dict] = lambda: {}):
+                 native: Callable[[], dict] = lambda: {},
+                 trouble: Callable[[dict, str | None], None] = lambda m, why: None):
         self.db_path, self.files, self.image, self.jobctl = db_path, files, image, jobctl
         self.native = native            # the tools for machines that run jobs without Docker, by platform
         self._code: tuple[str, bytes] | None = None     # this server's job code, packed once (code())
@@ -300,6 +310,8 @@ class Board:
         self.models = models        # the models handed to machines for their jobs (JOB_MODELS): a folder each
         self.gpu_fault = gpu_fault      # told once when a machine's GPU stops answering (what nvidia-smi says), and None once it does again
         self._faults: dict[str, str] = {}   # each machine's GPU fault last told, by id (kept in machines.gpu_fault)
+        self.trouble = trouble          # told when a machine can't do its work (_trouble(): why), and None once it finishes a job again
+        self.gave_back: dict[str, int] = {}     # by machine: jobs it gave back (_gave_back()), since one it finished
         self._said: dict[str, tuple[str, float]] = {}   # each machine's reason for its state last logged, and when
         self.paused: str | None = None      # why no new job is given out (the server about to restart), but DRAIN_TASKS; those running go on
         self.parked: dict[str, str] = {}    # machines given no new job, by id, with why (an EC2 machine to end once its job is done)
@@ -354,7 +366,9 @@ class Board:
             for col, kind in (("gpu_info", "TEXT"), ("diag", "TEXT"), ("diag_at", "REAL"), ("diag_asked", "REAL"),
                               ("sent_bytes", "INTEGER DEFAULT 0"), ("got_bytes", "INTEGER DEFAULT 0"), ("mem_gb", "REAL"), ("mem_at", "REAL"),
                               ("up_bps", "REAL"), ("down_bps", "REAL"), ("gpu_fault", "TEXT"), ("reserve", "TEXT"), ("takes", "TEXT"),
-                              ("firsts", "TEXT")):
+                              ("firsts", "TEXT"),
+                              # and why it can't do its work, since when, and when that was last told (_trouble())
+                              ("trouble", "TEXT"), ("trouble_at", "REAL"), ("trouble_told", "REAL")):
                 if col not in {r[1] for r in con.execute("PRAGMA table_info(machines)")}:
                     con.execute(f"ALTER TABLE machines ADD COLUMN {col} {kind}")
             registration.migrate(con, "machines")
@@ -823,10 +837,17 @@ class Board:
             if doing and (not cur or cur["state"] != "working"):
                 self._state({**m, "last_seen": now}, "working", doing.label)
 
-    def bye(self, m: dict) -> None:
+    def bye(self, m: dict, why: str | None = None) -> None:
         """A machine's script stopped: it's gone, at once, for telling of it (presence.py). It still counts as there
-        for CONNECTED, as one run again at once (--once, or restarted) takes the next job without waiting."""
+        for CONNECTED, as one run again at once (--once, or restarted) takes the next job without waiting. why: what
+        its script said as it stopped itself (scripts since Dec 23, 2026: no room to start, Docker not answering, an
+        error it didn't expect; nothing when its owner stopped it): then it's offline from now, with that for the
+        reason, and in trouble (_trouble()), as a service that starts it again each minute only stops again."""
         self.q("UPDATE machines SET bye_at=? WHERE id=?", time.time(), m["id"])
+        why = _words(why)
+        if why:
+            self._state(m, "offline", f"its script stopped: {why}")
+            self._trouble(m, f"its script stopped: {why}")
 
     def presence(self) -> list:
         """Tell of machines that came or went since (presence.sweep())."""
@@ -1229,11 +1250,16 @@ class Board:
                 return again
         elif status == "ok":
             self.died.pop(m["id"], None)
+            self.gave_back.pop(m["id"], None)
         with self.cond:
             j = self._mine(m, job_id)
             if status == "released":
-                self._ended(j, "released")
-                self._requeue(j, f"remote: {j.machine_name} stopped before finishing: waiting for another machine")
+                why, held = _words(report.get("why")), (time.time() - j.taken if j.taken else None)
+                task, label = j.task, j.label
+                self._ended(j, "released", why)
+                self._requeue(j, f"remote: {j.machine_name} stopped before finishing{f' ({why})' if why else ''}: "
+                                 "waiting for another machine")
+                self._gave_back(m, task, label, held, why, bool(report.get("stopped")))
                 return {"ok": True}
             back = HANDED_BACK.search(str(report.get("error") or "")) if status != "ok" and j.task == "reconstruct" else None
             if back:        # VGGT needed after all, and its GPU too small for it, or short of memory: for one with room
@@ -1257,7 +1283,59 @@ class Board:
                 self.q("UPDATE machine_jobs SET gpu_busy=?, gpu_name=? WHERE id=?", max(0.0, busy), str(gpu.get("name") or "")[:80] or None, j.id)
         col = "done" if status == "ok" else "failed"
         self.q(f"UPDATE machines SET {col}={col}+1 WHERE id=?", m["id"])
+        if status == "ok":
+            self._trouble(m, None)
         return {"ok": True}
+
+    def _gave_back(self, m: dict, task: str, label: str, held: float | None, why: str | None, stopped: bool = False) -> None:
+        """A machine gave a job back, held seconds after taking it: it isn't working on it now, whatever it last asked
+        (its state said "working" until it next asked, for days where each job went back within seconds). Unless its
+        owner or its service stopped its script (stopped), or a script that says no reason (one from before Dec 23,
+        2026) held it longer than GAVE_BACK_WITHIN, which is taken for the same, it's counted against the machine:
+        GAVE_BACK_MOST in a row with none finished between and it's given nothing for GAVE_BACK_REST, or until its
+        script changes, and is in trouble (_trouble()). The count stays until it finishes a job, so the first it gives
+        back after a rest rests it again: one a rest, not one a minute."""
+        took = "" if held is None else f" {held:.0f} s after taking it" if held < 600 else f" {held / 60:.0f} min after taking it"
+        said = f"gave back {TASK_NAMES.get(task, task)} ({label}){took}"
+        if stopped:
+            return self._state(m, "idle", f"{said}: its script was stopped")
+        if not why and (held is None or held > GAVE_BACK_WITHIN):
+            return self._state(m, "idle", f"{said}, without saying why")
+        why = why or "it didn't say why (an older script)"
+        with self.cond:
+            n = self.gave_back[m["id"]] = self.gave_back.get(m["id"], 0) + 1
+            rest = n >= GAVE_BACK_MOST and m["id"] not in self.rested
+            if rest:
+                rested = (f"it gave back its last {n} jobs, with none finished between: given no more for "
+                          f"{GAVE_BACK_REST // 60} min, or until its script changes")
+                script = (self.asked.get(m["id"]) or {}).get("version") or (re.search(r"script (\d+)", m.get("client") or "") or [0, 0])[1]
+                self.rested[m["id"]] = (time.time() + GAVE_BACK_REST, int(script), rested)
+        if not rest:
+            return self._state(m, "idle", f"{said}: {why}")
+        self.log(f"machines: {m['name']} rested: {rested}")
+        self._state(m, "held back", rested)
+        self._trouble(m, f"the last of {n} jobs it gave back in a row, {TASK_NAMES.get(task, task)} ({label}){took}: {why}")
+
+    def _trouble(self, m: dict, why: str | None) -> None:
+        """A machine can't do its work (why: it gives back job after job, or its script stopped itself), or with None
+        has finished a job again. Kept on its row (trouble, and since when) for the admin page until then; told
+        (self.trouble) as it starts, again only if it's still so TROUBLE_AGAIN later, and once as it ends; and its
+        diagnostics are asked for as it's told (asks()), for its own log of the moment, which has the reason where
+        its script is one that doesn't say (one from before Dec 23, 2026)."""
+        now = time.time()
+        row = self.q("SELECT trouble, trouble_told FROM machines WHERE id=?", m["id"], one=True)
+        if row is None or (why is None and not row["trouble"]):
+            return
+        if why is None:
+            self.q("UPDATE machines SET trouble=NULL, trouble_at=NULL, trouble_told=NULL WHERE id=?", m["id"])
+            self.log(f"machines: {m['name']} finished a job again, after: {row['trouble']}")
+            return self.trouble(m, None)
+        self.q("UPDATE machines SET trouble=?, trouble_at=COALESCE(trouble_at, ?) WHERE id=?", why[:2 * WHY_MAX], now, m["id"])
+        if row["trouble"] and now - (row["trouble_told"] or 0) < TROUBLE_AGAIN:
+            return
+        self.q("UPDATE machines SET trouble_told=?, diag_asked=? WHERE id=?", now, now, m["id"])
+        self.log(f"machines: {m['name']} is in trouble: {why}")
+        self.trouble(m, why)
 
     def _ended(self, j: Job, outcome: str, error: str | None = None) -> None:
         """Keep how a job ended (done, failed, released by its machine, or gone: stopped here, or its machine lost),
@@ -1747,12 +1825,15 @@ class Board:
                 status = "awaiting approval"
             elif seen.get(m["id"], 0) > now - CONNECTED:
                 cur = self.current(m["id"])
-                status = "working" if doing else "held back" if cur and cur["state"] == "held back" else "waiting for work"
+                # (heard from lately, yet offline: its script said why it stopped as it went, bye())
+                status = "working" if doing else "held back" if cur and cur["state"] == "held back" else \
+                    "not connected" if cur and cur["state"] == "offline" else "waiting for work"
             else:
                 status = "not connected"
             machines.append({"id": m["id"], "name": m["name"], "status": status, "last_seen": m["last_seen"], "address": m["last_ip"],
                              "token_kept": bool(m["token"]), "gpu_info": _json(m.get("gpu_info")),
                              "diag_at": m.get("diag_at"), "diag_asked": m.get("diag_asked"),
+                             "trouble": {"why": m["trouble"], "since": m.get("trouble_at")} if m.get("trouble") else None,
                              "client": m["client"], "gpu": bool(m["gpu"]), "cpus": m["cpus"], "done": m["done"], "failed": m["failed"],
                              "reserve": sorted(reserved(m)) if reserved(m) is not None else None, "firsts": _json(m.get("firsts")) or [],
                              "mem_gb": m.get("mem_gb") if (m.get("mem_at") or 0) > now - MEM_WINDOW else None,
@@ -1798,6 +1879,12 @@ DIED_WITHIN = 120   # seconds from a job's being taken within which its failing 
 DIED_OTHERS = 2     # machines a job may die at once on and still go to another
 DIED_MOST = 3       # such deaths on a machine, with no job finished between, that rest it
 DIED_REST = 60 * 60     # seconds it's then given nothing (or until its script's version changes)
+GAVE_BACK_WITHIN = 120      # seconds from a job's being taken within which a script that doesn't say why it gave it
+                            # back (one from before Dec 23, 2026) is taken to have been unable to run it, not stopped
+GAVE_BACK_MOST = 3          # jobs a machine gives back in a row, with none finished between, that rest it
+GAVE_BACK_REST = 30 * 60    # seconds it's then given nothing (or until its script's version changes), each time
+WHY_MAX = 600               # the most kept of a machine's reason for giving a job back, or for stopping
+TROUBLE_AGAIN = 86400       # a machine still in trouble this long after it was told of is told of again
 PREFER_WAIT = 2 * 60 * 60   # seconds a job waits for the machine it's sent first (Board.send_first()) while that one is busy
 HANDED_BACK_OTHER = re.compile(r"needs_other_machine=1")    # ... for a machine other than this one (pipeline.NeedsAnotherMachine)
 OTHER_MOST = 2      # machines that may hand a job back so before it fails: two failing the same way is the job's own trouble
@@ -1815,6 +1902,12 @@ def reserved(m: dict) -> set[str] | None:
     """The only kinds of job a machine (its row) is kept for (Board.reserve()), or None for any."""
     got = _json(m.get("reserve"))
     return {str(t) for t in got} if isinstance(got, list) else None
+
+
+def _words(v, most: int = WHY_MAX) -> str | None:
+    """What a machine's script said in its own words (why it gave a job back, why it stopped), on one line and no
+    longer than most; None for nothing, or anything but text."""
+    return " ".join(v.split())[:most] or None if isinstance(v, str) else None
 
 
 def _number(v) -> float | None:
@@ -1989,9 +2082,13 @@ def handler_for(board: Board, log: Callable[[str], None]):
 
             def post():
                 if u.path == "/worker/api/bye":     # its script stopped
-                    self.body(2**16)
-                    board.bye(who)
-                    log(f"machines: {who['name']} said goodbye")
+                    try:
+                        said = json.loads(self.body(2**16) or b"{}")
+                    except ValueError:
+                        said = {}
+                    why = _words(said.get("why")) if isinstance(said, dict) else None
+                    board.bye(who, why)
+                    log(f"machines: {who['name']} said goodbye" + (f": {why}" if why else ""))
                     return self.json({"ok": True})
                 if u.path == "/worker/api/diagnostics":
                     out = board.diagnostics(who, json.loads(self.body(2 * DIAG_MAX) or b"{}"))
@@ -2021,7 +2118,8 @@ def handler_for(board: Board, log: Callable[[str], None]):
                     return self.json({"received": got})
                 report = json.loads(self.body(2**20) or b"{}")
                 out = board.finish(who, m[1], report)
-                log(f"machines: {who['name']}: job {m[1]} {report.get('status')}" + (f": {report.get('error')}" if report.get("error") else ""))
+                log(f"machines: {who['name']}: job {m[1]} {report.get('status')}" + (f": {report.get('error')}" if report.get("error") else "")
+                    + (f": {_words(report.get('why'))}" if _words(report.get("why")) else ""))
                 return self.json(out)
 
             self.handle_errors(post)

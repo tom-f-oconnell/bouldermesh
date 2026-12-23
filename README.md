@@ -2890,8 +2890,10 @@ machine. *Run more on* adds up to that many machines (2 by default):
   remembered token, and `--register` makes a new one in its place. Jobs' photos and results, and the models they download (a
   few GB), go there too, or in `--data DIR`, such as on a bigger disk. Before starting, and before each job, it checks
   there's room there for two climbs (3 GB each) and the models still to download (5.5 GB the first time; `--need-gb`
-  changes that), and before pulling an image, room in Docker's storage for about four times its download (18 GB if the
-  registry won't say); short of either, it gives the job back and stops, saying what's short. Each job's folder goes when
+  changes that), and before pulling an image, room in Docker's storage for about four times what it has to download
+  of it: its layers that the images it pulled before don't already hold, 1 GB at the least (18 GB if the registry won't
+  say). The next build is mostly the same layers, so it needs room for the few MB that changed, not for all 6 GB again.
+  Short of either, it gives the job back and stops, saying what's short, to the server too. Each job's folder goes when
   it's done, and an image it pulled goes once it pulls a newer one. It shares the machine: it takes no climb while others
   keep its GPU busier than 50% (`--busy-gpu-util`; a median over 3 min, and quiet again over 5 before it carries on), or
   while less than 12 GB of memory is free (`--need-ram-gb`; also `BOULDERMESH_NEED_RAM_GB`), taking filtering, beta and
@@ -2935,9 +2937,20 @@ machine. *Run more on* adds up to that many machines (2 by default):
   within a minute while it waits for work, or with its next lines of a job's log: what it's doing and for how long
   (fetching a job's photos, pulling an image, running a job, sending results, with bytes done), nvidia-smi's view
   again and its last GPU readings, Docker's version, its `bmw-` containers and boulderme.sh's images, free room and
-  memory, its last 150 lines of log, a running job's last lines, and its service's journal. *Show* puts the last
-  ones below the list. That set is the script's own: the server can't name a command for a machine to run.
-  `--no-diagnostics` (remembered) answers every ask with only that its owner turned them off.
+  memory, how much each of its own folders takes, its last 150 lines of log, a running job's last lines, and its
+  service's journal. *Show* puts the last ones below the list. That set is the script's own: the server can't name a
+  command for a machine to run. `--no-diagnostics` (remembered) answers every ask with only that its owner turned them
+  off.
+- **A machine that can't run its jobs**: one that gives a job back says why (no room for the image, Docker wouldn't
+  start it, its files wouldn't come), and one whose script stops itself says why as it goes. *Machines* shows that as
+  its state (*idle: gave back ...*, *offline: its script stopped: ...*) in place of *working*, the job's own log has
+  it, and so does *Work done again*.
+  - Three jobs given back in a row, with none finished between, and it's given nothing for 30 minutes (*held back*),
+    then tried with one job at a time, until one finishes.
+  - Its row then says *can't run jobs*, with the reason and for how long, until it finishes a job. Your phone is told
+    once as that starts, again if it's still so a day later, and once when it's over.
+  - Its diagnostics are asked for by themselves as that's told, so *Show* has its own log of the moment: that's where
+    the reason is for a script from before Dec 23, 2026, which gives jobs back without saying why.
 
 Machines run the same commit as this server, in its GPU build (torch's CUDA libraries, for VGGT), which they pull from a
 registry. `deploy/build.sh` names both builds for GitHub's by their commit: `ghcr.io/<owner>/bouldermesh:<commit>` for

@@ -1108,6 +1108,48 @@ A machine works on through a restart, and what it was doing is taken up after if
 How a job is known can change without dropping those out at the time: where its fingerprint isn't the one wanted, it's
 worked out again from the files it was sent (`kept_fingerprint()`).
 
+## Machines that can't run their jobs (`pullwork.Board._gave_back()`, `_trouble()`; Dec 23, 2026)
+
+From the deploy of Dec 18 (3:29 PM) to Dec 23, atlas took a job about once a minute and gave it back two or three
+seconds later: 4,595 times, by `data/redone.jsonl`. Nothing on the server said so. Its row read *working*, as its state
+only changed when it next asked for work and each ask took a job; `machine_jobs` keeps one machine a job, the last; and
+a job given back carried no reason. The only record was the redo log's "released, 0.0 min".
+
+**What stopped it** is the script's own check before a pull, most likely: it asked Docker's storage for four times
+the image's whole download (24.4 GB for the GPU build's 6.1 GB), and gave the job back and stopped where there was
+less. But a deploy's image is the one before with its last few layers changed:
+
+| From | To | Layers new | To download |
+| --- | --- | --- | --- |
+| `23ece8e-gpu` | `51266ac-gpu` | 5 of 29 | 2.1 MB |
+| `51266ac-gpu` | `34b37c2-gpu` (Dec 18) | 5 of 29 | 2.1 MB |
+| `9160e83-gpu` | `514efef-gpu` (Dec 23) | 5 of 29 | 2.3 MB |
+
+So a machine with between 6 GB (what jobs' folders need) and 24.4 GB free works until the next deploy, then never
+again. The seconds between taking and giving back fit that check, which asks the registry; the script's other stop
+there (an image it's told not to run) asks nothing and would be instant. atlas's own log wasn't read when this was
+written, so its free room is inferred, not seen.
+
+**What changed:**
+
+- **The check counts what isn't there.** The script keeps each pulled image's layers as the registry lists them
+  (`layers.json`), and asks room for four times the new image's layers that no image it still has holds, 1 GB at the
+  least. For an image pulled by an older script it asks the registry once. A name that moves (`latest-gpu`) is never
+  taken for what's there.
+- **A job given back says why**, and so does a script that stops itself (`/worker/api/bye`): in the words the script
+  logs. Stopped by its owner, it says only that. The server keeps the reason with the job, in the redo log and as the
+  machine's state, which is no longer *working*.
+- **Three in a row rest it.** With none finished between, it's given nothing for 30 minutes, then one job, and rested
+  again if that comes back. The count goes only when it finishes a job: one bounce a rest, not one a minute. A script
+  that says no reason is counted only where it had the job under two minutes, as its owner stopping it mid-job looks
+  the same otherwise.
+- **It's in trouble until it finishes a job**: on its row, on the phone once (and daily while it lasts, and when it's
+  over), and its diagnostics asked for at that moment, as the reason scrolls out of its log's last lines within hours.
+
+**Not done:** the script still stops where it has no room, as it did, so a service starts it again each minute; the
+rest is what keeps that from taking a job each time. And the room it lacks isn't freed for it: deleting images or
+files on someone's computer is theirs to do.
+
 ## Work in the background (`backend/background.py`)
 
 The admin page's Status tab has a bar for each kind of background work, from one of two calls where the work is done:
