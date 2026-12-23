@@ -75,6 +75,28 @@ with tempfile.TemporaryDirectory() as td:
     assert heading.from_text(mesh, [{**climbs[0], "own": False}]) is None, "a pooled mesh needs where that climb's seen from"
     print("compass and text OK")
 
+    # Photos that don't close on a point of the rock still stand where they stand. A camera turned where it's held
+    # (its views all pass through the wrist behind it), and one that walks in along its own view (they all pass
+    # through a point it walks past): the point nearest all their views is behind most of them, and going by it had
+    # the rock faced the other way (Pillbox's 75 frames, 53 of them ahead of that point, Dec 23, 2026).
+    def faced(name, cams):
+        there = d / name
+        there.mkdir()
+        (there / "cameras.json").write_text(json.dumps(cams))
+        return heading.from_text(there, climbs)
+
+    wrist = np.array([-6.3, 1.0, 0.0])
+    looks = [np.array([math.cos(math.radians(a)), -0.05, math.sin(math.radians(a))]) for a in range(-24, 25, 6)]
+    turned = faced("turned", [camera_at(f"t{i}.jpg", wrist + 0.3 * look / np.linalg.norm(look), look) for i, look in enumerate(looks)])
+    assert turned and near(turned["deg"], 90, 3), turned
+    passed = np.array([-7.0, 0.9, 0.0])     # two photos short of it, looking at it; five past it, looking on from it
+    stood = [(-9.0, 1.0, 0.3), (-8.0, 0.95, -0.2), (-6.0, 0.85, 0.15), (-5.0, 0.8, -0.2), (-4.0, 0.75, 0.25), (-3.5, 0.7, -0.1), (-3.0, 0.7, 0.2)]
+    walked = faced("walked", [camera_at(f"w{i}.jpg", c, (passed - c) * (1 if c[0] < passed[0] else -1)) for i, c in enumerate(stood)])
+    assert walked and near(walked["deg"], 90, 6), walked
+    one = faced("one", [camera_at("o.jpg", (-6.0, 1.0, 0.0), (6.0, -0.5, 0.0))])
+    assert one and near(one["deg"], 90, 1), one
+    print("photos that don't close on the rock OK")
+
     # a reading from magnetic north is turned to true north by the declination where the mesh is, or where the photo's
     # own fix says it was; without either it's used as it is, and said so. In the Buttermilks a needle points 12° east
     def tagged(direction, ref="M", fix=None, taken=None):

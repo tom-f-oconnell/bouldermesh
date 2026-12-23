@@ -1230,6 +1230,15 @@ their axes). It's a guess, to start from: on hal, 75 meshes get one from text an
 Where both exist, The Boxer Problem's two compass readings and its text agree within 5°, and Monkey Gone to Heaven's
 one reading and its text are 69° apart.
 
+That point is on the rock only where the photos close on it. A camera turned where it's held, or one that zooms or
+walks in along its own view, has it at or among the photos themselves, behind many of them, and going by it faced the
+rock the wrong way round: Pillbox's 75 frames had it behind 53, and its east side was taken to face west (found Dec
+23, 2026, when the viewer's sun lit that face in the afternoon). So a photo that doesn't look at the point (it's
+more than 45° off the photo's view) counts by its view alone, back along it. Of the 111 listed meshes then faced by
+text from their own photos, 57 stayed as they were, 32 turned by under 45°, 8 by 45-135° and 14 by more (about
+reversed); of the six that also have a compass reading, the one that was 158° off it came to 21° off, and the others
+moved by 2° at most.
+
 The bearing kept is that of the mesh's own -Z axis, with it upright (+Y up, as the viewer stands it): the viewer turns
 each mesh by the difference between its heading and the one in view's, and places it by its offset east and north,
 in metres, turned by the one in view's heading, at the size scale.py found (else taken as 8 m across), with its

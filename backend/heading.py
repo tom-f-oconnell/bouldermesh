@@ -33,7 +33,7 @@ from pathlib import Path
 import declination
 
 FILE = "heading.json"
-VERSION = 2          # recomputed (all but an edit) when this changes
+VERSION = 3          # recomputed (all but an edit) when this changes
 ORDER = ("edited", "skyline", "compass", "text")
 STRONG_COMPASS = 3   # photos whose compasses agree (within 15°) for the compass to come before the skyline
 UNCLEAR = 45.0       # degrees: photos' compasses that disagree by more (their spread) say nothing, and aren't counted
@@ -46,6 +46,7 @@ GPS_LAT_REF, GPS_LAT, GPS_LNG_REF, GPS_LNG, GPS_DATE = 1, 2, 3, 4, 29
 EXIF_IFD, TAKEN, CHANGED = 0x8769, 0x9003, 306     # DateTimeOriginal, and DateTime in the first IFD
 MAKE, MODEL = 271, 272
 MIN_LEVEL = 0.3      # a camera looking more steeply up or down than this (its axis's horizontal share) says little
+AT_IT = 0.7          # a photo looks at a point that's within 45° of where its lens points (the cosine of that)
 
 BEARINGS = {"north": 0, "northeast": 45, "east": 90, "southeast": 135, "south": 180, "southwest": 225, "west": 270,
             "northwest": 315}
@@ -281,20 +282,24 @@ def _kept(compass: dict, place: tuple[float, float] | None) -> dict:
 
 def _looked_from(poses: list[dict]):
     """Which way, horizontally, a set of photos look at the rock from: from the point nearest all their axes towards
-    them. None if they don't say."""
+    them. A photo that doesn't look at that point (it's behind the photo, or off to its side) is counted by its own
+    view instead, back along it: a camera turned where it stands, or moved along its own view (a video that zooms or
+    walks in), has that point at or among its photos, not on the rock. None if they don't say."""
     import numpy as np
     if not poses:
         return None
     A, b = np.zeros((3, 3)), np.zeros(3)
-    for p in poses:
-        d = p["axis"] / np.linalg.norm(p["axis"])
+    axes = [p["axis"] / np.linalg.norm(p["axis"]) for p in poses]
+    for p, d in zip(poses, axes):
         P = np.eye(3) - np.outer(d, d)
         A += P
         b += P @ p["centre"]
     target = np.linalg.lstsq(A, b, rcond=None)[0] if len(poses) > 1 else poses[0]["centre"] + poses[0]["axis"]
     v = np.zeros(3)
-    for p in poses:
-        h = (p["centre"] - target) * np.array([1.0, 0.0, 1.0])
+    for p, d in zip(poses, axes):
+        to = target - p["centre"]
+        far = np.linalg.norm(to)
+        h = (-to if far > 1e-9 and to @ d >= AT_IT * far else -d) * np.array([1.0, 0.0, 1.0])
         n = np.linalg.norm(h)
         if n > 1e-9:
             v += h / n
