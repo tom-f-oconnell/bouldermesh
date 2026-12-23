@@ -140,11 +140,12 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
 
 **The record** (`capture.json`, kept whole in the project):
 
-    v, id, app, device, started, ended     v is 13 (1: no plan, level or down_agree_deg; one `ar.s` whatever happened; 2: no detail, licence or credit; 4: no marked; 5: `level`, not `levels`;
+    v, id, app, device, started, ended     v is 14 (1: no plan, level or down_agree_deg; one `ar.s` whatever happened; 2: no detail, licence or credit; 4: no marked; 5: `level`, not `levels`;
                                            8: no mode "holds", gym.all, gym.library, nor a gym hold's lab and lib;
                                            9: no gym.others, nor what the capture got of each gym hold; and a capture of
                                            holds sent every hold it found, kept or not; 10: no gym.sweep or gym.cells;
-                                           11: no mode "splat", nor splat; 12: no blinks, nor a scenery frame's blink)
+                                           11: no mode "splat", nor splat; 12: no blinks, nor a scenery frame's blink;
+                                           13: no scenery frame's hand)
     plan                  {key, made, guide}: the plan the capture went by, and its guide's sha1
     mesh, climbs          the mesh it adds to (none: a rock with no mesh), and the climbs it was kept to, if any
     mode                  "plan" (guided by a mesh), "orbit" (a rock or a gym climb with none), "holds" (v 9: holds for a
@@ -244,8 +245,10 @@ to each 5 cm}. The warnings (Session's FEW_CORNERS, FEW_LINKS, FEW_AR_POINTS) ar
 a walk round it (kind "walk", `scn_<capture>_<nnn>.jpg`) and of the turn on the spot (kind "pano",
 `pano_<capture>_<nn>.jpg`), each {name, kind, t, ar: {s, p, q} as a photo's, k: its lens, turn, sharp, blur_px, down,
 down_src, down_exp as a photo's (record v 6), and for the scenery alone, blink: {n, after_s}, how many of its spell's
-blinks came before it and how long after the last it was taken (record v 13; none before any)}, for the
-picture as stored (upright, EXIF Orientation 1, no readings in its EXIF). Sent after the request to mesh, each to
+blinks came before it and how long after the last it was taken (record v 13; none before any), and hand, whether it was
+asked for with Take on the walk rather than taken by itself (record v 14)}, for the picture as stored (upright, EXIF
+Orientation 1, no readings in its EXIF). Frames are taken as the phone moves or turns, wherever it is, and one overdue
+however smeared (SceneryWalk): blur_px says how much. Sent after the request to mesh, each to
 `POST /api/projects/<id>/scenery` (multipart, kept in the project's scenery/), then `POST /api/projects/<id>/scenery/done`;
 the server fits them once the capture's mesh is made (backend/splat.py) and puts `scene.splat`, `scene-small.splat`,
 `scene-pano.webp` and `scene.json` in its folder.

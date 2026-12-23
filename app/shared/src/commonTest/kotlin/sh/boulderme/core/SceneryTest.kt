@@ -16,7 +16,7 @@ class SceneryTest {
         assertTrue(w.ringM == 5.0 && w.nearestM == 2.4)
         val close = facing(Vec3(0.0, 1.5, 1.5), Vec3(0.0, 0.0, 1.0))
         assertEquals(Hint.Kind.BACK, w.hint(close, 90).kind)
-        assertTrue(!w.wanted(close, 1.0, 0.0), "too near the rock for the scenery")
+        assertTrue(w.wanted(close, 1.0, 0.0), "near the rock too: what's seen from there may be seen from nowhere else")
         val out = facing(Vec3(0.0, 1.5, 5.0), Vec3(0.0, 0.0, 1.0))
         assertTrue(w.outward(out) > 0.99 && w.wanted(out, 1.0, 0.5))
         w.add(out, 1.0)
@@ -28,7 +28,8 @@ class SceneryTest {
         assertTrue(!w.wanted(step, 1.5, 5.0, Steadiness.RELAXED) && w.holding == "steady", "too smeared at first")
         assertTrue("steadier" in w.hint(step, 90).text)
         assertTrue(w.wanted(step, 2.2, 5.0, Steadiness.RELAXED), "the bar rises while it's due")
-        assertTrue(!w.wanted(facing(Vec3(0.7, 1.5, 5.0), Vec3(0.0, 0.0, 1.0)), 2.3, 9.0), "never past the loosest")
+        assertTrue(!w.wanted(facing(Vec3(0.7, 1.5, 5.0), Vec3(0.0, 0.0, 1.0)), 2.3, 9.0), "not past the loosest, till it's overdue")
+        assertTrue(w.wanted(step, 3.0, 40.0), "overdue: taken however smeared")
         assertTrue(w.barPx(0.0, Steadiness.STRICT) == SceneryWalk.FIRST_PX && w.barPx(5.0, Steadiness.STRICT) == SceneryWalk.LOOSEST_PX)
         // the first lap faces away: facing the rock in it, it asks to turn round
         val back = facing(Vec3(0.0, 1.5, 5.0), Vec3(0.0, 0.0, -1.0))
@@ -43,6 +44,87 @@ class SceneryTest {
         for (k in 0 until SceneryWalk.SECTORS) w.outDone[k] = true
         assertTrue(w.lap == 2 && "face the rock" in w.hint(out, 90).text)
         assertTrue("Lap 2 of 2" in w.hint(back, 90).text)
+    }
+
+    /** The times frames are taken at over `seconds` at 30 a second, the phone going as `at` says, smeared `blurPx`. */
+    private fun taken(w: SceneryWalk, seconds: Double, blurPx: Double, at: (Double) -> CameraPose): List<Double> {
+        val times = ArrayList<Double>()
+        for (k in 0..(seconds * 30).toInt()) {
+            val t = 100 + k / 30.0; val pose = at(t - 100)
+            if (w.wanted(pose, t, blurPx)) { w.add(pose, t, blurPx); times.add(t - 100) }
+        }
+        return times
+    }
+    private fun heading(from: Vec3, deg: Double) = facing(from, Vec3(kotlin.math.sin(deg * kotlin.math.PI / 180), 0.0, kotlin.math.cos(deg * kotlin.math.PI / 180)))
+
+    @Test fun framesKeepComing() {
+        val away = Vec3(0.0, 1.5, 5.0); val north = Vec3(0.0, 0.0, 1.0)
+        fun gaps(times: List<Double>) = times.zipWithNext { a, b -> b - a }
+        // turning at 40 degrees a second, smeared 15 px throughout: none came at all but the first when that was a limit
+        val pan = taken(SceneryWalk(rock, 2.0), 9.0, 15.0) { heading(away, 40 * it) }
+        assertTrue(pan.size >= 16 && gaps(pan).max() * 40 < 22, "never a gap in what's seen: $pan")
+        // walking, smeared as much
+        val walk = taken(SceneryWalk(rock, 2.0), 10.0, 15.0) { facing(Vec3(it, 1.5, 5.0), north) }
+        assertTrue(walk.size >= 9 && gaps(walk).max() < 1.1, "$walk")
+        // right over the middle, and far off
+        assertTrue(taken(SceneryWalk(rock, 2.0), 3.0, 1.0) { facing(Vec3(0.5 * it, 1.5, 0.0), north) }.size >= 5)
+        assertTrue(taken(SceneryWalk(rock, 2.0), 3.0, 1.0) { facing(Vec3(0.5 * it, 1.5, 60.0), north) }.size >= 5)
+        // hardly moving: every couple of seconds; not at all, only the first
+        val slow = taken(SceneryWalk(rock, 2.0), 20.0, 1.0) { facing(Vec3(0.02 * it, 1.5, 5.0), north) }
+        assertTrue(slow.size in 8..11, "$slow")
+        assertEquals(1, taken(SceneryWalk(rock, 2.0), 20.0, 1.0) { facing(away, north) }.size)
+        // steady, the pace is as it was: a step apart
+        assertTrue(gaps(taken(SceneryWalk(rock, 2.0), 10.0, 1.0) { facing(Vec3(it, 1.5, 5.0), north) }).all { it > 0.29 })
+        // smeared, it says so; and past the most it takes by itself, more only by hand
+        val w = SceneryWalk(rock, 2.0)
+        w.add(facing(away, north), 1.0, blurPx = 20.0)
+        assertTrue("steadier" in w.hint(facing(away, north), 90).text)
+        for (k in 1 until SceneryWalk.MOST) w.add(facing(away, north), 1.0 + k)
+        val on = facing(Vec3(3.0, 1.5, 5.0), north)
+        assertTrue(w.full && !w.wanted(on, 5000.0, 0.0) && "Take still adds one" in w.hint(on, 90).text)
+        w.askNow(5000.0)
+        assertTrue(w.wanted(on, 5000.1, 0.0) && w.why == "hand")
+        w.add(on, 5000.1, hand = true)
+        assertTrue(!w.asked && w.frames == SceneryWalk.MOST + 1 && !w.wanted(on, 5001.0, 0.0))
+    }
+
+    @Test fun aFrameByHand() {
+        // on both walks alike: the scenery alone's and a rock's, whose Take is for photos of it until the walk starts
+        for (splat in listOf(true, false)) {
+            val flow = CaptureFlow(CaptureSession(null, null, "f8", "test", "a phone", 0.0), splat = splat)
+            flow.skipLevel()
+            val at = TestWorld.look(Vec3(0.0, 1.5, 4.0), rock)
+            flow.frame(at, true, 0.0, 0.004, 1.0, 90)
+            flow.tap(at.centre, at.forward) { rock }
+            if (!splat) assertNull(flow.startScenery())
+            assertEquals(Phase.SCENERY, flow.phase)
+            val here = facing(Vec3(0.0, 1.5, 6.0), Vec3(0.0, 0.0, 1.0))
+            assertEquals("walk", flow.frame(here, true, 0.0, 0.004, 2.0, 90).grab)
+            assertTrue(!flow.scenery("walk", here, 2.0, "a", 90, null, 0.0, 0.004).hand)
+            assertNull(flow.frame(here, true, 0.0, 0.004, 3.0, 90).grab, "nothing new to see")
+            // asked for: at once if the phone's still, or once it's had a moment to be
+            flow.shutter()
+            val still = flow.frame(here, true, 0.0, 0.004, 3.1, 90)
+            assertTrue(still.grab == "walk" && !still.shoot && still.ui.flash)
+            assertTrue(flow.scenery("walk", here, 3.1, "a", 90, null, 0.0, 0.004).hand)
+            assertTrue(!flow.frame(here, true, 0.0, 0.004, 4.0, 90).ui.waiting)
+            flow.shutter()
+            val held = flow.frame(here, true, 2.0, 0.02, 4.1, 90)
+            assertTrue(held.grab == null && held.ui.waiting)
+            assertEquals("walk", flow.frame(here, true, 2.0, 0.02, 4.7, 90).grab, "however smeared, by then")
+            flow.scenery("walk", here, 4.7, "a", 90, null, 2.0, 0.02)
+            // with the tracking lost it can't be placed: let go of, and said
+            flow.shutter()
+            val lost = flow.frame(here, false, 0.0, 0.004, 5.0, 90).ui
+            assertTrue("Not taken" in lost.note && !lost.waiting)
+            assertNull(flow.frame(here, true, 0.0, 0.004, 5.3, 90).grab)
+            val record = flow.session.record(9.0)
+            assertTrue(record.scenery.map { it.hand } == listOf(false, true, true) && record.shots.isEmpty() && "\"hand\":true" in record.json())
+            assertTrue("\"why\":\"hand\"" in flow.logText())
+            // a while with none is noted, with why
+            flow.frame(here, true, 0.0, 0.004, 12.0, 90)
+            assertTrue("\"e\":\"scenery_gap\"" in flow.logText())
+        }
     }
 
     @Test fun aWalkResized() {
@@ -156,7 +238,7 @@ class SceneryTest {
         assertEquals(Phase.CAPTURE, flow.phase)
         // kept in the record, apart from the photos, each with where the tracking had it
         val record = flow.session.record(9.0)
-        assertTrue(record.v == 13 && record.scenery.map { it.name } == listOf("pano_f5_01.jpg", "scn_f5_001.jpg") && record.shots.isEmpty())
+        assertTrue(record.v == 14 && record.scenery.map { it.name } == listOf("pano_f5_01.jpg", "scn_f5_001.jpg") && record.shots.isEmpty())
         assertTrue(record.scenery.all { it.downSrc == "ar" && it.down != null }, "with no turn, the tracking's own down")
         assertTrue(record.scenery[1].ar.p == listOf(0.0, 1.5, 6.0) && record.scenery[1].kind == "walk" && record.scenery[1].sharp == 1.0 && "\"scenery\":[" in record.json())
         assertTrue(listOf("scenery_start", "scenery", "scenery_end").all { "\"e\":\"$it\"" in flow.logText() })

@@ -769,6 +769,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
             dispatch_async(dispatch_get_main_queue()) {
                 val stored = pose.turned(turn)
                 val shot = flow.scenery(kind, stored, now, arSession, turn, stats, gyro, exposure)
+                if (shot.hand && dingKept) sounds.ding()
                 Files.mkdirs("$dir/scenery")
                 dispatch_async(background) {
                     val ok = writeJpeg(frame, "$dir/scenery/${shot.name}", "", sample, stored.lens, exposure, turn, unix, SCENERY_QUALITY)
@@ -1036,7 +1037,11 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
                     if (now.gym?.all == true || now.sweep) null else makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() },
                     if (now.canUnmark) makeButton("Undo mark") { flow.unmark() } else null).takeIf { it.isNotEmpty() }?.let { buttons.addArrangedSubview(makeRow(*it.toTypedArray())) }
             }
-            Phase.SCENERY -> buttons.addArrangedSubview(if (now.splat) makeRow(*resize, leave) else makeRow(makeButton("Back to the rock", Look.FILLED) { flow.endScenery() }, leave))
+            Phase.SCENERY -> {      // Take: a frame by hand, besides those it takes itself
+                val take = makeButton(if (now.waiting) "Hold still…" else "Take", Look.FILLED) { flow.shutter() }
+                if (now.splat) { buttons.addArrangedSubview(makeRow(take, leave)); buttons.addArrangedSubview(makeRow(*resize)) }
+                else buttons.addArrangedSubview(makeRow(take, makeButton("Back to the rock") { flow.endScenery() }, leave))
+            }
             Phase.CENTRE -> buttons.addArrangedSubview(makeRow(*resize, leave))
             else -> buttons.addArrangedSubview(makeRow(leave))
         }

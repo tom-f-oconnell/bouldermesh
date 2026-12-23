@@ -294,6 +294,9 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     private val pano = PanoTurn()           // frames of what's far off, from the turn on the spot
     private var walk: SceneryWalk? = null   // the walk round for the scenery, once started
     private var grabbing = false
+    private var handT = -1e9                // when one was last taken by hand: the screen flashes for it
+    private var grabHand = false            // the frame being taken for the scenery was asked for by hand (shutter())
+    private var sceneryT = -1e9             // when the walk's last frame was taken, or a gap since it last noted in the log
     private var cardShot = false
     private var ghost: Similarity? = null
     private var ghostTurn = 0.0
@@ -458,6 +461,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                 else -> return "Line the mesh up with the rock first."
             }
         }
+        w.dropAsked(); sceneryT = -1e9
         walk = w; phase = Phase.SCENERY; note = ""
         event("scenery_start", "ring_m" to w.ringM, "rock_m" to w.rockM, "frames" to w.frames)
         return null
@@ -489,9 +493,13 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
      */
     fun scenery(kind: String, pose: CameraPose, t: Double, arSession: String, turnedDeg: Int, stats: ImageStats?, gyroRadS: Double, exposureS: Double): SceneryShot {
         grabbing = false
-        if (kind == "pano") pano.add(pose) else walk?.add(pose, t)
-        val shot = session.sceneryShot(kind, pose, t, spell(arSession), turnedDeg, stats, sceneryBlurPx(gyroRadS, exposureS, pose.lens.fx))
-        event("scenery", "kind" to kind, "name" to shot.name, "sharp" to stats?.sharp, "blur_px" to shot.blurPx, "out" to walk?.outward(pose))
+        val blur = sceneryBlurPx(gyroRadS, exposureS, pose.lens.fx)
+        val hand = kind == "walk" && grabHand
+        if (kind == "pano") pano.add(pose) else walk?.add(pose, t, blur, hand)
+        if (kind == "walk") sceneryT = t
+        val shot = session.sceneryShot(kind, pose, t, spell(arSession), turnedDeg, stats, blur, hand)
+        event("scenery", "kind" to kind, "name" to shot.name, "sharp" to stats?.sharp, "blur_px" to shot.blurPx, "out" to walk?.outward(pose),
+            "why" to walk?.why?.takeIf { kind == "walk" })
         return shot
     }
 
@@ -572,7 +580,12 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     /** Leaves the note of what became of down (CaptureUi.downNote) and the offer of a turn again. */
     fun dismissDownNote() { event("down_note_dismissed", "turn_again" to turnAgainAsked); downNote = ""; turnAgainAsked = false }
     /** Takes a photo once the phone holds still enough for it: at once if it already is, else within the next WAIT_S. */
-    fun shutter() { event("shutter", "waiting" to wantShot); if (!wantShot) { wantShot = true; wantAt = null } }
+    /** Takes a photo now, once the phone's still enough; on the walk round for the scenery, a frame of that (SceneryWalk.askNow()). */
+    fun shutter() {
+        val w = walk
+        if (phase == Phase.SCENERY && w != null) { event("shutter", "waiting" to w.asked, "scenery" to true); note = ""; w.askNow(nowT); return }
+        event("shutter", "waiting" to wantShot); if (!wantShot) { wantShot = true; wantAt = null }
+    }
     fun setAuto(on: Boolean) { event("auto", "on" to on); session.auto = on }
 
     /** How still the phone has to be for a photo, from now on: Strict as it starts, unless the app was left on another. */
@@ -926,7 +939,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                 }
                 else if (splat) {      // the scenery alone: its walk round, at once, as far out as it was if this is a tap again
                     val w = SceneryWalk(world, splatRockM, SPLAT_MIDDLE)
-                    walk = w; session.splatMiddle = SplatMiddle(world, block, w.rockM, w.ringM)
+                    walk = w; sceneryT = -1e9; session.splatMiddle = SplatMiddle(world, block, w.rockM, w.ringM)
                     phase = Phase.SCENERY; note = ""; levelsDirty = true
                     event("scenery_start", "ring_m" to w.ringM, "rock_m" to w.rockM, "frames" to w.frames, "splat" to true, "spell" to block)
                 }
@@ -1202,12 +1215,13 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
             pairs = session.taps.size, tracking = tracking, level = null, tieLeft = tieLeft,
             unplaced = if (splat) session.splatLeftOut() else session.unplacedScenery(firstSpell), splat = splat,
             settling = if (splat) session.splatSettling() else 0,
-            ringM = if (splat) SceneryWalk.ringFor(splatRockM) else 0.0,
+            ringM = if (splat) SceneryWalk.ringFor(splatRockM) else 0.0, waiting = wantShot, flash = false,
             downNote = downNote, turnAgain = turnAgainAsked, gym = gymUi(), locate = locateUi(), sweep = sweep != null,
             canUnmark = lastMark != null && t - lastMarkT < UNDO_MARK_S,
             map = session.orbit?.lap?.map(pose), stops = session.orbit?.lap?.stopCount ?: 0, lapLeft = session.orbit?.lap?.unfinished() ?: "")
         if (!tracking) {
-            ui = base.copy(text = "Hold on: the phone is finding where it is. Move it slowly, looking at the rock.", turnX = 0.0, turnY = 0.0)
+            if (phase == Phase.SCENERY && walk?.dropAsked() == true) { event("shutter_lapsed", "scenery" to true); note = "Not taken: the phone was finding where it is. Press Take again once it has." }
+            ui = base.copy(text = "Hold on: the phone is finding where it is. Move it slowly, looking at the rock.", turnX = 0.0, turnY = 0.0, note = note)
             return FlowOut(ui, null, false, 0f, null, emptyList(), false)
         }
         var levels: IntArray? = null
@@ -1294,9 +1308,15 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                 val w = walk!!
                 val h = w.hint(pose, uprightDeg)
                 lastHint = h
-                val grab = if (!grabbing && w.wanted(pose, t, sceneryBlurPx(gyroRadS, exposureS, pose.lens.fx), session.steadiness)) "walk" else null
-                if (grab != null) grabbing = true
-                ui = base.copy(text = h.text, turnX = h.turnX, turnY = h.turnY, total = w.total, done = w.done, canSkip = false, target = "", canCard = false)
+                val blur = sceneryBlurPx(gyroRadS, exposureS, pose.lens.fx)
+                val grab = if (!grabbing && w.wanted(pose, t, blur, session.steadiness)) "walk" else null
+                if (grab != null) { grabbing = true; grabHand = w.why == "hand"; if (grabHand) handT = t }
+                else if (t - sceneryT >= SCENERY_GAP_S) {       // why a while went by with none, for reading the log afterwards
+                    if (sceneryT > 0) event("scenery_gap", "held" to w.holding, "taking" to grabbing, "full" to w.full, "blur_px" to blur, "exposure_s" to exposureS)
+                    sceneryT = t
+                }
+                ui = base.copy(text = h.text, turnX = h.turnX, turnY = h.turnY, total = w.total, done = w.done, canSkip = false, target = "", canCard = false,
+                    waiting = w.asked, flash = t - handT < FLASH_S)
                 return FlowOut(ui, session.fit, false, 0.3f, null, emptyList(), false, grab = grab)
             }
             Phase.CENTRE -> if (sweep != null) {
@@ -1505,6 +1525,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         const val FLASH_S = 0.25            // how long the screen flashes as a photo is taken
         const val TICK_S = 0.8              // how often the tick sounds, while a photo from where the phone is would add nothing
         const val WAIT_S = 8.0              // how long a press of Take waits for the phone to hold still
+        const val SCENERY_GAP_S = 4.0       // this long with no frame on the walk round for the scenery is noted in the log, with why
         const val STEADY_SCENERY_PX = 1.5   // a scenery frame is kept only with the phone turning less than smears it this much
         const val LOCATE_EVERY_S = 1.5      // frames to place against the mesh are grabbed at most this often,
         const val LOCATE_MOST = 8           // this many at most before it's left to taps,

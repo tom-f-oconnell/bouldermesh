@@ -102,8 +102,9 @@ for k, after_s in ((8, 0.5), (9, 3.0)):
     a = k * 0.4
     scenery.append({**frame(f"scn_c_{k:03}.jpg", "walk", "ab", MIDDLE + [5 * math.sin(a), 1.5, 5 * math.cos(a)], [math.sin(a), 0, math.cos(a)]),
                     "blink": {"n": 1, "after_s": after_s}})
+scenery[-1]["hand"] = True       # asked for by hand, with Take
 BLINK = {"t": 30.0, "s": "ab", "lost_s": 0.07, "moved_m": 0.47, "turned_deg": 1.0}
-record = {"v": 13, "mode": "splat", "shots": [], "scenery": scenery, "place": {"lat": 34.2, "lng": -118.1},
+record = {"v": 14, "mode": "splat", "shots": [], "scenery": scenery, "place": {"lat": 34.2, "lng": -118.1},
           "levels": [{"s": "ab", "down": DOWN, "tilt_deg": 2.0}], "splat": {"centre": MIDDLE.tolist(), "rock_m": 2.8, "ring_m": 7.0, "s": "ab"},
           "blinks": [BLINK]}
 USED = [f for f in scenery if f["ar"]["s"] == "ab" and f["name"] != "scn_c_008.jpg"]
@@ -125,6 +126,7 @@ assert task["splat_only"] and task["box"] is None and task["spell"] == "ab" and 
 assert task["ties"]["ab.2"]["status"] == "left out" and task["ties"]["ab"] == {"status": "tracked", "frames": 9, "settling": 1}, task["ties"]
 assert {v["name"] for v in task["views"]} == {f["name"] for f in USED}, "not the frame taken 0.5 s after the blink"
 assert task["blinks"] == {"settle_s": splat.BLINK_SETTLE_S, "left_out": 1, "at": [BLINK]}, task["blinks"]
+assert [v["name"] for v in task["views"] if v.get("hand")] == ["scn_c_009.jpg"], "the one taken by hand says so, so that the fit never holds it back"
 assert abs(task["level"]["tilt_deg"] - 2.0) < 1e-3, task["level"]
 assert np.allclose(L @ DOWN, [0, -1, 0]) and np.allclose(L @ L.T, np.eye(3))
 for v in task["views"]:

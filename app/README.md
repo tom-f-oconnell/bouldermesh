@@ -46,6 +46,8 @@ phone yet**: see [What's been checked](#whats-been-checked).
    Missed the scenery or the panorama? While you're still at the rock and nothing is sent, *Add more* on the capture
    carries it on: the turn on the spot again (the panorama), line up again, then 8 or so photos of the rock before
    *Scenery*, as they place this visit's frames on the mesh.
+   On *Scenery*'s walk (and the owner's *Splat only*), frames are taken as you move or turn, wherever you are: about every
+   0.3 m or 8°, and within a couple of seconds however unsteady the phone. *Take* adds one of what's in view.
 6. **Once it's meshed**, it's got by itself when Home next finds that out (*Settings*: *On Wi-Fi* as it comes,
    *Always* or *Never*; each once, so one removed stays removed), or get it from *Get meshes…*; then *View*, on it or
    on its capture, shows it in the site's own viewer (`/m/<id>?app=android`

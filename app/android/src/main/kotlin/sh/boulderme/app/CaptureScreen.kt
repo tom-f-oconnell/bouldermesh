@@ -351,6 +351,7 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
                         Button(onClick = { leaving = true }, colors = ButtonDefaults.buttonColors(containerColor = GOOD)) { Text("Finish") }
                     }
                     Phase.SCENERY -> {
+                        Button(onClick = { controller.shutter() }) { Text(if (ui.waiting) "Hold still…" else "Take") }      // a frame by hand, besides those it takes itself
                         if (ui.splat) {     // the scenery alone: nothing to go back to, but the walk can go further out or nearer in
                             FilledTonalButton(onClick = { controller.resizeWalk(true) }, enabled = ui.ringM < SceneryWalk.RING_MOST_M) { Text("Wider") }
                             FilledTonalButton(onClick = { controller.resizeWalk(false) }, enabled = ui.ringM > SceneryWalk.RING_LEAST_M) { Text("Narrower") }

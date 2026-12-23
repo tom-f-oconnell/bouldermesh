@@ -756,6 +756,7 @@ class ArController(
                 val turn = Axes.uprightTurn(Axes.downInImage(pose), upright)
                 val stored = pose.turned(turn)
                 val shot = synchronized(lock) { flow.scenery(kind, stored, now, arSession, turn, stats, gyro, exposure) }
+                if (shot.hand && dingKept) sounds.ding()
                 val folder = File(dir, "scenery").apply { mkdirs() }
                 val file = File(folder, shot.name)
                 val pixels = turnNv21(nv21, w, h, turn)

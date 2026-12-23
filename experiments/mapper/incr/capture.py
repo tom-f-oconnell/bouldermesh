@@ -152,9 +152,10 @@ def record(path: Path) -> dict:
     # per spell of tracking (levels), whose photos say so in their own down_src; 7 a gym climb's holds found by colour
     # (gym), which are in marked too; 8 to 11 only more of a gym capture's holds (checked, gym.all/others/sweep/cells),
     # and 9's mode "holds" has no turn on the spot (levels empty), as a capture whose turn was skipped; 12 and 13 only
-    # the scenery alone's (mode "splat", with no photos to place: splat, blinks, a scenery frame's blink)
-    if r.get("v") not in range(1, 14):
-        raise ValueError(f"a capture record of version {r.get('v')}: this reads 1 to 13")
+    # the scenery alone's (mode "splat", with no photos to place: splat, blinks, a scenery frame's blink), and 14
+    # only whether a scenery frame was taken by hand
+    if r.get("v") not in range(1, 15):
+        raise ValueError(f"a capture record of version {r.get('v')}: this reads 1 to 14")
     return r
 
 

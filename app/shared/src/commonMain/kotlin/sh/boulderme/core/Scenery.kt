@@ -15,11 +15,15 @@ import kotlin.math.min
  *
  * Two laps: the first facing away from the rock, the second facing it. The loop is split into SECTORS by bearing from the
  * rock's middle, each lap filling them in turn. Frames are taken as the phone moves (every STEP_M or TURN_DEG, or EVERY_S
- * while it's moving at all), not only for a sector still to fill: a splat wants many overlapping views.
+ * while it's moving at all), wherever it is and not only for a sector still to fill: a splat wants many overlapping views.
  *
  * A frame due is taken at the first moment the phone's smear is under a bar that starts at the steadiness setting's and
  * rises to LOOSEST_PX over SETTLE_S: walking, the smear was a median 6 px, and a bar fixed at 1.5 px let only 4 of 90
- * moments through on the Crack (Dec 6, 2026), which got a third of the frames meant. All in the tracking's world, +Y up.
+ * moments through on the Crack (Dec 6, 2026), which got a third of the frames meant. One overdue (due for OVERDUE_S, or
+ * the view gone FAR_M or FAR_DEG from the last frame's) is taken however smeared: what it shows would be lost otherwise,
+ * and its smear is in the record for the fit to go by. Until Dec 22, 2026 none was ever taken over LOOSEST_PX (so none at
+ * all while turning faster than about 20 degrees a second at 1/60 s), nor nearer the middle than nearestM. One asked for
+ * by hand (askNow()) is taken the same way, sooner. All in the tracking's world, +Y up.
  *
  * @param centre the rock's middle; rockM: about how far its sides are from that, in metres. subject: what the hints call
  *   that middle ("the rock"; a capture of the scenery alone has none).
@@ -30,6 +34,7 @@ class SceneryWalk(val centre: Vec3, rockM: Double, private val subject: String =
         private set
     /** About how far out to walk. */
     val ringM: Double get() = ringFor(rockM)
+    /** Nearer than this, a hint asks to go further out, and no sector is counted as done (frames are still taken). */
     val nearestM: Double get() = max(rockM * 1.2, 2.0)
     /** Further than this, a hint asks to come back nearer (frames are still taken). */
     val farM: Double get() = ringM * 2
@@ -43,9 +48,19 @@ class SceneryWalk(val centre: Vec3, rockM: Double, private val subject: String =
     private var dueAt: Double? = null       // when a frame fell due and hasn't been taken yet
     var frames = 0
         private set
+    private var byHand = 0
     /** Why a frame due isn't taken yet ("steady": the phone's turning), or null. */
     var holding: String? = null
         private set
+    /** What the frame wanted() last said to take is for: "hand", "step", "turn", "time" or "first". */
+    var why: String = "first"
+        private set
+    private var askedAt: Double? = null
+    private var smeared = false             // the last frame taken was smeared more than LOOSEST_PX
+    /** Whether a frame asked for by hand (askNow()) is still to be taken. */
+    val asked: Boolean get() = askedAt != null
+    /** Whether the walk has all the frames it takes by itself: more only by hand. */
+    val full: Boolean get() = frames - byHand >= MOST
 
     val total: Int get() = 2 * SECTORS
     val done: Int get() = outDone.count { it } + inDone.count { it }
@@ -67,6 +82,12 @@ class SceneryWalk(val centre: Vec3, rockM: Double, private val subject: String =
 
     private fun inRange(pose: CameraPose) = distance(pose.centre) >= nearestM && distance(pose.centre) <= max(ringM * 4, MOST_M)
 
+    /** Asks for a frame from here now, whatever was taken last: at the steadiest moment of the next HAND_S, or at their end. */
+    fun askNow(t: Double) { if (askedAt == null) askedAt = t }
+
+    /** Lets go of a frame asked for by hand and not taken yet. Whether there was one. */
+    fun dropAsked(): Boolean = (askedAt != null).also { askedAt = null }
+
     /** The most smear (pixels) a frame due for `waitedS` may have, as `steadiness` starts it. */
     fun barPx(waitedS: Double, steadiness: Steadiness): Double {
         val from = steadiness.gatePx?.let { max(it, FIRST_PX) } ?: LOOSEST_PX
@@ -74,24 +95,40 @@ class SceneryWalk(val centre: Vec3, rockM: Double, private val subject: String =
     }
 
     /**
-     * Whether to take a frame from here now: far enough out, moved or turned enough since the last (or a while since it,
-     * moving), and the phone's smear (`blurPx`) under the bar for how long the frame's been due.
+     * Whether to take a frame from here now: one asked for by hand; or moved or turned enough since the last (or a while
+     * since it, moved or turned a little), and the phone's smear (`blurPx`) under the bar for how long the frame's been
+     * due, or the frame overdue.
      */
     fun wanted(pose: CameraPose, t: Double, blurPx: Double, steadiness: Steadiness = Steadiness.RELAXED): Boolean {
-        if (!inRange(pose) || frames >= MOST || t - lastT < MIN_GAP_S) { dueAt = null; holding = null; return false }
+        askedAt?.let { at ->
+            if (t - at < HAND_S && blurPx > barPx((t - at) * SETTLE_S / HAND_S, steadiness)) { holding = "steady"; return false }
+            holding = null; why = "hand"
+            return true
+        }
+        if (full || t - lastT < MIN_GAP_S) { dueAt = null; holding = null; return false }
         val was = last
-        val due = was == null || was.centre.distance(pose.centre) >= STEP_M || angleDeg(was.forward, pose.forward) >= TURN_DEG ||
-            (t - lastT >= EVERY_S && was.centre.distance(pose.centre) >= STEP_M / 4)
-        if (!due) { dueAt = null; holding = null; return false }
+        val moved = was?.centre?.distance(pose.centre) ?: 0.0
+        val turned = was?.let { angleDeg(it.forward, pose.forward) } ?: 0.0
+        val due = when {
+            was == null -> "first"
+            moved >= STEP_M -> "step"
+            turned >= TURN_DEG -> "turn"
+            t - lastT >= EVERY_S && (moved >= STEP_M / 4 || turned >= TURN_DEG / 2) -> "time"
+            t - lastT >= LONGEST_S && (moved >= STILL_M || turned >= STILL_DEG) -> "time"
+            else -> null
+        }
+        if (due == null) { dueAt = null; holding = null; return false }
         val since = dueAt ?: t.also { dueAt = it }
-        if (blurPx > barPx(t - since, steadiness)) { holding = "steady"; return false }
-        holding = null
+        val overdue = t - since >= (if (was == null) HAND_S else OVERDUE_S) || moved >= FAR_M || turned >= FAR_DEG
+        if (!overdue && blurPx > barPx(t - since, steadiness)) { holding = "steady"; return false }
+        holding = null; why = due
         return true
     }
 
-    /** Counts a frame taken from here. */
-    fun add(pose: CameraPose, t: Double) {
-        last = pose; lastT = t; frames++; dueAt = null; holding = null
+    /** Counts a frame taken from here, smeared `blurPx`; hand: it was asked for by hand. */
+    fun add(pose: CameraPose, t: Double, blurPx: Double = 0.0, hand: Boolean = false) {
+        last = pose; lastT = t; frames++; dueAt = null; holding = null; smeared = blurPx > LOOSEST_PX
+        if (hand) { byHand++; askedAt = null }
         if (!inRange(pose)) return
         val s = sectorOf(pose.centre); val o = outward(pose)
         if (o >= COS_FACING) outDone[s] = true else if (o <= -COS_FACING) inDone[s] = true
@@ -100,11 +137,12 @@ class SceneryWalk(val centre: Vec3, rockM: Double, private val subject: String =
     /**
      * What to do next, in words, with the way to go across the screen: further out or back nearer, turned to face out (the
      * first lap) or in (the second) if it isn't, or round to the nearest sector the lap still wants. Each says how many
-     * frames are in, and when the phone's turning holds one back.
+     * frames are in, when the phone's turning holds one back or smeared the last, and when no more are taken by themselves.
      */
     fun hint(pose: CameraPose, uprightDeg: Int): Hint {
         val d = distance(pose.centre)
-        val count = " · $frames frame${if (frames == 1) "" else "s"}" + if (holding == "steady") ", hold the phone steadier" else ""
+        val count = " · $frames frame${if (frames == 1) "" else "s"}" + if (full) ", the most it takes by itself: Take still adds one"
+            else if (holding == "steady" || smeared) ", hold the phone steadier" else ""
         if (d < nearestM) return Hint(Hint.Kind.BACK, "Walk further from $subject: about ${metres(ringM)} out$count", moveM = ringM - d)
         if (done >= total) return Hint(Hint.Kind.DONE, "Both laps done: that's the scenery. Finish, or carry on for more.$count")
         if (d > farM) return Hint(Hint.Kind.GO, "Come back nearer $subject: about ${metres(ringM)} out$count", moveM = d - ringM)
@@ -147,11 +185,18 @@ class SceneryWalk(val centre: Vec3, rockM: Double, private val subject: String =
         const val TURN_DEG = 8.0
         const val EVERY_S = 0.6         // a frame this long after the last, if the phone's moved at all
         const val MIN_GAP_S = 0.25
+        const val LONGEST_S = 2.0       // and this long after it, for the least difference in the view (STILL_M or STILL_DEG)
+        const val STILL_M = 0.03
+        const val STILL_DEG = 1.0
+        const val OVERDUE_S = 1.5       // a frame due this long is taken however smeared,
+        const val FAR_M = 1.0           // or once the phone's this far from where the last was taken,
+        const val FAR_DEG = 20.0        // or turned this far from it: half of what a phone held upright sees across
+        const val HAND_S = 0.5          // one asked for by hand is taken by this long after, however smeared
         const val FIRST_PX = 1.5        // the least smear bar a frame due starts at (strict's 1 px is for the rock's photos)
-        const val LOOSEST_PX = 8.0      // the most smear a frame due is taken with, after SETTLE_S: at the fit's half size, 4 px
+        const val LOOSEST_PX = 8.0      // the most smear a frame due is taken with, after SETTLE_S, till it's overdue: at the fit's half size, 4 px
         const val SETTLE_S = 1.0
-        const val MOST = 600            // frames a walk takes at most: about 100 MB
-        const val MOST_M = 30.0         // nor further than this (or 4 rings) out: a walk past the rock's neighbours
+        const val MOST = 1000           // frames a walk takes at most by itself: about 500 MB
+        const val MOST_M = 30.0         // further than this (or 4 rings) out counts for no sector
         val COS_FACING = kotlin.math.cos(55 * PI / 180)
     }
 }

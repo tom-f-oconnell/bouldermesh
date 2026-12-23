@@ -64,7 +64,7 @@ FIT_VERSION = 3         # raised when a capture's fit would come out otherwise: 
 SCENERY_SHARE = 0.7     # of the steps, on the capture's own frames of its scenery rather than its photos of the rock (whose
                         # part of the splat is dropped): with views drawn evenly, the Crack's 173 frames among 907 photos had 16%
                         # (Dec 6, 2026: 70% fitted its held-back frames 1 dB better)
-HOLD_EVERY = 8          # every this-many-th walk frame is held back from the fit, to score it by (the record's "quality")
+HOLD_EVERY = 8          # every this-many-th walk frame is held back from the fit, to score it by (the record's "quality"); none taken by hand
 HELD_STEPS = 200        # steps lining a held-back frame up, and its colours, on the fitted splat before it's scored
 NEAR_PHOTOS = 30        # a loosely tied spell is tied again by this many of its photos taken nearest in time to its frames
 TIE_LOOSE = 0.03        # a spell tied to the mesh this far off (rms, in shares of the rock box's diagonal) is left out: the
@@ -320,13 +320,18 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
     nudges = torch.nn.Parameter(torch.zeros((len(data), 6), device=dev))
     nudge_opt = torch.optim.Adam([{"params": [nudges], "lr": 1e-4}])
     refined = torch.tensor([bool(v.get("refine")) for v in data], device=dev)
-    # every HOLD_EVERY-th walk frame held back, to score the fit by; the rest drawn SCENERY_SHARE from the frames
-    walks = [i for i, v in enumerate(data) if v.get("kind") == "walk"]
+    # every HOLD_EVERY-th walk frame held back, to score the fit by (never one taken by hand: somebody wanted what it
+    # shows); the rest drawn SCENERY_SHARE from the frames
+    walks = [i for i, v in enumerate(data) if v.get("kind") == "walk" and not v.get("hand")]
     held = set(walks[HOLD_EVERY // 2::HOLD_EVERY]) if len(walks) >= 2 * HOLD_EVERY else set()
     train = [i for i in range(len(data)) if i not in held]
     frames_ = [i for i in train if data[i].get("refine")]
     photos_ = [i for i in train if not data[i].get("refine")]
-    images = [torch.tensor(v["image"], device=dev) for v in data]
+    # kept as bytes, a quarter of the room: a walk's 1,000 frames would be 7 GB of the GPU's memory as floats
+    bytes_ = [torch.tensor(v["image"] if v["image"].dtype == np.uint8 else np.rint(v["image"] * 255).astype(np.uint8), device=dev) for v in data]
+
+    def image(i: int):
+        return bytes_[i].float() / 255
     valid = [torch.tensor(v["valid"], device=dev) for v in data]
     Ks = [torch.tensor(v["K"], dtype=torch.float32, device=dev) for v in data]
     viewmats = [torch.tensor(v["viewmat"], dtype=torch.float32, device=dev) for v in data]
@@ -346,9 +351,9 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
         return T @ viewmats[i]
 
     def render(i: int, mode: str = "RGB"):
-        img = images[i]
+        h, w = bytes_[i].shape[:2]
         return rasterization(params["means"], params["quats"], torch.exp(params["scales"]), torch.sigmoid(params["opacities"]),
-                             torch.sigmoid(params["colors"]), nudged(i)[None], Ks[i][None], img.shape[1], img.shape[0],
+                             torch.sigmoid(params["colors"]), nudged(i)[None], Ks[i][None], w, h,
                              packed=False, render_mode=mode)
 
     def pick() -> int:
@@ -366,7 +371,7 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
         rgb = colors[0] + (1 - alphas[0]) * bg
         rgb = rgb @ (torch.eye(3, device=dev) + looks[i, :, :3]).T + looks[i, :, 3]
         m = valid[i][..., None]
-        loss = (torch.abs(rgb - images[i]) * m).sum() / (m.sum() * 3 + 1)
+        loss = (torch.abs(rgb - image(i)) * m).sum() / (m.sum() * 3 + 1)
         if bool(refined[i]):        # a frame's own nudge stays small unless the photos really want it; its shift more so,
             # as where a frame was is what the tracking knows best, and what's far off says little of it
             loss = loss + 1e-2 * (nudges[i, :3] ** 2).sum() + SHIFT_PENALTY * (nudges[i, 3:] ** 2).sum()
@@ -388,7 +393,7 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
             seen += (info["radii"][0].reshape(len(seen), -1) > 0).any(dim=1).int()
             rgb = (colors[0] + (1 - alphas[0]) * 0.5) @ (torch.eye(3, device=dev) + looks[i, :, :3]).T + looks[i, :, 3]
             m = valid[i][..., None]
-            residual.append(float((torch.abs(rgb - images[i]) * m).sum() / (m.sum() * 3 + 1)))
+            residual.append(float((torch.abs(rgb - image(i)) * m).sum() / (m.sum() * 3 + 1)))
         opacity = torch.sigmoid(params["opacities"])
         scales = torch.exp(params["scales"])
         means = params["means"]
@@ -429,7 +434,7 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
     if held:
         scores = score_held(sorted(held), render_with=lambda i, vm: rasterization(
             params["means"], params["quats"], torch.exp(params["scales"]), torch.sigmoid(params["opacities"]), torch.sigmoid(params["colors"]),
-            vm[None], Ks[i][None], images[i].shape[1], images[i].shape[0], packed=False), viewmats=viewmats, images=images, valid=valid,
+            vm[None], Ks[i][None], bytes_[i].shape[1], bytes_[i].shape[0], packed=False), viewmats=viewmats, images={i: image(i) for i in held}, valid=valid,
             radius=radius, names=[v["name"] for v in data])
         record["quality"] = {"psnr": round(float(np.median(list(scores.values()))), 2), "held": len(scores),
                              "each": {k: round(x, 2) for k, x in scores.items()}}
@@ -447,7 +452,7 @@ def score_held(held: list[int], render_with, viewmats, images, valid, radius: fl
     """Each held-back frame's PSNR (dB) as the fitted splat draws it, once its pose (a small turn and shift) and colours
     are lined up on it for HELD_STEPS (as the fit does for the frames it's given): {name: dB}. The splat isn't changed."""
     import torch
-    dev = images[0].device
+    dev = viewmats[0].device
     out = {}
     for i in held:
         nudge = torch.zeros(6, device=dev, requires_grad=True)
@@ -566,7 +571,7 @@ def capture_task(mesh_dir: Path, project_dir: Path) -> dict:
         c = s * Rt @ np.asarray(f["ar"]["p"], float) + t      # where it was, in the mesh's
         R = Rcw @ Rt.T
         k = f["k"]
-        views.append({"name": f["name"], "folder": "scenery", "kind": f["kind"], "refine": True,
+        views.append({"name": f["name"], "folder": "scenery", "kind": f["kind"], "refine": True, **({"hand": True} if f.get("hand") else {}),
                       "K": [[k["fx"], 0, k["cx"]], [0, k["fy"], k["cy"]], [0, 0, 1]], "size": [k["w"], k["h"]],
                       "viewmat": [list(map(float, R[0])) + [float(-(R @ c)[0])], list(map(float, R[1])) + [float(-(R @ c)[1])],
                                   list(map(float, R[2])) + [float(-(R @ c)[2])], [0.0, 0.0, 0.0, 1.0]]})
@@ -678,7 +683,7 @@ def splat_only_task(project_dir: Path) -> dict:
         k = f["k"]
         vm = np.eye(4)
         vm[:3, :3], vm[:3, 3] = R, -R @ c
-        views.append({"name": f["name"], "folder": "scenery", "kind": f["kind"], "refine": True,
+        views.append({"name": f["name"], "folder": "scenery", "kind": f["kind"], "refine": True, **({"hand": True} if f.get("hand") else {}),
                       "K": [[k["fx"], 0, k["cx"]], [0, k["fy"], k["cy"]], [0, 0, 1]], "size": [k["w"], k["h"]], "viewmat": vm.tolist()})
     ties = {s: {"status": "tracked", "frames": n, **({"settling": settling} if settling else {})} if s == spell else
             {"status": "left out", "frames": n, "why": "another spell of tracking: with no photos of a rock, nothing ties it to the one used"}
@@ -703,7 +708,8 @@ def _walk_mask(path: Path):
 
 
 def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:
-    """capture_task()'s views, read from a job's folders and shrunk to fit: as views() gives them."""
+    """capture_task()'s views, read from a job's folders and shrunk to fit: as views() gives them, but each image as bytes
+    (a walk may have 1,000), and with hand, whether the frame was asked for by hand."""
     import cv2
     import numpy as np
     out = []
@@ -729,7 +735,7 @@ def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:
         size = (round(img.shape[1] * scale), round(img.shape[0] * scale))
         img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
         valid = cv2.resize(valid, size, interpolation=cv2.INTER_NEAREST)
-        out.append({"name": v["name"], "kind": v["kind"], "refine": v["refine"], "image": np.ascontiguousarray(img[:, :, ::-1], dtype=np.float32) / 255,
+        out.append({"name": v["name"], "kind": v["kind"], "refine": v["refine"], "hand": bool(v.get("hand")), "image": np.ascontiguousarray(img[:, :, ::-1]),
                     "valid": valid.astype(bool), "K": np.diag([scale, scale, 1.0]) @ K, "viewmat": np.asarray(v["viewmat"], float)})
     return out
 

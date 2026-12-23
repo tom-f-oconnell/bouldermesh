@@ -473,7 +473,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
      * Counts a frame of the scenery (kind "walk" or "pano"), as stored: its pose is the stored picture's (turned by
      * `turnedDeg`). Returns its record, whose name is the file to write it to in the capture's scenery/.
      */
-    fun sceneryShot(kind: String, pose: CameraPose, t: Double, arSession: String, turnedDeg: Int, stats: ImageStats?, blurPx: Double?): SceneryShot {
+    fun sceneryShot(kind: String, pose: CameraPose, t: Double, arSession: String, turnedDeg: Int, stats: ImageStats?, blurPx: Double?, hand: Boolean = false): SceneryShot {
         val n = scenery.count { it.kind == kind } + 1
         val name = if (kind == "pano") "pano_${id}_${n.toString().padStart(2, '0')}.jpg" else "scn_${id}_${n.toString().padStart(3, '0')}.jpg"
         val found = levelFor(spellNumber(arSession))
@@ -481,7 +481,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         val before = blinks.filter { it.spell == spellNumber(arSession) && it.t <= t }
         val blink = before.lastOrNull()?.let { SceneryBlink(before.size, kotlin.math.round((t - it.t) * 1000) / 1000) }
         val shot = SceneryShot(name, kind, t, BlobAr(arSession, pose.centre.toList(), pose.rot.toList()), pose.lens.let { BlobLens(it.fx, it.fy, it.cx, it.cy, it.w, it.h) },
-            turnedDeg, stats?.sharp, blurPx, down.toList(), if (found != null) "turn" else "ar", found?.expectedDeg, blink)
+            turnedDeg, stats?.sharp, blurPx, down.toList(), if (found != null) "turn" else "ar", found?.expectedDeg, blink, hand)
         scenery.add(shot)
         return shot
     }

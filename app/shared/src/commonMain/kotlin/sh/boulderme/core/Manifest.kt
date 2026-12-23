@@ -93,13 +93,14 @@ data class RecordHold(
  * scenery/, never with its photos), "walk" or "pano", when, where the tracking had it (ar, as a photo's: for the
  * picture as stored, turned by `turn`), its lens (k), how sharp it was and how much the phone's turning smeared it, and
  * which way down was in it as a photo's is (down, down_src "turn" or "ar", down_exp). For the scenery alone (mode
- * "splat"), blink: the last of its spell's blinks before it, if any (CaptureRecord.blinks).
+ * "splat"), blink: the last of its spell's blinks before it, if any (CaptureRecord.blinks). hand: it was asked for by hand,
+ * with Take on the walk.
  */
 @Serializable
 data class SceneryShot(val name: String, val kind: String, val t: Double, val ar: BlobAr, val k: BlobLens, val turn: Int = 0,
                        val sharp: Double? = null, @SerialName("blur_px") val blurPx: Double? = null,
                        val down: List<Double>? = null, @SerialName("down_src") val downSrc: String? = null, @SerialName("down_exp") val downExp: Double? = null,
-                       val blink: SceneryBlink? = null)
+                       val blink: SceneryBlink? = null, val hand: Boolean = false)
 
 /** A frame taken after its spell of tracking blinked: n, how many blinks of that spell came before it; after_s, how long after the last it was taken. */
 @Serializable data class SceneryBlink(val n: Int, @SerialName("after_s") val afterS: Double)
@@ -107,7 +108,7 @@ data class SceneryShot(val name: String, val kind: String, val t: Double, val ar
 /** A whole capture, as sent to the server beside its photos (POST /api/projects/<id>/capture). */
 @Serializable
 data class CaptureRecord(
-    val v: Int = 13,                        // 2: plan, level, down_agree_deg; `ar.s` changes when tracking was lost and came back; accel_bias gone
+    val v: Int = 14,                        // 2: plan, level, down_agree_deg; `ar.s` changes when tracking was lost and came back; accel_bias gone
                                             // 3: detail, licence, credit; a photo's ref, still, ar.span
                                             // 4: scenery
                                             // 5: marked
@@ -119,6 +120,7 @@ data class CaptureRecord(
                                             // 10: a gym hold's sides, sides_of, sides_out, views, front, front_from, gsd_mm; gym.others; a capture of holds sends only those tapped or kept
                                             // 12: mode "splat", splat
                                             // 13: blinks; a scenery frame's blink (mode "splat")
+                                            // 14: a scenery frame's hand
     val id: String,
     val app: String,
     val device: String,
