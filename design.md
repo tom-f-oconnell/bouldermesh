@@ -1115,9 +1115,9 @@ seconds later: 4,595 times, by `data/redone.jsonl`. Nothing on the server said s
 only changed when it next asked for work and each ask took a job; `machine_jobs` keeps one machine a job, the last; and
 a job given back carried no reason. The only record was the redo log's "released, 0.0 min".
 
-**What stopped it** is the script's own check before a pull, most likely: it asked Docker's storage for four times
-the image's whole download (24.4 GB for the GPU build's 6.1 GB), and gave the job back and stopped where there was
-less. But a deploy's image is the one before with its last few layers changed:
+**What stopped it** is the script's own check before a pull: it asked Docker's storage for four times the image's
+whole download (24.4 GB for the GPU build's 6.1 GB), and gave the job back and stopped where there was less. But a
+deploy's image is the one before with its last few layers changed:
 
 | From | To | Layers new | To download |
 | --- | --- | --- | --- |
@@ -1127,8 +1127,12 @@ less. But a deploy's image is the one before with its last few layers changed:
 
 So a machine with between 6 GB (what jobs' folders need) and 24.4 GB free works until the next deploy, then never
 again. The seconds between taking and giving back fit that check, which asks the registry; the script's other stop
-there (an image it's told not to run) asks nothing and would be instant. atlas's own log wasn't read when this was
-written, so its free room is inferred, not seen.
+there (an image it's told not to run) asks nothing and would be instant. That was inferred from the server's records;
+atlas's own journal, read the same afternoon, has it in the script's words: `/var/lib/docker` "has 17.4 GB free, and
+ghcr.io/tom-f-oconnell/bouldermesh:9160e83-gpu needs about 24.4 GB (its layers, kept and unpacked)".
+
+Its hint there was wrong too: "docker image prune deletes images nothing uses" reclaimed nothing on atlas, as without
+`-a` it deletes only images with no name. The message now points at `docker system df`, and says what `-a` does.
 
 **What changed:**
 

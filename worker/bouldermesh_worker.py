@@ -1729,7 +1729,8 @@ class Worker:
                 vm = where.startswith(DESKTOP_DISK)
                 return (f"Docker keeps images in {where}, which has {free:.1f} GB free, and {image} needs about {need:.1f} GB "
                         f"({what}). Make room "
-                        "there (docker image prune deletes images nothing uses), or " + (
+                        "there (docker system df shows what takes it; docker image prune -a deletes every image that no "
+                        "container uses, where plain docker image prune deletes only those with no name), or " + (
                             "give Docker Desktop a bigger disk (Settings, Resources, Disk usage limit), or free some on this "
                             "computer's own disk, which that grows into" if vm else
                             "move Docker's storage (data-root in /etc/docker/daemon.json)"))
