@@ -923,8 +923,8 @@ REFILL = (4, 0.4, 0.5, 2000, WALK_SPLATS)   # what the haze dropped at SETTLE le
                         # third) of the steps left, each splits in two at most this share (the second) of the blobs, those whose
                         # places on the frames the fit pulls at hardest (the summed size of each pixel's pull, AbsGS's), counted
                         # over the steps since the last round (before the first, this many: the fourth), up to this many blobs
-                        # in all (the fifth). A room's held-back frames: 24.6 dB for 23.7, a tree's needles sharper close up,
-                        # and twice the blobs kept (826,000, 26 MB)
+                        # in all (the fifth). A room's 69 held-back frames: 0.5 dB better on average (24.53 for 24.01 with
+                        # none, the same placing), a tree's needles sharper close up, and twice the blobs kept (825,000, 26 MB)
 SETTLE = (0.7, 0.05)    # from this share of its steps on, the fit is of the blobs it will keep alone: those fainter than this, and
                         # the rest it would drop in the end, go there and then, and what's left is fitted on without them. A fit
                         # leans on a haze of faint blobs otherwise (four in ten of a room's were under 0.02), that the file

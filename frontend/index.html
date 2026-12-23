@@ -156,9 +156,9 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     font-weight:600;text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #etitle small{margin-left:8px;font-weight:400;color:var(--mute)} #etitle:hover{text-decoration:underline}
   #ebar{position:absolute;right:10px;bottom:10px;display:flex;gap:6px;align-items:center}
-  #esite,#efull{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:0;border-radius:6px;background:var(--overlay-soft);
+  #esite,#efull,#ewalk{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:0;border-radius:6px;background:var(--overlay-soft);
     color:var(--fg);font-size:13px;font-weight:600;text-decoration:none}
-  #esite:hover,#efull:hover{background:var(--overlay)} #esite img{width:18px;height:18px} #efull svg{width:15px;height:15px} #efull[hidden]{display:none}
+  #esite:hover,#efull:hover,#ewalk:hover{background:var(--overlay)} #esite img{width:18px;height:18px} #efull svg{width:15px;height:15px} #efull[hidden],#ewalk[hidden]{display:none}
   body.embed .toast{left:10px;right:auto;bottom:50px;max-width:calc(100% - 20px)}
   #vback{position:absolute;top:12px;left:12px;z-index:4}    /* a mesh opened from a gym's page: back to it, as it was */
   #vextra{position:absolute;right:12px;bottom:calc(var(--vcorner-h,22px) + 18px);z-index:3;display:flex;flex-direction:column;align-items:flex-end;gap:6px}  /* over Rate */
@@ -3187,12 +3187,14 @@ function showWalkButton(){
   const b = $('#vwalk'), m = shownMesh && meshesById[shownMesh];
   b.hidden = !(current?.userData.splatAlone && m?.splat_only?.walk) || !!thumbMode || !!cmp;
   b.textContent = tour ? 'Stop' : 'Walk through';
+  const e = document.getElementById('ewalk');      // an embed's, in its bar (the view's own buttons aren't shown there)
+  if (e) { e.hidden = b.hidden; e.textContent = b.textContent; }
 }
 function endTour(){ if (!tour) return; tour = null; showWalkButton(); }
 // Where a splat alone's frames were taken, read once for the splat as it's shown (of: the page's splat): to follow the
 // walk by, and to tell how far outside it the view is
 function walkOf(of){
-  of.walk ||= api(`/meshes/${of.id}/scene-cameras.json${meshesById[of.id]?.v ? `?v=${meshesById[of.id].v}` : ''}`)
+  of.walk ||= api(`/meshes/${of.id}/scene-cameras.json${sceneQuery(meshesById[of.id])}`)
     .then(rec => (rec.frames || []).filter(x => x.eye?.length === 3 && x.ahead?.length === 3));
   return of.walk;
 }
@@ -4334,6 +4336,7 @@ function fitEverything(){
 for (const stop of ['pointerdown', 'wheel']) renderer.domElement.addEventListener(stop, endSway, { capture: true, passive: true });   // the view is theirs again
 for (const stop of ['pointerdown', 'wheel']) renderer.domElement.addEventListener(stop, endTour, { capture: true, passive: true });
 $('#vwalk').onclick = () => { if (tour) endTour(); else { showRight('3d'); startTour(); } };
+if (document.getElementById('ewalk')) document.getElementById('ewalk').onclick = () => $('#vwalk').onclick();
 $('#vsway').onclick = () => {
   if (!sway) { showRight('3d'); startSway(); }
   else if (sway.stopping === null) sway.stopping = performance.now();
@@ -5497,7 +5500,7 @@ function loadPano(){
   if (!want || pano) return;
   let done;
   const mine = pano = { id, tex: null, done: new Promise(ok => { done = ok; }) };
-  new THREE.TextureLoader().load(`/meshes/${id}/scene-pano.webp${row.v ? `?v=${row.v}` : ''}`, tex => {
+  new THREE.TextureLoader().load(`/meshes/${id}/scene-pano.webp${sceneQuery(row)}`, tex => {
     if (pano !== mine) return tex.dispose();
     // magnified in any view (50° of it is under 600 of its 4096 pixels across), so no mipmaps, which would also take a
     // third more memory and show a seam where its longitude wraps round (u jumps from 1 to 0 there)
@@ -5689,6 +5692,10 @@ function sceneLoad(text){
   n.hidden = !text;
   if (text) n.querySelector('.txt').textContent = text;
 }
+// What the address of one of a mesh's scenery files ends with: its version (kept long by the browser while it's that),
+// and for a splat alone its key (splat_only.key: the server gives those files only with it, as it's shared now, since
+// what fetches them can't say who asks)
+const sceneQuery = m => { const q = [m?.v && `v=${m.v}`, m?.splat_only?.key && `k=${m.splat_only.key}`].filter(Boolean).join('&'); return q ? `?${q}` : ''; };
 // A splat alone (a capture of the scenery alone, the owner's: listed with splat_only): nothing to draw it behind, so it's
 // drawn as GaussianSplats3D draws it, whatever the Splat and background settings, with nothing faded or cleared
 async function loadSplat(){
@@ -5706,7 +5713,7 @@ async function loadSplat(){
     const viewer = new GS.DropInViewer({ sharedMemoryForWorkers: false, gpuAcceleratedSort: false, sphericalHarmonicsDegree: 0 });
     viewer.matrixAutoUpdate = viewer.visible = false;      // until it's made to draw behind the mesh
     mine.viewer = viewer; scene.add(viewer);
-    const url = `/meshes/${id}/${smallScene ? 'scene-small' : 'scene'}.splat${meshesById[id]?.v ? `?v=${meshesById[id].v}` : ''}`;
+    const url = `/meshes/${id}/${smallScene ? 'scene-small' : 'scene'}.splat${sceneQuery(meshesById[id])}`;
     await viewer.addSplatScene(url, { showLoadingUI: false, format: GS.SceneFormat.Splat, splatAlphaRemovalThreshold: 5,
       // its loader's statuses, which it doesn't export: 0 downloading, 1 processing
       onProgress: (pct, label, status) => said(status === 0 && pct > 0 && pct < 100 ? `Loading scenery… ${Math.round(pct)}%` : status === 1 ? 'Preparing scenery…' : 'Loading scenery…') });
@@ -5983,6 +5990,7 @@ async function loadMeshUrl(url, filename, label, id, local = false){
   if (!local) endLocal();
   $('#vold').hidden = true;     // viewMesh() says if it's old
   endTour(); $('#vwalk').hidden = true;
+  if (document.getElementById('ewalk')) document.getElementById('ewalk').hidden = true;
   flushRating();
   stopDetail();
   clearNearby();
@@ -8657,13 +8665,16 @@ function climbsCount(list, searching){
 }
 const SOURCE_NAME = { mountainproject: 'Mountain Project', openbeta: 'OpenBeta', kaya: 'Kaya', climbinghistory: 'climbing-history.org' };
 const SOURCE_TAG = { climbinghistory: 'climbing-history.org' };     // what a card's source tag says, where it isn't the source's key
-// a splat alone's tags (a capture of the scenery alone, the apps' Splat only): the owner's, with no mesh
-const splatOnlyTags = () => '<span class="tag" title="Kept from visitors: a capture of the scenery alone is the site\'s owner\'s">owner only</span>'
+// a splat alone's tags (a capture of the scenery alone, the apps' Splat only): the owner's, or anyone's given its link
+// once the owner shares it so (by_link), with no mesh
+const splatOnlyTags = m => (m?.by_link
+  ? '<span class="tag" title="In nobody\'s list or map but the site\'s owner\'s, who shares it by its link: anyone given that can open it">anyone with the link</span>'
+  : '<span class="tag" title="Kept from visitors: a capture of the scenery alone is the site\'s owner\'s, until they share it by its link">owner only</span>')
   + '<span class="tag" title="A capture of the scenery alone, fitted as a splat: no mesh, no rock left out of it">splat only</span>';
 // a mesh of no climb, among the climbs
 function looseCard(m){
   const d = document.createElement('div'); d.className = 'card' + (m.hidden ? ' dim' : ''); d.dataset.id = m.id;
-  d.innerHTML = `<div class="row"><span class="name grow">${esc(m.name)} <span class="tag" title="A mesh no climb is linked to">mesh only</span>${m.hidden ? `<span class="tag" style="color:var(--bad)" title="Hidden from visitors: ${esc(m.hidden)}">hidden</span>` : ''}${m.awaits_approval ? '<span class="tag">waiting to be approved</span>' : ''}${m.splat_only ? splatOnlyTags() : m.shared_by ? `<span class="tag" title="Kept from visitors: ${esc(m.shared_by)} shared it with you">shared by ${esc(m.shared_by)}</span>` : m.kept_to ? `<span class="tag" title="Kept from visitors: an upload in no climbing area, or of a place the site's owner keeps to themselves">${m.kept_to === 'owner' ? 'only the owner sees it' : 'only editors see it'}</span>` : ''}</span>
+  d.innerHTML = `<div class="row"><span class="name grow">${esc(m.name)} <span class="tag" title="A mesh no climb is linked to">mesh only</span>${m.hidden ? `<span class="tag" style="color:var(--bad)" title="Hidden from visitors: ${esc(m.hidden)}">hidden</span>` : ''}${m.awaits_approval ? '<span class="tag">waiting to be approved</span>' : ''}${m.splat_only ? splatOnlyTags(m) : m.shared_by ? `<span class="tag" title="Kept from visitors: ${esc(m.shared_by)} shared it with you">shared by ${esc(m.shared_by)}</span>` : m.kept_to ? `<span class="tag" title="Kept from visitors: an upload in no climbing area, or of a place the site's owner keeps to themselves">${m.kept_to === 'owner' ? 'only the owner sees it' : 'only editors see it'}</span>` : ''}</span>
       ${linkable ? '<button class="sm sec cardshare" aria-label="Share" title="Share a link to this exact mesh: on a phone, with its apps; elsewhere, copied for you to paste">' + SHARE_ICON + '</button>' : ''}
       ${embeddable ? '<button class="sm sec cardembed" aria-label="Embed" title="Embed: copy the code that shows this exact mesh in 3D on another site\'s page">' + EMBED_ICON + '</button>' : ''}
       <button class="sm ${shownMesh === m.id ? '' : 'sec '}viewmesh" data-href="/m/${m.id}">View</button></div>
@@ -10649,8 +10660,9 @@ function setRateOpen(open){
 }
 function showRate(changed = false){
   const id = shownMesh, menu = $('#ratemenu'), btn = $('#ratebtn');
-  $('#rate').hidden = !id;
-  if (!id) return;
+  // (not for a splat alone opened by its link: there's no mesh of it to rate, and it's in no list for a rating to sort)
+  $('#rate').hidden = !id || (!!meshesById[id]?.splat_only && !isOwner());
+  if ($('#rate').hidden) return;
   menu.hidden = !rateOpen;
   btn.setAttribute('aria-expanded', String(rateOpen));
   if (rateOpen) growComment();
@@ -10898,7 +10910,7 @@ function renderMeshes(filter = true){
       + (!editor && sole ? `<span class="chip" data-climb="${sole.id}" title="This climb's photos, videos and where it is">climb details</span>` : '')
       + m.climbs.filter(c => editor || own || (c !== sole && !pooledIds.has(c.id))).map(c=>`<span class="chip${c.shared ? ' shared' : ''}" data-climb="${c.id}" ${c.shared ? 'title="Linked by an area as on the same boulder as the climb this was made for: it may not show this climb\'s side"' : ''}>${esc(named(c, true))}${c.shared ? ' <small>same boulder</small>' : ''} <span class="${own ? 'ownunlink' : 'unlink'}" data-unlink="${c.id}" title="unlink">✕</span></span>`).join('');
     const n = new Set([...pooledIds, ...m.climbs.map(c => c.id)]).size;
-    d.innerHTML = `${m.thumb ? `<img class="mthumb" loading="lazy" alt="" src="/meshes/${m.id}/thumb.small.jpg?v=${m.thumb.v}" title="View it">` : ''}<div class="grow"><span class="name"><a class="openmesh" href="/m/${m.id}" title="View it">${esc(meshTitle(m))}</a></span>${m.demo?'<span class="tag">demo</span>':''}${m.replaced_by?'<span class="tag">older version</span>':''}${m.hidden ? `<span class="tag" style="color:var(--bad)" title="Hidden from visitors: ${esc(m.hidden)}">hidden</span>` : ''}${m.awaits_approval ? '<span class="tag" title="Made from what an account added, which hasn\'t been approved yet: only that account and the site\'s owner see it">waiting to be approved</span>' : ''}${m.splat_only ? splatOnlyTags() : m.shared_by ? `<span class="tag" title="Kept from visitors: ${esc(m.shared_by)} shared it with you">shared by ${esc(m.shared_by)}</span>` : m.kept_to ? `<span class="tag" title="Kept from visitors: an upload in no climbing area, or of a place the site's owner keeps to themselves">${m.kept_to === 'owner' ? 'only the owner sees it' : 'only editors see it'}</span>` : ''}${editor && m.old ? '<span class="tag" title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</span>' : ''}${editor && m.old_data && !m.old ? `<span class="tag" title="A newer mesh, made under the same rules from photos this one lacked, is of every climb this one is of: kept, but left out of visitors' lists of a boulder's meshes">old (data)</span>` : ''}${croppedTag(m)}${pooledTags(m)}${ratingTags(m)}${m.texture === 'hidden' ? '<span class="tag" title="Hidden on the admin page, as not all its photos are clearly free to copy">texture hidden</span>' : m.texture === 'permitted' ? '<span class="tag" title="Made from only its photos that are clearly free to copy">open-photo texture</span>' : ''}<br><small>${esc(m.filename)} · ${fmtSize(m.size)} · ${m.splat_only ? 'fitted' : m.source==='upload'?'uploaded':'reconstructed'} ${fmtWhen(m.created)} · 📍 ${fmtLL(m.lat,m.lng)}${m.cleanup?.hidden ? ` · ${m.cleanup.hidden} stray piece${m.cleanup.hidden === 1 ? '' : 's'} hidden` : ''}${m.orientation ? ` · ${downSummary(m.orientation)}` : ''}</small>
+    d.innerHTML = `${m.thumb ? `<img class="mthumb" loading="lazy" alt="" src="/meshes/${m.id}/thumb.small.jpg?v=${m.thumb.v}" title="View it">` : ''}<div class="grow"><span class="name"><a class="openmesh" href="/m/${m.id}" title="View it">${esc(meshTitle(m))}</a></span>${m.demo?'<span class="tag">demo</span>':''}${m.replaced_by?'<span class="tag">older version</span>':''}${m.hidden ? `<span class="tag" style="color:var(--bad)" title="Hidden from visitors: ${esc(m.hidden)}">hidden</span>` : ''}${m.awaits_approval ? '<span class="tag" title="Made from what an account added, which hasn\'t been approved yet: only that account and the site\'s owner see it">waiting to be approved</span>' : ''}${m.splat_only ? splatOnlyTags(m) : m.shared_by ? `<span class="tag" title="Kept from visitors: ${esc(m.shared_by)} shared it with you">shared by ${esc(m.shared_by)}</span>` : m.kept_to ? `<span class="tag" title="Kept from visitors: an upload in no climbing area, or of a place the site's owner keeps to themselves">${m.kept_to === 'owner' ? 'only the owner sees it' : 'only editors see it'}</span>` : ''}${editor && m.old ? '<span class="tag" title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</span>' : ''}${editor && m.old_data && !m.old ? `<span class="tag" title="A newer mesh, made under the same rules from photos this one lacked, is of every climb this one is of: kept, but left out of visitors' lists of a boulder's meshes">old (data)</span>` : ''}${croppedTag(m)}${pooledTags(m)}${ratingTags(m)}${m.texture === 'hidden' ? '<span class="tag" title="Hidden on the admin page, as not all its photos are clearly free to copy">texture hidden</span>' : m.texture === 'permitted' ? '<span class="tag" title="Made from only its photos that are clearly free to copy">open-photo texture</span>' : ''}<br><small>${esc(m.filename)} · ${fmtSize(m.size)} · ${m.splat_only ? 'fitted' : m.source==='upload'?'uploaded':'reconstructed'} ${fmtWhen(m.created)} · 📍 ${fmtLL(m.lat,m.lng)}${m.cleanup?.hidden ? ` · ${m.cleanup.hidden} stray piece${m.cleanup.hidden === 1 ? '' : 's'} hidden` : ''}${m.orientation ? ` · ${downSummary(m.orientation)}` : ''}</small>
         <div class="chips">${several ? `<details class="mclimbs"${climbListsOpen.has(m.id) ? ' open' : ''}><summary>${plural(n, 'climb')}</summary><div class="chips">${chips}</div></details>` : chips}${meshSourceLink(m)}
           ${(editor || own) && !m.splat_only ? `<select class="${own ? 'ownlink' : 'linksel'}" style="width:auto;padding:1px 6px;font-size:11px" title="Which climb this is a mesh of: one here, or any climb's Mountain Project page (added here if it isn't yet, and the upload put in its area)"><option value="">+ link climb…</option><option value="url">a Mountain Project link…</option></select>` : ''}</div></div>
       <div class="row" style="flex-direction:column;align-items:stretch;gap:4px">
@@ -10917,6 +10929,24 @@ function renderMeshes(filter = true){
       const b = document.createElement('button'); b.className = 'sm sec w'; b.textContent = 'Use this version';
       b.title = 'Makes this the mesh its climbs link to again, instead of the rebuild that replaced it';
       b.onclick = async () => { await api(`/api/meshes/${m.id}/make-current`, { method: 'POST' }); await refreshMeshes(); refreshClimbs(); };
+      d.querySelector('.chips').before(b);
+    }
+    if (m.splat_only && isOwner()) {     // a splat alone, the owner's: shared with anyone given its link, or theirs alone again
+      const b = document.createElement('button'); b.className = 'sm sec w bylink'; b.textContent = m.by_link ? 'Stop sharing by link' : 'Share by link';
+      b.title = m.by_link ? 'Makes it yours alone again: its link stops opening it for anyone else, and the addresses its files were fetched by stop working'
+        : 'Lets anyone you give its link open this splat and follow its walk (in a page of its own, or embedded in another site\'s). It stays out of everyone else\'s lists, searches and map, and its frames and where it was captured stay yours';
+      b.onclick = async ev => {
+        ev.stopPropagation();
+        const on = !m.by_link, link = location.origin + exactLink(m.id);
+        if (on && !confirm(`Share "${meshTitle(m)}" with anyone who has its link?\n\nThey can open the splat and follow its walk. They can't see its frames, where it was captured, or anything else of yours, and it isn't listed anywhere.`)) return;
+        b.disabled = true;
+        try {
+          await api(`/api/meshes/${m.id}/by-link`, { method: 'POST', json: { on } });
+          if (on) toast(await copyText(link) ? `Anyone with its link can open it now. Copied: ${link}` : `Anyone with its link can open it now: ${link}`, 8000);
+          else toast('It\'s yours alone again: its link opens it for nobody else.', 5000);
+          await refreshMeshes();
+        } catch (e) { toast(e.message, 8000); b.disabled = false; }
+      };
       d.querySelector('.chips').before(b);
     }
     if (editor && !m.splat_only) {    // hidden from visitors as a failure (a photo on a card, say), its climbs failed; or shown again (a splat alone is the owner's anyway)
@@ -13609,7 +13639,7 @@ const canOpenEmpty = m => editor && !!m && (!!m.beta || m.source?.startsWith('pr
 function showBetaButtons(){
   const b = $('#vbeta'), add = $('#vbadd'), m = shownMesh && meshesById[shownMesh];
   const open = !!betaState && betaState.mid === shownMesh, n = betaN(m);
-  b.hidden = !m || thumbMode || boardShown();
+  b.hidden = !m || thumbMode || boardShown() || (!!m.splat_only && !isOwner());     // nor beta on a splat alone, for those given its link
   add.hidden = b.hidden || !mayBeta();
   const any = n || canOpenEmpty(m);
   b.innerHTML = (open && betaState.loading ? 'Beta…' : 'Beta') + ` <span class="n" aria-label="${plural(n, 'set')} of beta">${n}</span>`;

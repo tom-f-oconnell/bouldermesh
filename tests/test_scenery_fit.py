@@ -148,4 +148,10 @@ assert not outdated(SHOWN), "a splat of a mesh's own photos isn't a capture's to
 assert server.splat_poor(SHOWN) == 17.5 and not server.scene_parts(SHOWN, "full")[0]
 server.settings().update({"viewer.splat_min_psnr": 0})
 assert server.splat_poor(SHOWN) is None and server.scene_parts(SHOWN, "full")[0], "0: all shown"
+# ---- one no machine could take is tried again in a minute while this server has just started (machines with nothing to
+# do haven't asked it for work yet), and when it was asked for ahead of the queue; else in half an hour
+began = server.PROCESS_BEGAN
+assert server.scenery_again_in(1, began + 30) == 60 and server.scenery_again_in(1, began + server.SCENERY_START - 1) == 60
+assert server.scenery_again_in(1, began + server.SCENERY_START + 1) == server.SCENERY_WAIT == 1800
+assert server.scenery_again_in(0, began + 86400) == 60
 print("ALL SCENERY FIT TESTS PASSED")

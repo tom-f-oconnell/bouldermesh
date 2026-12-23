@@ -219,17 +219,20 @@ assert status["splat"] and status["status"] == "done" and status["mesh"] == MID,
 assert "FAILED" not in (server.PROJECTS / PID / "job.log").read_text()
 
 # ---- the owner's alone: in their list, tagged so, its splat shown whatever its score; nowhere for anyone else. Its files
-# go by their address alone, as a withheld mesh's own do (the viewer's splat loader sends no token)
+# go with their key (its row's, as the viewer's splat loader sends no token) or to the owner: not by its id alone
 for who, headers in {"nobody": NOBODY, "sam": SAM, "editor": EDITOR, "owner": OWNER}.items():
     with server._mesh_list_lock:
         server._mesh_lists_kept.clear()
     listed = {m["id"]: m for m in req("/api/meshes", headers)[1]}
     assert (MID in listed) == (who == "owner"), who
     assert MID not in {m["id"] for m in req("/api/capture/meshes", headers)[1]}, (who, "nothing for the apps to add to")
-    assert req(f"/meshes/{MID}/{splat.FILE}", headers)[0] == 200, (who, "its splat")
+    assert req(f"/meshes/{MID}/{splat.FILE}", headers)[0] == (200 if who == "owner" else 404), (who, "its splat, by its id alone")
+    assert req(f"/meshes/{MID}/{splat.FILE}?k={'0' * 24}", headers)[0] == (200 if who == "owner" else 404), (who, "nor by a key that isn't its own")
     geo = {f["properties"]["id"] for f in req("/api/geojson", headers)[1]["features"]}
     assert (MID in geo) == (who == "owner"), (who, "the map")
 m = listed[MID]
+assert m["splat_only"]["key"] == server.splat_key(MID, None) and "by_link" not in m
+assert req(f"/meshes/{MID}/{splat.FILE}?k={m['splat_only']['key']}&v={m['v']}", NOBODY)[0] == 200, "as the owner's page fetches it"
 assert m["kept_to"] == "owner" and m["splat"] is True and m["splat_only"]["box"] == task["subject"]["box"] and m["splat_only"]["psnr"] == 12.0, m
 assert m["splat_only"]["facing"] is False and m["splat_only"]["far"] is False and m["splat_only"]["view"] is None, "one fitted where the tracking had its frames: no sides, no view of its own"
 assert m["splat_only"]["walk"] is False and not (server.MESHES / MID / splat.CAMERAS_FILE).exists()
@@ -275,8 +278,9 @@ m = {x["id"]: x for x in req("/api/meshes", OWNER)[1]}[MID]
 assert m["splat_only"]["facing"] is True and m["splat_only"]["view"] == {"eye": [1.0, 1.5, -2.0], "target": [0.0, 1.0, 0.5]}, m["splat_only"]
 assert m["splat_only"]["far"] is True
 assert m["splat_only"]["walk"] is True and (server.MESHES / MID / splat.CAMERAS_FILE).is_file() and not (server.MESHES / MID / "notes.txt").exists()
-# where its frames were: its owner's alone, as the rest of what's kept with it
+# where its frames were: its owner's alone, as the rest of what's kept with it (with its key, as its splat)
 assert req(f"/meshes/{MID}/{splat.CAMERAS_FILE}", OWNER)[0] == 200 and req(f"/meshes/{MID}/{splat.CAMERAS_FILE}", NOBODY)[0] == 404
+assert req(f"/meshes/{MID}/{splat.CAMERAS_FILE}?k={m['splat_only']['key']}", NOBODY)[0] == 200
 # another fit, another kept, each as it was (the first two knew nothing of sides, and had no frames' places); for a month
 # from when it was replaced, and only while there's a fit in its place
 kept = sorted(aside.iterdir())
@@ -371,6 +375,97 @@ server._scenery_busy.clear()
 assert server.sceneries_left() == 1 and server._sceneries.get()[2] == PID
 (server.MESHES / MID / splat.RECORD).write_text(json.dumps(rec))
 server._scenery_busy.clear()
+
+# ---- shared by its link, as only the site's owner may say: anyone given the link then gets its row (not where it was
+# captured, nor its project), its splat and its walk by their key, and its page and embed name it. It stays out of
+# everyone's lists and map, and its frames, record and project stay the owner's. Stopped, the key given out is dead
+def owners() -> dict:
+    with server._mesh_list_lock:
+        server._mesh_lists_kept.clear()
+    return {x["id"]: x for x in req("/api/meshes", OWNER)[1]}[MID]
+
+
+def headers_of(path: str) -> dict:
+    with urllib.request.urlopen(B + path) as resp:
+        return dict(resp.headers)
+
+
+def kept_closed(key: str) -> None:
+    """What sharing never opens to anyone else: its record, its frames' placing, its frames, its project, its photos' list."""
+    frame = next(f.name for f in (server.PROJECTS / PID / "scenery").iterdir() if f.suffix == ".jpg")
+    for path in (f"/meshes/{MID}/{splat.RECORD}?k={key}", f"/meshes/{MID}/{splat.PLACING_FILE}?k={key}", f"/meshes/{MID}/heading.json?k={key}",
+                 f"/photos/{PID}/{frame}", f"/api/projects/{PID}", f"/api/projects/{PID}/export", f"/api/meshes/{MID}/photos", f"/api/meshes/{MID}/versions",
+                 f"/meshes/{MID}/{server.SPLAT_SET_ASIDE}/{next(aside.iterdir()).name}/{splat.FILE}?k={key}"):
+        for who in (NOBODY, SAM):
+            assert req(path, who)[0] in (401, 403, 404), (path, req(path, who)[0])
+    for who in (NOBODY, SAM, EDITOR):
+        with server._mesh_list_lock:
+            server._mesh_lists_kept.clear()
+        assert MID not in {x["id"] for x in req("/api/meshes", who)[1]} and MID not in {f["properties"]["id"] for f in req("/api/geojson", who)[1]["features"]}
+        assert MID not in json.dumps(req("/api/climbs?meshes=1", who)[1])
+
+
+k0 = owners()["splat_only"]["key"]
+assert k0 == server.splat_key(MID, None) and server.by_link_meshes() == {} and server.by_link_row(MID) is None
+assert req(f"/api/links/m/{MID}", NOBODY) == (200, {"id": MID, "rows": None}), "kept from them: the page waits for a list that hasn't it"
+assert "<title>A mesh" in req(f"/m/{MID}", NOBODY)[1].decode() and "Garden" not in req(f"/m/{MID}", NOBODY)[1].decode()
+kept_closed(k0)
+assert req(f"/api/meshes/{MID}/tokens", NOBODY)[0] == 404 and req(f"/api/meshes/{MID}/tokens", OWNER)[0] == 200
+for who in (NOBODY, SAM, EDITOR):
+    assert req(f"/api/meshes/{MID}/by-link", who, {"on": True})[0] in (401, 403), "the owner's alone to say"
+assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": "yes"})[0] == 400 and req("/api/meshes/abcdef012345/by-link", OWNER, {"on": True})[0] == 400
+assert server.by_link_meshes() == {}
+log_before = len((server.PROJECTS / PID / "job.log").read_text())
+assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": True}) == (200, {"by_link": True})
+mark = server.by_link_meshes()[MID]
+assert "shared by its link" in (server.PROJECTS / PID / "job.log").read_text()[log_before:]
+assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": True}) == (200, {"by_link": True}) and server.by_link_meshes()[MID] == mark, "said twice: as it was"
+for who in (NOBODY, SAM, EDITOR):
+    got = req(f"/api/links/m/{MID}", who)[1]
+    assert got["id"] == MID and len(got["rows"]) == 1, (who, got)
+row = got["rows"][0]
+assert row["id"] == MID and row["name"] == "Garden" and row["by_link"] is True and row["splat"] is True and row["filename"] == splat.FILE, row
+assert row["lat"] is None and row["lng"] is None and row["source"] == "splat:" and PID not in json.dumps(row) and "34.2" not in json.dumps(row), row
+assert "kept_to" not in row and row["climbs"] == [] and row["uploads"] == [] and row["splat_only"]["walk"] is True and row["splat_only"]["view"], row
+k1 = row["splat_only"]["key"]
+mine = owners()
+assert k1 == server.splat_key(MID, mark) != k0 and mine["splat_only"]["key"] == k1, "the owner's page fetches by the same"
+assert mine["by_link"] is True and mine["kept_to"] == "owner" and mine["lat"] == 34.2 and mine["source"] == f"splat:{PID}", mine
+for name in (splat.FILE, splat.CAMERAS_FILE):
+    assert req(f"/meshes/{MID}/{name}?k={k1}&v={row['v']}", NOBODY)[0] == 200, name
+    assert req(f"/meshes/{MID}/{name}?k={k0}", NOBODY)[0] == 404 and req(f"/meshes/{MID}/{name}", NOBODY)[0] == 404, (name, "not by the key from before, nor none")
+    assert "private" in headers_of(f"/meshes/{MID}/{name}?k={k1}&v={row['v']}")["Cache-Control"], "kept by their browser alone"
+    assert "private" in headers_of(f"/meshes/{MID}/{name}?k={k1}")["Cache-Control"]
+kept_closed(k1)
+assert req(f"/api/meshes/{MID}/tokens", NOBODY) == (200, {"v": row["v"], "tv": None}), "for its viewer to see that it was fitted again"
+page, embed = req(f"/m/{MID}", NOBODY)[1].decode(), req(f"/embed/m/{MID}", NOBODY)[1].decode()
+assert "<title>Garden" in page and 'name="robots" content="noindex"' in page and 'rel="canonical"' not in page and "og:image" not in page, page[:900]
+assert 'aria-label="View Garden in 3D"' in embed and f'href="/m/{MID}"' in embed and 'name="robots" content="noindex"' in embed
+assert "34.2" not in page + embed and PID not in page + embed
+# fitted again: still shared, by the same key (its files' version is what changes)
+assert server.by_link_row(MID) == server.by_link_row(MID)
+# stopped: nothing for anyone else again, the key given out dead, and the owner's as it was before
+log_before = len((server.PROJECTS / PID / "job.log").read_text())
+assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": False}) == (200, {"by_link": False}) and server.by_link_meshes() == {}
+assert "no longer shared by its link" in (server.PROJECTS / PID / "job.log").read_text()[log_before:]
+assert req(f"/api/links/m/{MID}", NOBODY) == (200, {"id": MID, "rows": None}) and server.by_link_row(MID) is None
+for name in (splat.FILE, splat.CAMERAS_FILE):
+    assert req(f"/meshes/{MID}/{name}?k={k1}", NOBODY)[0] == 404 and req(f"/meshes/{MID}/{name}?k={k1}", OWNER)[0] == 200, name
+assert "<title>A mesh" in req(f"/m/{MID}", NOBODY)[1].decode() and "Garden" not in req(f"/embed/m/{MID}", NOBODY)[1].decode()
+assert req(f"/api/meshes/{MID}/tokens", NOBODY)[0] == 404
+mine = owners()
+assert "by_link" not in mine and mine["splat_only"]["key"] == k0
+kept_closed(k1)
+# shared again: by another key, so that what was given out before stays dead
+assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": True})[0] == 200
+k2 = req(f"/api/links/m/{MID}", NOBODY)[1]["rows"][0]["splat_only"]["key"]
+assert k2 not in (k0, k1) and req(f"/meshes/{MID}/{splat.FILE}?k={k2}", NOBODY)[0] == 200 and req(f"/meshes/{MID}/{splat.FILE}?k={k1}", NOBODY)[0] == 404
+# its capture deleted by its account, or its splat hidden: not shared
+server.q("UPDATE projects SET deleted_at=? WHERE id=?", time.time(), PID, write=True)
+assert server.by_link_meshes() == {} and req(f"/api/links/m/{MID}", NOBODY)[1]["rows"] is None and req(f"/meshes/{MID}/{splat.FILE}?k={k2}", NOBODY)[0] == 404
+server.q("UPDATE projects SET deleted_at=NULL WHERE id=?", PID, write=True)
+assert req(f"/api/links/m/{MID}", NOBODY)[1]["rows"] and req(f"/meshes/{MID}/{splat.FILE}?k={k2}", NOBODY)[0] == 200
+assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": False})[0] == 200
 
 # ---- one with no frames that can be placed: failed, said so to the app, and not tried again at the next start
 status, made = req("/api/projects", OWNER, {"name": "Nothing", "splat": True})

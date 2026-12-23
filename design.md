@@ -3283,6 +3283,10 @@ phone's tracking had them). `splat.BLUR` has the settings, of which a job's task
 the rest stay as the fit has them); the admin page's *Splat fits* fits one capture again with others, and lists each
 fit's score. The scenery alone has its own (`WALK_BLUR`, below), where real smears told otherwise.
 
+**After a start, fits wait a minute for a machine, not half an hour** (`scenery_again_in()`). A machine with nothing
+to do asks for work every few minutes at most, so none had asked 45 s after a start, when the fits it put back in the
+queue were tried: each deploy left a Splat only waiting 30 minutes to be fitted again (Dec 23, 2026).
+
 **The scenery alone** (the apps' owner-only *Splat only*: `splat.fit_walk()`, `backend/walksfm.py`). A walk with no rock
 has nothing to place its frames but the phone's tracking, which has them centimetres and a degree or two off and knows
 nothing of the lens's bend (15 px at a Pixel 6's edges). That's near enough for scenery far behind a rock, but a room's
@@ -3320,9 +3324,12 @@ opacity down: the file is what was fitted.
 million blobs, spread as a fit full of haze left them, and close up a tree's needles were soft. So over the next half
 of the steps left, in four rounds, the blobs whose places on the frames the fit pulls at hardest (the summed size of
 each pixel's pull, as AbsGS counts it) are split in two, at most four in ten of them a round, up to the million again:
-3D Gaussian splatting's own densification, after MCMC's. The room's held-back frames were drawn at 24.6 dB for 23.7
-(the same placing, Dec 23, 2026), needles and ornaments sharper close up, and the file kept 826,000 blobs for 426,000
-(26 MB for 14). Settling at seven tenths, for four fifths, gave the split blobs longer to be fitted (24.6 dB for 24.4).
+3D Gaussian splatting's own densification, after MCMC's. The room's 69 held-back frames were drawn 0.5 dB better on
+average with it than without (24.53 dB for 24.01, 52 of the 69 better, from the same placing: Dec 23, 2026), needles
+and ornaments sharper close up, and the file kept 825,000 blobs for 396,000 (26 MB for 13). Settling at seven tenths,
+for four fifths, gave the split blobs longer to be fitted (0.3 dB on average: 24.56 for 24.28); at six tenths, no
+better (24.46). (The gain was first given here as 24.6 dB for 23.7, which were two fits' medians: see below for why
+those aren't what to compare by.)
 A phone's copy is the 600,000 most visible of them, for 400,000: what's split leaves holes where the rest were, and
 400,000 of these drew the held-back frames at 22.4 dB, 600,000 at 24.0, as a phone's copy did before. (A copy fitted
 on its own at that size would do better than a cut: not built.)
@@ -3388,19 +3395,40 @@ where it isn't.
 - **Why:** two placings of the room's walk had its frames a median 0.9 mm apart, one in twenty over a centimetre and
   one 41 cm, and each placed one frame the other didn't. Which frames are held back is counted through those placed
   (every 8th sharp one), so that one frame changed 26 of the 69, and the two fits, alike in everything else, drew the
-  43 they shared 0.18 dB apart. From one placing, every frame held back is the same and so is where it was: two fits
-  alike drew them the same to 0.04 dB on average, which is what lets a setting worth 0.2 show. Placing was also 23 of a
-  fit's 57 minutes.
+  43 they shared 0.18 dB apart on average. A third placing against the first, both fitted without the blob splitting
+  and scored by the same 69: 0.25 dB apart. From one placing, every frame held back is the same and so is where it was:
+  two fits alike drew them the same to 0.04 dB on average, which is what lets a setting worth 0.2 show. Placing was
+  also 23 of a fit's 57 minutes.
+- **A placing is a matter of luck worth a quarter of a dB either way,** then, and the first one a capture gets is the
+  one its fits keep. Not built: placing it more than once and keeping the best, or telling a good placing from a
+  poorer one without fitting from both.
 - **Which frames are held back** doesn't follow what a fit is asked about smeared frames either: only frames sharp as
   `WALK_BLUR` has it are, whatever the task says.
 - **Placed again** when the admin page's *Splat fits* is asked to, once `walksfm.VERSION` is raised, or when the frames
   to fit aren't the same (a rule for leaving frames out changed).
-- **Earlier, a figure of 0.9 dB** for what placing again did to the score was given here and to the user: it compared a
-  trial run before that night's fit was finished with the fit as deployed, so it was of the code's changes too.
+- **Earlier, a figure of 0.9 dB** for what placing again did to the score was given here and to the user. It was the
+  difference of two fits' medians (23.72 and 24.58 dB); over the same 69 frames their averages were 0.25 dB apart.
 
 It also keeps the fit before (`splat_set_aside()`): its files, the placing among them, in the mesh's folder's
 `splats-replaced/<when it was fitted>` for 30 days, served to nobody. A fit is most of an hour of a GPU, and one made
 again may come out worse. Putting one back is by hand, its files moved over the mesh's own.
+
+**Shared by its link,** if the site's owner says so (its card's *Share by link*, `set_by_link()`, `projects.by_link`):
+a splat alone is otherwise the owner's alone, and a demo of one needs showing to people with no account.
+- **What anyone given the link gets:** its row from the link's lookup (`by_link_row()`, in no list), so `/m/<id>`
+  opens it and `/embed/m/<id>` shows it in another site's page, with *Walk through* in both; its splat, a phone's
+  copy, its panorama and where its frames were (`SPLAT_ALONE_FILES`); its name in the page's title, which asks not to
+  be indexed.
+- **What they don't:** where it was captured (the row's lat and lng are blanked), its project, frames, record, placing
+  and the fits set aside. It's in nobody's list, search, map or sitemap but the owner's: `withheld_projects()` has it
+  as before, and only the lookup, those files and its files' tokens look at `by_link_meshes()`.
+- **Its files go by a key, not by its id** (`splat_key()`, `?k=`, from the row): the viewer's loader can't say who
+  asks, and a mesh's own files go to anyone with its id for that reason, which would leave a link once given out
+  working for ever. The key is signed for the mesh and the mark of its sharing, which is new each time it's shared: so
+  *Stop sharing by link* ends the addresses given out with it, and sharing again doesn't bring them back. They're
+  kept by the browser that asked alone (`private`), not Cloudflare. What someone already fetched they have.
+- **No picture** for the link's preview or the embed before it's pressed: a splat alone has none drawn, and a frame
+  would be a photo of the place.
 
 Tried on hal's 3090 with gsplat 1.5.3 (torch 2.4.1 with CUDA 12.4, Python 3.10, in a scratch environment) on Monkey Gone
 to Heaven, whose 115 placed photos are the most of any mesh: 7,000 steps took 62 s, and kept 88,600 of 278,000 blobs

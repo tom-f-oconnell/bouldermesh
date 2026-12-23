@@ -410,7 +410,10 @@ def init_db() -> None:
                      # own); and when its account deleted it, which only marks it (user_delete_project())
                      ("user_id", "TEXT"), ("approved", "INTEGER"), ("approved_by", "TEXT"), ("approved_at", "REAL"), ("deleted_at", "REAL"),
                      # an upload's photos shown to anyone (its project card's button), rather than to its account and editors
-                     ("photos_public", "INTEGER")):
+                     ("photos_public", "INTEGER"),
+                     # a capture of the scenery alone opened by anyone given its mesh's link (set_by_link()): a mark of
+                     # its own for each time it's shared, which its files' key is made from (splat_key()); NULL for not
+                     ("by_link", "TEXT")):
             if c not in cols:
                 con.execute(f"ALTER TABLE projects ADD COLUMN {c} {t}")
         cols = {r[1] for r in con.execute("PRAGMA table_info(meshes)")}
@@ -16972,13 +16975,15 @@ SCENERY_ASKED = "ASKED"         # a fit asked for on the admin page, for which m
 SPLAT_FITS = DATA / "splat-fits.jsonl"      # each splat fitted from a capture: its mesh, how it scored and how smeared frames counted (note_splat_fit())
 SCENERY_VERSION = 27            # the oldest machines' script that fits it (remote_job.py --task splat): 18 to 26 refused its frames
 SCENERY_WAIT = 1800             # seconds before trying again, when no machine with a GPU could take it
+SCENERY_START = 900             # but a minute, for this long after this server started (scenery_again_in())
 _sceneries: "queue.PriorityQueue[tuple[int, int, str]]" = queue.PriorityQueue()     # (0 if asked for at once, else 1, order, pid)
 _scenery_order = itertools.count()
 _scenery_busy: set[str] = set()
 _scenery_now: dict = {}     # {pid} while one is fitted, or waits for a machine
 # A capture of the scenery alone (the apps' Splat only, the owner's): a project of this kind, never meshed, its frames
 # fitted as a splat by themselves (splat.splat_only_task()) into a mesh's folder of its own with no mesh in it, listed
-# as a mesh whose source is SPLAT_SOURCE and its project, and seen by the owner alone (withheld_projects())
+# as a mesh whose source is SPLAT_SOURCE and its project, and seen by the owner alone (withheld_projects()), and by
+# those given its link once the owner shares it so (by_link_meshes())
 SPLAT_KIND = "splat"
 SPLAT_SOURCE = "splat:"
 
@@ -16986,6 +16991,81 @@ SPLAT_SOURCE = "splat:"
 def is_splat_only(source: str | None) -> bool:
     """Whether a mesh (by its source) is a splat alone, from a capture of the scenery alone: nothing to mesh or draw."""
     return (source or "").startswith(SPLAT_SOURCE)
+
+
+# Of a splat alone's folder, what goes to whoever has its key (splat_key()) or may see it, and to nobody else: the
+# splat, a phone's copy, its panorama, and where its frames were (for the viewer's Walk through)
+SPLAT_ALONE_FILES = (splat_mod.FILE, splat_mod.SMALL_FILE, splat_mod.PANO_FILE, splat_mod.CAMERAS_FILE)
+
+
+def by_link_meshes() -> dict[str, str]:
+    """The captures of the scenery alone that the site's owner shares by their links (set_by_link()): {mesh: the mark
+    of its sharing now}. Anyone given such a mesh's link may open its splat and follow its walk (by_link_row(),
+    splat_key()); it stays out of everyone else's lists, searches and map, and its frames, record and where it was
+    captured stay the owner's, as withheld_projects() has them."""
+    return {r["mesh_id"]: r["by_link"] for r in q("SELECT mesh_id, by_link FROM projects WHERE kind=? AND by_link IS NOT NULL AND mesh_id IS NOT NULL "
+                                                 "AND deleted_at IS NULL", SPLAT_KIND)}
+
+
+def splat_key(mid: str, shared: str | None) -> str:
+    """What the addresses of a splat alone's files carry (?k=, in its row's splat_only.key), as the viewer's loader can't
+    say who asks: signed for that mesh and its sharing's mark now (by_link_meshes(); None while it isn't shared). So
+    the files don't go by the mesh's id alone, and a key given out with a link stops working when the sharing does:
+    stopped and started again, it has another."""
+    return hmac.new(photo_key(), f"splat/{mid}/{shared or ''}".encode(), hashlib.sha256).hexdigest()[:24]
+
+
+def splat_key_ok(mid: str, qs: dict) -> bool:
+    """Whether a request for one of a splat alone's files carries its key as it is now."""
+    return hmac.compare_digest((qs.get("k") or [""])[0].encode(), splat_key(mid, by_link_meshes().get(mid)).encode())
+
+
+def set_by_link(mid: str, on: bool) -> str | None:
+    """Share a capture of the scenery alone with anyone given its mesh's link, or stop.
+
+    Returns:
+        Its project, or None if it was so already.
+
+    Raises:
+        ValueError: mid isn't a fitted capture of the scenery alone.
+    """
+    row = q("SELECT id, by_link FROM projects WHERE kind=? AND mesh_id=? AND deleted_at IS NULL", SPLAT_KIND, mid, one=True)
+    if not row:
+        raise ValueError("only a capture of the scenery alone, once fitted, is shared by its link")
+    if bool(row["by_link"]) == on:
+        return None
+    q("UPDATE projects SET by_link=? WHERE id=?", secrets.token_hex(8) if on else None, row["id"], write=True)
+    _by_link_rows.pop(mid, None)
+    append_log(row["id"], "shared by its link: anyone given it may open its splat and follow its walk" if on
+               else "no longer shared by its link: the owner's alone again, and the addresses given out with it stop working")
+    return row["id"]
+
+
+_by_link_rows: dict[str, tuple[float, str, bytes]] = {}     # mesh: (when made, its sharing's mark, its row), for by_link_row()
+# what a row given with a link alone says nothing of: where it was captured, and which project it's of
+BY_LINK_BLANK = {"lat": None, "lng": None, "source": SPLAT_SOURCE}
+
+
+def by_link_row(mid: str) -> bytes | None:
+    """The row of a capture of the scenery alone shared by its link (by_link_meshes()), as its link's lookup gives it to
+    anyone (GET /api/links/m/<id>), as JSON: what /api/meshes would say of it to a visitor were it listed there, with
+    by_link, and without where it was captured or which project it's of (BY_LINK_BLANK). None if it isn't shared.
+    Kept MESH_LIST_TTL seconds, and made again once anything changes through the site (forget_mesh_list())."""
+    mark = by_link_meshes().get(mid)
+    if not mark:
+        _by_link_rows.pop(mid, None)
+        return None
+    had = _by_link_rows.get(mid)
+    if had and had[1] == mark and had[0] > _mesh_list_stale and time.time() - had[0] < MESH_LIST_TTL:
+        return had[2]
+    began = time.time()
+    with settings().snapshot():
+        rows = _mesh_list(False, None, {}, only=mid)
+    if not rows or not rows[0].get("splat_only"):
+        return None
+    body = json.dumps({**rows[0], **BY_LINK_BLANK, "by_link": True}, default=str).encode()
+    _by_link_rows[mid] = (began, mark, body)
+    return body
 
 
 def scenery_done(pid: str) -> tuple[dict, int]:
@@ -17063,6 +17143,15 @@ def queue_scenery(pid: str, mid: str | None = None, prio: float | None = None, b
         _sceneries.put((0 if prio is not None else 1, next(_scenery_order), pid))
 
 
+def scenery_again_in(rank: int, now: float | None = None) -> float:
+    """Seconds before a capture's fit that no machine could take is tried again: SCENERY_WAIT; but a minute for one asked
+    for ahead of the queue (rank 0), and for any in the first SCENERY_START seconds after this server started. A machine
+    with nothing to do asks for work every few minutes at most, so that none had asked yet when a start put its fits
+    back in the queue: a Splat only waited half an hour after each deploy to be fitted again (Dec 23, 2026)."""
+    now = time.time() if now is None else now
+    return 60 if not rank or now - PROCESS_BEGAN < SCENERY_START else SCENERY_WAIT
+
+
 def scenery_worker() -> None:
     """Fits captures' scenery one at a time, on machines with a GPU that connect here (it's never done on this server),
     and tries again later when none can take it."""
@@ -17079,7 +17168,7 @@ def scenery_worker() -> None:
             again = ok = False
         _scenery_now.clear()
         if again:
-            threading.Timer(SCENERY_WAIT if rank else 60, lambda pid=pid, rank=rank: _sceneries.put((rank, next(_scenery_order), pid))).start()
+            threading.Timer(scenery_again_in(rank), lambda pid=pid, rank=rank: _sceneries.put((rank, next(_scenery_order), pid))).start()
         else:
             _scenery_busy.discard(pid)
             (PROJECTS / pid / "scenery" / SCENERY_ASKED).unlink(missing_ok=True)
@@ -21591,7 +21680,9 @@ OWNER_ONLY = (("DELETE", r"/api/meshes/[0-9a-f]+"), ("DELETE", r"/api/climbs/[0-
               ("POST", r"/api/boards/jobs"), ("POST", r"/api/boards/jobs/[0-9a-f]{8}/stop"), ("DELETE", r"/api/boards/jobs/[0-9a-f]{8}"),
               ("POST", r"/api/projects/[0-9a-f]+/(retry|stop|next|take-out)"), ("POST", r"/api/projects/retry-interrupted"),
               # which climbs a mesh is of, and which of a capture's meshes its climbs show first
-              ("POST", r"/api/meshes/[0-9a-f]+/(links|prefer)"), ("DELETE", r"/api/meshes/[0-9a-f]+/links/[0-9a-f]+"))
+              ("POST", r"/api/meshes/[0-9a-f]+/(links|prefer)"), ("DELETE", r"/api/meshes/[0-9a-f]+/links/[0-9a-f]+"),
+              # a capture of the scenery alone shared with anyone given its link, or no longer (set_by_link())
+              ("POST", r"/api/meshes/[0-9a-f]+/by-link"))
 OWNER = {"id": None, "name": None, "role": "owner", "areas": ["*"], "accepted": True, "quota_mb": None, "created": None}
 JOIN_TRIES, JOIN_WINDOW = 10, 3600      # invites and pairing codes one address may try in an hour
 _join_tries: dict[str, list[float]] = {}
@@ -22651,8 +22742,9 @@ def mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list[
         return _mesh_list(editor, me, waiting)
 
 
-def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list[dict]:
-    rows = q("SELECT * FROM meshes ORDER BY created DESC")
+def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple], only: str | None = None) -> list[dict]:
+    """mesh_list()'s rows; with only, that mesh's alone (by_link_row())."""
+    rows = q("SELECT * FROM meshes WHERE id=?", only) if only else q("SELECT * FROM meshes ORDER BY created DESC")
     if not editor:    # hidden as failures (hide_mesh()): only editors see them, tagged so
         rows = [r for r in rows if not r["hidden"]]
     # to be split into tiles (tiles_coming()): left out for visitors, and out of editors' list and Random (tagged so)
@@ -22714,6 +22806,7 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
     # people button: an editor's says whom all of them are shown to, an account's its own of them (from its list of
     # them, as visitors' list may be the one it gets)
     uploads = {x["id"] for x in q("SELECT id FROM projects WHERE user_id IS NOT NULL")}
+    by_link = by_link_meshes()
     for r in rows:
         if editor or r["id"] in own:
             r["scene_may"] = True       # may hide its splat and panorama (may_scene())
@@ -22742,6 +22835,10 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
                 next(iter(leaves[r["id"]])) if sum(not c["shared"] for c in r["climbs"]) > 1 and len(leaves[r["id"]]) == 1 else None)
         r["boulder_url"] = leaf_url(leaf, urls) if leaf else None
         mesh_files_fields(r, stamp=stamps[r["id"]])
+        if r.get("splat_only"):     # a splat alone: what its files' addresses carry, as it's shared now (splat_key())
+            r["splat_only"] = {**r["splat_only"], "key": splat_key(r["id"], by_link.get(r["id"]))}
+            if r["id"] in by_link:
+                r["by_link"] = True     # anyone given its link may open it, though it's in nobody else's list
         r["sources"] = named_uploads(r.get("sources"), editor, users)
         r["areas"], r["area_path"] = areas(r)
         if off := [a for a in r["areas"] if a in spread]:
@@ -23251,7 +23348,8 @@ def withheld_projects() -> dict[str, tuple[str | None, str, str]]:
     project)}.
 
     One taken within the gyms' radius of a gym the owner keeps to themselves (gyms.seen_by(): a wall at home), or of that
-    gym, is the owner's alone, as is a capture of the scenery alone (SPLAT_KIND). Otherwise one awaiting approval, or in
+    gym, is the owner's alone, as is a capture of the scenery alone (SPLAT_KIND: one the owner shares by its link stays
+    so here, and only its link's lookup and its splat's files open to others, by_link_meshes()). Otherwise one awaiting approval, or in
     no climbing area (no climb, boulder or area of its own, nor of the mesh it adds to), is editors'; but a gym's,
     approved, is anyone's once that gym is.
     """
@@ -24802,6 +24900,10 @@ def link_page(kind: str, key: str, embed: bool = False, newest: bool = False) ->
             key = (newest_version(key) or {}).get("id") or key
         m = q("SELECT name FROM meshes WHERE id=?", key, one=True) if re.fullmatch(r"[0-9a-f]+", key) else None
         if m and key in withheld_meshes():      # a page's head is anyone's to read: nothing of it there
+            if key in by_link_meshes():     # but a splat alone shared by its link: its name, and its embed's view; not to be indexed
+                title = m["name"] or "A splat"
+                return 200, page_head(title, f"{title} in 3D: a splat fitted from a walk round it.", None, False), None, \
+                    {"title": title, "where": "", "path": path, "mid": key, "play": True}
             return 200, page_head("A mesh", SITE_TEXT, None, False), None, {}
         g = None if m else gone_mesh(key) if re.fullmatch(r"[0-9a-f]+", key) else None
         if not m and not g:
@@ -24885,11 +24987,14 @@ def embed_overlay(about: dict, frm: str | None = None) -> str:
     alone, for another site's page to show in a frame), as markup for the page's <body>: the title of what it's of
     (link_page()'s about), and a button with the site's name, each opening the link here in a new tab; and until it's
     pressed, the picture of the mesh it opens, with a button to view it in 3D, so that the page's script and the mesh
-    only load for those who want them (index.html's embed loader). For none (about {}), a note, the site's start its
-    link. frm: the climb a boulder's mesh is seen from (/m/<id>?from=<name>), as a slug checked already."""
+    only load for those who want them (index.html's embed loader). Its bar has a Walk through too, hidden until the
+    page shows it, for a splat alone that has its walk (index.html's showWalkButton()). For none (about {}), a note,
+    the site's start its link. frm: the climb a boulder's mesh is seen from (/m/<id>?from=<name>), as a slug checked already."""
     e = lambda v: html.escape(str(v), quote=True)    # noqa: E731
     link = about["path"] + (f"?from={frm}" if frm else "") if about else "/"
-    bar = (f'<div id="ebar"><button id="efull" type="button" hidden aria-label="Full screen" title="Full screen">{EMBED_FULL_ICON}</button>'
+    bar = (f'<div id="ebar"><button id="ewalk" type="button" hidden title="Takes the view along the walk this splat was fitted from. Dragging or '
+           f'scrolling stops it where it is.">Walk through</button>'
+           f'<button id="efull" type="button" hidden aria-label="Full screen" title="Full screen">{EMBED_FULL_ICON}</button>'
            f'<a id="esite" href="{e(link)}" target="_blank" rel="noopener" title="Open it on {SITE_NAME}: its climbs, and the photos and '
            f'videos it was made from"><img src="/static/favicon.svg" alt="" width="18" height="18">{SITE_NAME}</a></div>')
     if not about:
@@ -26019,6 +26124,8 @@ class Handler(BaseHTTPRequestHandler):
                             key = now["id"]
                     own = [r["climb_id"] for r in q("SELECT climb_id FROM mesh_links WHERE mesh_id=?", key)]
                     rows = with_copies_now(list_rows(lkey, [key], own), key) or None     # one newer than the kept copy: the page waits for the list
+                    if rows is None and (shared := by_link_row(key)):      # a splat alone shared by its link: in no list but its owner's
+                        rows = [shared]
                     if rows is None and not q("SELECT 1 FROM meshes WHERE id=?", key, one=True):
                         return self.send_json({"error": "no such mesh"}, 404)
                     if away := older_away(key, own, rows):
@@ -26308,7 +26415,8 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/tokens", p)
             if m:   # anyone's viewer: whether the list's tokens for a mesh it shows are still its own (mesh_tokens())
                 kept = withheld_meshes().get(m[1])
-                got = None if kept and not may_see(kept, self.who()) else mesh_tokens(m[1])
+                # (a splat alone shared by its link: its viewer's too, to see that it was fitted again)
+                got = None if kept and not may_see(kept, self.who()) and m[1] not in by_link_meshes() else mesh_tokens(m[1])
                 return self.send_json(got) if got else self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/fresh", p)
             if m:   # the owner's viewer: whether what it shows of a mesh is out of date (mesh_freshness())
@@ -26578,7 +26686,12 @@ class Handler(BaseHTTPRequestHandler):
                 if name == splat_mod.PLACING_FILE:      # where a Splat only's frames were placed: for its next fit alone
                     return self.send_json({"error": "not found"}, 404)
                 private = None
-                closed = Path(name).suffix.lower() not in OPEN_MESH_FILES and name != meshclean.FACES_FILE
+                # a splat alone's files: to whoever has their key as it is now (splat_key(): its owner's page, and those
+                # given its link while it's shared), or may see it; not by its id alone, as a mesh's own go
+                alone = name in SPLAT_ALONE_FILES and is_splat_only((q("SELECT source FROM meshes WHERE id=?", mid, one=True) or {}).get("source"))
+                if alone and not splat_key_ok(mid, qs) and not may_see(withheld_meshes().get(mid), self.who()):
+                    return self.send_json({"error": "not found"}, 404)
+                closed = not alone and Path(name).suffix.lower() not in OPEN_MESH_FILES and name != meshclean.FACES_FILE
                 if closed or name.startswith("beta_"):
                     kept = withheld_meshes().get(mid)
                     if kept and not may_see(kept, self.who()) and (closed or not photo_link_ok(mid, qs)):
@@ -26618,6 +26731,8 @@ class Handler(BaseHTTPRequestHandler):
                         cache = f"public, max-age={TEXTURE_CACHE}" if is_image or scene else f"public, max-age={MESH_CACHE}, immutable"
                     else:
                         cache = "no-cache"
+                if alone:   # kept by the browser that asked alone (not Cloudflare): its address stops working with its sharing
+                    cache = cache.replace("public", "private") if cache and "public" in cache else "private, no-cache"
                 side = int(qs["max"][0]) if qs.get("max", [""])[0].isdigit() else 0
                 if side in SHRINK_SIDES and is_image and f.is_file():
                     if not _has("PIL"):
@@ -27000,6 +27115,18 @@ class Handler(BaseHTTPRequestHandler):
                         f.write(part)
                 return self.send_json({"received": have + len(part), "size": state["size"]})
 
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/by-link", p)
+            if m:   # {on}: whether anyone given its link may open a capture of the scenery alone: the site's owner's to say
+                body = self.read_json()
+                if not isinstance(body.get("on"), bool):
+                    return self.send_json({"error": "on: true or false"}, 400)
+                if not self.is_owner():
+                    return self.send_json({"error": "only the site's owner may share it"}, 403)
+                try:
+                    set_by_link(m[1], body["on"])
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                return self.send_json({"by_link": body["on"]})
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/photos-public", p)
             if m:   # {public}: whether anyone may see an upload's photos, kept to its account and editors until they say
                 body = self.read_json()
