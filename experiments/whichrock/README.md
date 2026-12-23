@@ -108,7 +108,8 @@ rather than one problem's wall) Ledoborec and Terranova.
   Point Boulder and Teflon Boulder.
 - 3 are likely: Flight Attendant Rock, Iron Meteorite, Morgan Crack.
 - 4 more, of three rocks, are of one video titled only "Unnamed- Joshua Tree", so at most one rock's are right.
-- Names like Unnamed, Traverse and Coyote find other rocks' videos, and nothing checks a mesh with no page photo in it.
+- Names like Unnamed, Traverse and Coyote find other rocks' videos. The filter takes video frames without matching them
+  to the page's photos (`relevance.is_trusted()`), and then keeps the web photos that match those frames.
   Only meshes tied to another of these rocks can be found so: one of a rock with no mesh here isn't.
 
 ## Running it
