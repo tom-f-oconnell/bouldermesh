@@ -204,6 +204,7 @@ STEPS = [
     Step("splat", "Scenery splats (captures' walks)", "view", ["server.run_scenery", "splat.capture_task", "splat.fit_capture"], "machine",
          [Model("walk frames tied to the mesh's cameras (phone tracking)", "splat.capture_task", tool=True),
           Model("walk frames' people masks: DeepLabV3 MobileNetV3 (the photos have theirs)", "splat._walk_mask"),
+          Model("the scenery alone: its frames placed by their own features (COLMAP's SIFT and bundle adjustment)", "walksfm.place", tool=True),
           Model("gsplat (Gaussian splats)", "splat.fit_capture", tool=True)], in_turn=True, writes=["scene.splat", "scene.json"], tasks=["splat"],
          again=[Again("a capture with a scenery walk", "server.queue_scenery", "after meshing"),
                 Again("asked for a mesh (admin action scenery-fit)", "server.admin_scenery_fit", "ahead of the queue")]),

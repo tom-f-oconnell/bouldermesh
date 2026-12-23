@@ -17,8 +17,10 @@ each frame's pose a little as it goes, and stitches the turn's frames into a pan
 (panorama()). Done on a machine that connects to the server (remote_job.py --task splat), as it needs a GPU.
 
 The site's owner can also capture the scenery alone, with no photos of a rock and no mesh (the apps' "Splat only"):
-splat_only_task() places its frames where the phone's tracking had them, and fit_capture() fits them the same way,
-leaving nothing out as the rock's, as the splat is all there is to see.
+splat_only_task() sets its frames out where the phone's tracking had them, and fit_capture() has them placed properly
+by their own features from there (walksfm.py) and fitted at their full detail (fit_walk()), leaving nothing out as the
+rock's, as the splat is all there is to see; with each blob that was only ever seen from one side marked so, for the
+viewer to leave out from behind (a room's walls, seen from outside it).
 
 Off unless SPLATS=1, as it needs CUDA builds of torch and gsplat, which the image doesn't have (its torch is the CPU
 one), and meshes placed from few photos give poor splats: design.md, "Scenes around meshes". By hand:
@@ -122,18 +124,28 @@ def rock_plan(box) -> dict | None:
 
 def quality(mesh_dir: Path) -> dict:
     """What the viewer is told of a mesh's splat from its RECORD: {psnr: how well it drew its held-back frames (None if
-    it has none), rock: rock_plan()'s, subject: a splat-only capture's (splat_only_task()), else None}."""
+    it has none), rock: rock_plan()'s, subject: a splat-only capture's (splat_only_task()), else None; and of one fitted
+    by fit_walk(), facing: whether its blobs say which side they were seen from (write()), far: whether some are marked
+    as its outskirts, view: where a visitor's view of it starts, {eye, target} in its own coordinates}."""
     try:
         rec = json.loads((mesh_dir / RECORD).read_text())
     except (OSError, ValueError):
-        return {"psnr": None, "rock": None, "subject": None}
-    q = rec.get("quality") if isinstance(rec, dict) else None
-    return {"psnr": q.get("psnr") if isinstance(q, dict) else None, "rock": rec.get("rock") if isinstance(rec, dict) else None,
-            "subject": rec.get("subject") if isinstance(rec, dict) and isinstance(rec.get("subject"), dict) else None}
+        rec = None
+    if not isinstance(rec, dict):
+        return {"psnr": None, "rock": None, "subject": None, "facing": False, "far": False, "view": None}
+    q, view = rec.get("quality"), rec.get("view")
+    ok = isinstance(view, dict) and all(isinstance(view.get(k), list) and len(view[k]) == 3 and all(isinstance(x, (int, float)) for x in view[k])
+                                        for k in ("eye", "target"))
+    return {"psnr": q.get("psnr") if isinstance(q, dict) else None, "rock": rec.get("rock"),
+            "subject": rec.get("subject") if isinstance(rec.get("subject"), dict) else None,
+            "facing": bool(isinstance(rec.get("facing"), dict) and rec["facing"].get("one_sided")),
+            "far": bool(isinstance(rec.get("facing"), dict) and rec["facing"].get("far")),
+            "view": {"eye": view["eye"], "target": view["target"]} if ok else None}
 
 
 def outdated(mesh_dir: Path) -> bool:
-    """Whether a capture's fitted scenery was fitted before FIT_VERSION or stitched before PANO_VERSION."""
+    """Whether a capture's fitted scenery was fitted before FIT_VERSION (one of the scenery alone, before WALK_VERSION)
+    or stitched before PANO_VERSION."""
     try:
         rec = json.loads((mesh_dir / RECORD).read_text())
     except (OSError, ValueError):
@@ -142,6 +154,8 @@ def outdated(mesh_dir: Path) -> bool:
         return False
     pano = rec.get("pano")
     old_pano = isinstance(pano, dict) and (mesh_dir / PANO_FILE).exists() and (pano.get("version") or 1) < PANO_VERSION
+    if rec.get("splat_only"):
+        return old_pano or (rec.get("walk_version") or 0) < WALK_VERSION
     return old_pano or (rec.get("fit_version") or 1) < FIT_VERSION
 
 
@@ -709,9 +723,10 @@ def _levelling(down) -> "list[list[float]]":
 def splat_only_task(project_dir: Path) -> dict:
     """What a machine needs to fit a capture of the scenery alone (its record's mode "splat": the turn on the spot, and a
     walk round a middle tapped on the phone, with no photos of a rock and no mesh), for fit_capture(): its frames as
-    capture_task() gives them, but where the phone's tracking had them, as nothing else can place them. In that
-    tracking's world (metres, +Y up), turned level by the turn on the spot's down where the spell has one, and moved so
-    that the walk's middle is at x = z = 0 and the ground at y = 0.
+    capture_task() gives them, but where the phone's tracking had them, for fit_walk() to place properly from there by
+    their own features (each with "stretch", how many times the tracking had blinked before it: after a blink it may have
+    the frames somewhere else). In that tracking's world (metres, +Y up), turned level by the turn on the spot's down
+    where the spell has one, and moved so that the walk's middle is at x = z = 0 and the ground at y = 0.
 
     Only the spell of tracking with the most frames is used: another's world is somewhere else, and with no photos of a
     rock there's nothing to tie it by. Nor its frames taken within BLINK_SETTLE_S of its tracking blinking (_settling()),
@@ -759,7 +774,9 @@ def splat_only_task(project_dir: Path) -> dict:
         k = f["k"]
         vm = np.eye(4)
         vm[:3, :3], vm[:3, 3] = R, -R @ c
+        blink = f.get("blink") if isinstance(f.get("blink"), dict) else {}
         views.append({"name": f["name"], "folder": "scenery", "kind": f["kind"], "refine": True, "blur_px": f.get("blur_px"), **({"hand": True} if f.get("hand") else {}),
+                      "stretch": int(blink.get("n") or 0) if isinstance(blink.get("n"), (int, float)) else 0,
                       "K": [[k["fx"], 0, k["cx"]], [0, k["fy"], k["cy"]], [0, 0, 1]], "size": [k["w"], k["h"]], "viewmat": vm.tolist()})
     ties = {s: {"status": "tracked", "frames": n, **({"settling": settling} if settling else {})} if s == spell else
             {"status": "left out", "frames": n, "why": "another spell of tracking: with no photos of a rock, nothing ties it to the one used"}
@@ -820,7 +837,10 @@ def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:
 def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, max_side: int = MAX_SIDE) -> dict:
     """Fit a capture's scenery as capture_task() (or splat_only_task()) set it out in job/task.json, with the job's scenery/ and photos/, into
     out_dir: the splat (FILE and SMALL_FILE), its RECORD, and the panorama of the turn's frames (PANO_FILE) if it had some.
-    The task's "blur", if it has one, is how smeared frames count (BLUR's settings).
+    The task's "blur", if it has one, is how smeared frames count (BLUR's settings). A capture of the scenery alone is
+    fitted by fit_walk(), from its frames as their own features place them; or, where they can't be placed so (too few
+    points shared, or no COLMAP here), as the rest are: where the phone's tracking had them, which its record then says
+    ("unplaced": why).
 
     Raises:
         RuntimeError: it can't be done here, or there are too few views.
@@ -830,6 +850,13 @@ def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, 
         raise RuntimeError(f"can't fit a splat: {why}")
     import numpy as np
     task = json.loads((job / "task.json").read_text())
+    unplaced = None
+    if task.get("splat_only"):
+        try:
+            return fit_walk(job, task, out_dir, log)
+        except Unplaced as e:
+            unplaced = str(e)
+            log(f"splat: its frames couldn't be placed by their own features ({e}): fitted where the phone's tracking had them")
     data = task_views(job, task, max_side)
     centres = np.array([-v["viewmat"][:3, :3].T @ v["viewmat"][:3, 3] for v in data])
     mesh_dir = job / "mesh"
@@ -841,7 +868,8 @@ def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, 
     out_dir.mkdir(parents=True, exist_ok=True)
     extra = {"sources": "capture", "ties": task.get("ties"), "frames": task.get("frames")}
     if task.get("splat_only"):      # the scenery alone: nothing was left out as the rock's, and the viewer frames its middle
-        extra.update(splat_only=True, subject=task.get("subject"), spell=task.get("spell"), level=task.get("level"), blinks=task.get("blinks"))
+        extra.update(splat_only=True, subject=task.get("subject"), spell=task.get("spell"), level=task.get("level"), blinks=task.get("blinks"),
+                     walk_version=WALK_VERSION, unplaced=unplaced)      # not to be tried again at every start: it would come out the same
     pano = [v for v in data if v["kind"] == "pano"]
     if pano:
         try:
@@ -849,6 +877,471 @@ def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, 
         except Exception as e:      # a backdrop without its far part is still one
             log(f"splat: the panorama failed: {type(e).__name__}: {e}")
     return fit_views(data, centres, points, centre, radius, box, log, steps, out_dir / FILE, extra, task.get("blur"))
+
+
+# ---- a walk's own fit: its frames placed by their own features (walksfm.py), then fitted as 3DGS usually is -----------
+CAMERAS_FILE = "scene-cameras.json"     # where a walk's frames were, as fit_walk() placed them
+WALK_VERSION = 1        # raised when a capture of the scenery alone would come out otherwise: older ones are fitted again
+WALK_SIDE = 1600        # its frames are fitted at most this many pixels across
+WALK_STEPS = (7000, 30_000)     # at least and at most: 30 a frame fitted, between them
+WALK_SPLATS = 1_000_000         # about 32 MB
+WALK_BLUR = {"from_px": 3.0, "coarse": True}    # BLUR, as a walk's own fit has it unless its task says: a frame smeared over 3 px
+                                # is compared only as finely as it shows, so that it doesn't smear what sharper ones show
+WALK_SMALL = 400_000            # its copy for phones (SMALL_FILE): it's all there is to see, so more than a rock's surroundings get
+SSIM_SHARE = 0.2        # of what the fit goes by: how unlike in structure what's drawn and the frame are (1 - SSIM), beside
+                        # how far apart their colours
+SETTLE = (0.8, 0.05)    # from this share of its steps on, the fit is of the blobs it will keep alone: those fainter than this, and
+                        # the rest it would drop in the end, go there and then, and what's left is fitted on without them. A fit
+                        # leans on a haze of faint blobs otherwise (four in ten of a room's were under 0.02), that the file
+                        # then lacks, and that drifts apart into mist from anywhere no frame was taken
+NEEDLE = (6.0, 0.02)    # a blob longer than this many times its middle width is held back, with this weight: such needles
+                        # fit one frame's edge and stick out as streaks from anywhere else
+SEEN_DOWN = 2           # frames are drawn this many times smaller to find which blobs each saw (survey())
+SEEN_BEHIND = (1.08, 0.02)      # a blob further than what a frame sees there by this factor and this many metres is behind it
+FLAT = 0.0025           # a blob is flat when its least width squared is under this share of its three squared: the page's
+                        # shader's test too (splatFacing() in index.html), so that both take the same blobs' own facing
+ONE_SIDE = 0.97         # a flat blob is one-sided when this share of the frames that saw it were on one side of it
+ONE_SPREAD = 0.45       # one that isn't flat, when the directions it was seen from average this long (1: all from one
+                        # direction; 0.5: from all over a half)
+SPECK = (0.04, 0.08, 4)         # a blob under this wide (m), with fewer than this many round it (in the 27 cells this wide
+                                # that it's in the middle of), is a speck in the air
+HUGE = 0.5              # a blob wider than this share of the walk's radius is a smear
+OUTSKIRTS = (1.2, 0.9, 0.25)    # a walk that has this share (the second) of its blobs within this far (m, on the plan) of where its
+                        # frames were taken is of a room, or somewhere as closed in: the rest is what it glimpsed through a door
+                        # or a window, or in a mirror (a lit room's windows at night are mirrors). Those, and the blobs that
+                        # under this share (the third) of the frames that saw the median blob saw (its corners, and what a
+                        # frame or two caught in passing), are marked in the file (write()'s far) for the viewer to leave out
+                        # from outside the walk, where they're a litter of dark smears round the room
+BY_CAMERA = 0.1         # one nearer than this (m) to where a frame was taken is a smear on its lens: nobody holds a phone that
+                        # near anything (the 0.1 of the radius that fit_views() drops would take the furniture a room's walk passes)
+
+
+class Unplaced(RuntimeError):
+    """A walk's frames couldn't be placed by their own features."""
+
+
+def walk_frames(job: Path, views: list[dict], placed: dict, max_side: int = WALK_SIDE) -> dict:
+    """A walk's frames as walksfm.place() placed them, read for fit_walk(): each with the lens's bend taken out (by the
+    lens as place() adjusted it), shrunk to fit max_side, with its people masked (job's masks/, else the masker's).
+
+    Returns:
+        {views: the task's own dict of each frame placed, in order; frames: (n, H, W, 4) bytes, a frame's colours and
+        then 255 where it counts (not a person, nor past the edge of the picture as straightened); K: of the shrunk
+        frames; viewmats (n, 4, 4): world to camera, as placed}.
+    """
+    import cv2
+    import numpy as np
+    import cores
+    views = [v for v in views if v["name"] in placed["placed"]]
+    W0, H0 = (int(x) for x in views[0]["size"])
+    K0, dist = np.asarray(placed["K"], float), np.asarray(placed["dist"], float)
+    scale = min(1.0, max_side / max(W0, H0))
+    W, H = round(W0 * scale), round(H0 * scale)
+    map1, map2 = cv2.initUndistortRectifyMap(K0, dist, None, K0, (W0, H0), cv2.CV_16SC2)
+    edge = cv2.remap(np.full((H0, W0), 255, np.uint8), map1, map2, cv2.INTER_NEAREST)
+    masks = {}
+    for v in views:      # the people masker isn't one for threads
+        mask = job / "masks" / f"{v['name']}.png"
+        m = cv2.imread(str(mask), cv2.IMREAD_GRAYSCALE | cv2.IMREAD_IGNORE_ORIENTATION) if mask.is_file() else _walk_mask(job / v["folder"] / v["name"])
+        if m is not None:       # packed, as a walk has 1,000: 2 MB each as they are
+            masks[v["name"]] = np.packbits(cv2.resize(m, (W0, H0), interpolation=cv2.INTER_NEAREST) > 127)
+    frames = np.zeros((len(views), H, W, 4), np.uint8)
+
+    def read(k: int) -> None:
+        v = views[k]
+        img = cv2.imread(str(job / v["folder"] / v["name"]), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+        if img is None:
+            return
+        if (img.shape[1], img.shape[0]) != (W0, H0):
+            img = cv2.resize(img, (W0, H0), interpolation=cv2.INTER_AREA)
+        valid = edge
+        if v["name"] in masks:
+            m = np.unpackbits(masks[v["name"]])[:H0 * W0].reshape(H0, W0) * 255
+            valid = np.minimum(edge, cv2.remap(m, map1, map2, cv2.INTER_NEAREST))
+        frames[k, :, :, :3] = cv2.resize(cv2.remap(img, map1, map2, cv2.INTER_LINEAR), (W, H), interpolation=cv2.INTER_AREA)[:, :, ::-1]
+        frames[k, :, :, 3] = cv2.resize(valid, (W, H), interpolation=cv2.INTER_NEAREST)
+    list(cores.each(read, range(len(views)), min(8, cores.cpu_budget())))
+    return {"views": views, "frames": frames, "K": np.diag([W / W0, H / H0, 1.0]) @ K0,
+            "viewmats": np.array([placed["placed"][v["name"]] for v in views], float)}
+
+
+def thin_axes(quats, scales):
+    """Each blob's thinnest axis, in the world, and whether the blob is flat (FLAT). Torch tensors."""
+    import torch
+    q = torch.nn.functional.normalize(quats, dim=1)
+    w, x, y, z = q.unbind(dim=1)
+    R = torch.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+                     2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+                     2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], dim=1).reshape(-1, 3, 3)
+    thin = R[torch.arange(len(q), device=q.device), :, scales.argmin(dim=1)]
+    return thin, scales.min(dim=1).values ** 2 < FLAT * (scales ** 2).sum(dim=1)
+
+
+def survey(blobs: tuple, viewmats, K, size: tuple[int, int], down: int = SEEN_DOWN) -> tuple:
+    """Which blobs frames really saw, and from where. blobs: (means, quats, scales, opacities, colors), as gsplat draws
+    them; viewmats (n, 4, 4) and K: the frames', of size (w, h). All torch tensors on the GPU.
+
+    A frame saw a blob that's drawn in it and isn't behind what the frame sees there (SEEN_BEHIND, by the depth drawn at
+    the blob's middle): one in a cupboard isn't seen by frames of its door.
+
+    Returns:
+        (seen: how many frames saw each blob; dirs: the sum of the directions (unit vectors, blob to camera) they saw
+        it from; front: how many of them were on its thinnest axis's side (thin_axes()); each: how many blobs each frame saw).
+    """
+    import torch
+    from gsplat import rasterization
+    means, quats, scales, _, _ = blobs
+    w, h = size[0] // down, size[1] // down
+    Kd = K.clone()
+    Kd[:2] /= down
+    n, dev = len(means), means.device
+    seen = torch.zeros(n, dtype=torch.int32, device=dev)
+    front = torch.zeros(n, dtype=torch.int32, device=dev)
+    dirs = torch.zeros((n, 3), device=dev)
+    thin, _ = thin_axes(quats, scales)
+    each = []
+    with torch.no_grad():
+        for vm in viewmats:
+            drawn, alphas, info = rasterization(*blobs, vm[None], Kd[None], w, h, packed=False, render_mode="RGB+ED")
+            depth, alpha = drawn[0, ..., 3], alphas[0, ..., 0]
+            xy, z = info["means2d"][0], info["depths"][0]
+            px, py = xy[:, 0].round().long(), xy[:, 1].round().long()
+            inside = (info["radii"][0].reshape(n, -1) > 0).all(dim=1) & (px >= 0) & (px < w) & (py >= 0) & (py < h) & (z > 0)
+            px, py = px.clamp(0, w - 1), py.clamp(0, h - 1)
+            saw = inside & (alpha[py, px] > 0.3) & (z <= depth[py, px] * SEEN_BEHIND[0] + SEEN_BEHIND[1])
+            d = torch.nn.functional.normalize((-vm[:3, :3].T @ vm[:3, 3])[None] - means[saw], dim=1)
+            seen[saw] += 1
+            dirs[saw] += d
+            front[saw] += ((d * thin[saw]).sum(dim=1) > 0).int()
+            each.append(int(saw.sum()))
+    return seen, dirs, front, each
+
+
+def octa(d):
+    """Directions' 6-bit codes (0 to 63): each one's cell, of 8 by 8, on an octahedron unfolded flat with y the axis
+    folded, as the page's shader unfolds it (splatFacing() in index.html; unocta() here). A torch tensor (n, 3)."""
+    import torch
+    p = d / d.abs().sum(dim=1, keepdim=True).clamp(min=1e-9)
+    u, v, low = p[:, 0], p[:, 2], p[:, 1] < 0
+    sign = lambda t: torch.where(t >= 0, 1.0, -1.0)  # noqa: E731
+    u, v = torch.where(low, (1 - v.abs()) * sign(u), u), torch.where(low, (1 - u.abs()) * sign(v), v)
+    return ((u + 1) * 4).floor().clamp(0, 7).long() * 8 + ((v + 1) * 4).floor().clamp(0, 7).long()
+
+
+def unocta(code):
+    """The direction each of octa()'s codes stands for: the middle of its cell, by the shader's own sums."""
+    import torch
+    oc = (torch.stack([(code >> 3).float(), (code & 7).float()], dim=1) + 0.5) / 4 - 1
+    d = torch.stack([oc[:, 0], 1 - oc[:, 0].abs() - oc[:, 1].abs(), oc[:, 1]], dim=1)
+    fold = (-d[:, 1]).clamp(min=0)
+    d[:, 0] += torch.where(d[:, 0] >= 0, -fold, fold)
+    d[:, 2] += torch.where(d[:, 2] >= 0, -fold, fold)
+    return torch.nn.functional.normalize(d, dim=1)
+
+
+def sides(seen, dirs, front, quats, scales):
+    """Which blobs were only ever seen from one side, by survey()'s counts, and which side: -1 for a blob seen from both
+    (or by under MIN_VIEWS frames), else octa()'s code of the side it was seen from. A flat blob (thin_axes()) is
+    one-sided when ONE_SIDE of the frames that saw it were on one side of it, and its side is its own thin axis, that
+    way round (a wall's blob faces into the room exactly, however slantwise it was seen); another, when the directions
+    it was seen from average ONE_SPREAD long or more, and its side is where they average."""
+    import torch
+    thin, flat = thin_axes(quats, scales)
+    n = seen.clamp(min=1).float()
+    share = front.float() / n
+    one_flat = flat & (torch.maximum(share, 1 - share) >= ONE_SIDE)
+    one = (seen >= MIN_VIEWS) & (one_flat | (~flat & (dirs.norm(dim=1) / n >= ONE_SPREAD)))
+    side = torch.where(one_flat[:, None], thin * torch.where(share >= 0.5, 1.0, -1.0)[:, None], torch.nn.functional.normalize(dirs, dim=1))
+    return torch.where(one, octa(side), torch.full_like(seen, -1, dtype=torch.long))
+
+
+def shown(means, quats, scales, facing, eye, far=None, outside: float = 0.0):
+    """How much of each blob a viewer at eye is shown (0 to 1), by sides()'s facing, as the page's shader has it
+    (splatFacing() in index.html): a one-sided blob fades out from behind; and one of the walk's outskirts (far, as
+    write() has it) by how far outside the walk the viewer is (outside, 0 to 1). For drawing a splat here as the viewer
+    would."""
+    import torch
+    thin, flat = thin_axes(quats, scales)
+    side = unocta(facing.clamp(min=0))
+    to_eye = torch.nn.functional.normalize(eye[None] - means, dim=1)
+    own = thin * torch.where((thin * side).sum(dim=1) < 0, -1.0, 1.0)[:, None]
+    t = torch.where(flat, ((own * to_eye).sum(dim=1) + 0.16) / 0.16, ((side * to_eye).sum(dim=1) + 0.53) / 0.16).clamp(0, 1)
+    t = torch.where(facing >= 0, t * t * (3 - 2 * t), torch.ones_like(t))
+    return t if far is None or not outside else t * torch.where(far, 1.0 - outside, 1.0)
+
+
+def specks(means, widest, counted):
+    """Which blobs are specks alone in the air (SPECK): small, with next to nothing round them. counted: the blobs that
+    count as being round one (those otherwise kept). Torch tensors."""
+    import torch
+    most, cell_m, least = SPECK
+    cell = torch.floor(means / cell_m).long()
+    key = lambda c: ((c[:, 0] + 100_000) * 400_003 + (c[:, 1] + 100_000)) * 400_009 + (c[:, 2] + 100_000)  # noqa: E731
+    keys, counts = torch.unique(key(cell[counted]), return_counts=True)
+    around = torch.zeros(len(means), dtype=torch.long, device=means.device)
+    if not len(keys):
+        return widest < most
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                k = key(cell + torch.tensor([dx, dy, dz], device=means.device))
+                at = torch.searchsorted(keys, k).clamp(max=len(keys) - 1)
+                around += torch.where(keys[at] == k, counts[at], torch.zeros_like(at))
+    return (widest < most) & (around < least)
+
+
+def _ssim_window(dev):
+    import torch
+    g = torch.exp(-(torch.arange(11, device=dev) - 5.0) ** 2 / (2 * 1.5 ** 2))
+    g = g / g.sum()
+    return (g[:, None] * g[None, :])[None, None].repeat(3, 1, 1, 1)
+
+
+def ssim(x, y, window):
+    """The mean structural similarity of two pictures (H, W, 3), over 11-pixel Gaussian windows, as 3DGS has it."""
+    import torch
+    x, y = x.permute(2, 0, 1)[None], y.permute(2, 0, 1)[None]
+    mu = lambda z: torch.nn.functional.conv2d(z, window, padding=5, groups=3)  # noqa: E731
+    mx, my = mu(x), mu(y)
+    sx, sy, sxy = mu(x * x) - mx * mx, mu(y * y) - my * my, mu(x * y) - mx * my
+    return (((2 * mx * my + 1e-4) * (2 * sxy + 9e-4)) / ((mx * mx + my * my + 1e-4) * (sx + sy + 9e-4))).mean()
+
+
+def walk_keep(blobs: tuple, viewmats, K, size: tuple[int, int], cams, radius: float, faint: float = MIN_OPACITY) -> tuple:
+    """Which of a walk's blobs are worth keeping, by what its frames saw of them (survey()): not one seen by under
+    MIN_VIEWS frames, fainter than `faint`, wider than HUGE of the walk's radius, within BY_CAMERA of where a frame was
+    taken (cams, (n, 3)), or a speck alone in the air (specks()). blobs as gsplat draws them; all torch tensors.
+
+    Returns:
+        (keep; how many each rule drops, {unseen, faint, by_camera, huge, specks}: the first two of them all, the rest of
+        what those leave; survey()'s (seen, dirs, front, each)).
+    """
+    import torch
+    means, _, scales, opacity, _ = blobs
+    seen, dirs, front, each = survey(blobs, viewmats, K, size)
+    by_cam = torch.cat([torch.cdist(means[i:i + 200_000], cams).min(dim=1).values for i in range(0, len(means), 200_000)])
+    widest = scales.max(dim=1).values
+    keep = (seen >= MIN_VIEWS) & (opacity >= faint)
+    alone = specks(means, widest, keep)
+    left = {"unseen": int((seen < MIN_VIEWS).sum()), "faint": int((opacity < faint).sum()), "by_camera": int((keep & (by_cam < BY_CAMERA)).sum()),
+            "huge": int((keep & (widest > HUGE * radius)).sum()), "specks": int((keep & alone).sum())}
+    return keep & (by_cam >= BY_CAMERA) & (widest <= HUGE * radius) & ~alone, left, (seen, dirs, front, each)
+
+
+def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int | None = None, max_side: int = WALK_SIDE) -> dict:
+    """Fit a capture of the scenery alone (splat_only_task()'s task, in a job's folder) from its frames as their own
+    features place them (walksfm.place(): the phone's tracking has them centimetres and a degree or two off, and knows
+    nothing of the lens's bend, which smears whatever is near, as most of a room is), the way 3D Gaussian splatting is
+    usually fitted: blobs start at the points the frames share, with their colours; what's drawn is compared with a
+    frame by colour and by structure (SSIM_SHARE); blobs are moved to where they're needed, up to WALK_SPLATS of them
+    (gsplat's MCMC strategy), by steps that shrink as it goes; needles are held back (NEEDLE).
+
+    The last part of it (SETTLE) is of the blobs it keeps alone: by which blobs the frames really saw (walk_keep()), one
+    seen by under MIN_VIEWS, faint, huge, right by a camera, or a speck alone in the air is dropped there, and the rest
+    are fitted on without them, so that the file is what was fitted. In the end the same again (the few that have
+    become so since), and a blob only ever seen from one side (sides()) is marked so in the file (write()'s facing),
+    for the viewer to leave it out from behind, so that a room's walls and ceiling don't hide it from outside. The
+    record's "view" is where a visitor starts: the sharp frame that saw the most; its "quality", how the file draws the
+    frames held back, as the viewer shows it from where each was taken.
+
+    Raises:
+        Unplaced: its frames couldn't be placed by their features. RuntimeError: too few of them could be read.
+    """
+    import numpy as np
+    import torch
+    from gsplat import rasterization
+    from gsplat.strategy import MCMCStrategy
+    from gsplat.strategy.ops import remove
+    import walksfm
+    t0, dev = time.time(), "cuda"
+    F = torch.nn.functional
+    how = blur_settings({**WALK_BLUR, **(task.get("blur") or {})})
+    views = [v for v in task["views"] if v["folder"] == "scenery"]
+    if len({tuple(v["size"]) for v in views}) != 1:
+        raise Unplaced("its frames aren't all of one size")
+    try:
+        placed = walksfm.place(job / "scenery", views, job / "sfm", log)
+    except RuntimeError as e:
+        raise Unplaced(str(e)) from e
+    data = walk_frames(job, views, placed, max_side)
+    views, frames = data["views"], torch.from_numpy(data["frames"])
+    n, (H, W) = len(views), frames.shape[1:3]
+    if n < MIN_VIEWS:
+        raise RuntimeError(f"only {n} of its frames could be placed: at least {MIN_VIEWS} are needed")
+    K = torch.tensor(data["K"], dtype=torch.float32, device=dev)
+    vms = torch.tensor(data["viewmats"], dtype=torch.float32, device=dev)
+    centres = np.array([-vm[:3, :3].T @ vm[:3, 3] for vm in data["viewmats"]])
+    centre = np.median(centres, axis=0)
+    radius = float(np.percentile(np.linalg.norm(centres - centre, axis=1), 95)) or 1.0
+
+    def image(i: int):
+        f = frames[i].to(dev)
+        return f[..., :3].float() / 255, f[..., 3:] > 127
+
+    # held back and weighted as fit_views() has them, but only sharp ones are held back: it's scored by what it could draw
+    weights = np.array([blur_weight(v.get("blur_px"), how) for v in views])
+    smeared = [i for i, v in enumerate(views) if isinstance(v.get("blur_px"), (int, float)) and v["blur_px"] > how["from_px"]]
+    walks = [i for i, v in enumerate(views) if v.get("kind") == "walk" and not v.get("hand") and not (v.get("blur_px") or 0) > min(how["from_px"], BLUR["from_px"])]
+    held = walks[HOLD_EVERY // 2::HOLD_EVERY] if len(walks) >= 2 * HOLD_EVERY else []
+    train = [i for i in range(n) if i not in set(held) and weights[i] > 0]
+    if len(train) < MIN_VIEWS:
+        weights[:] = 1.0
+        train = [i for i in range(n) if i not in set(held)]
+    smeared = [i for i in smeared if i not in set(held)]
+    squares = [coarseness(v.get("blur_px"), W / v["size"][0], how) for v in views]
+    steps = steps or int(min(max(30 * len(train), WALK_STEPS[0]), WALK_STEPS[1]))
+    log(f"splat: {n} frames at {W}x{H}, {len(held)} of them held back to score it by; {steps} steps")
+
+    pts, cols = np.asarray(placed["points"], np.float32), np.asarray(placed["colours"], np.float32)
+    near = np.linalg.norm(pts - centre, axis=1) < 12 * radius
+    means = torch.tensor(pts[near], device=dev)
+    gap = torch.cat([torch.cdist(means[i:i + 512], means).topk(4, largest=False).values[:, 1:].mean(dim=1) for i in range(0, len(means), 512)])
+    params = torch.nn.ParameterDict({
+        "means": torch.nn.Parameter(means),
+        "scales": torch.nn.Parameter(torch.log((gap * 0.1).clamp(min=1e-4))[:, None].repeat(1, 3)),      # MCMC's start: small and solid
+        "quats": torch.nn.Parameter(F.normalize(torch.rand((len(means), 4), device=dev), dim=1)),
+        "opacities": torch.nn.Parameter(torch.zeros(len(means), device=dev)),
+        "colors": torch.nn.Parameter(torch.logit(torch.tensor(cols[near], device=dev).clamp(0.02, 0.98))),
+    })
+    lrs = {"means": 1.6e-4 * radius, "scales": 5e-3, "quats": 1e-3, "opacities": 5e-2, "colors": 2.5e-3}
+    optimizers = {k: torch.optim.Adam([{"params": params[k], "lr": lr, "name": k}], eps=1e-15) for k, lr in lrs.items()}
+    sched = torch.optim.lr_scheduler.ExponentialLR(optimizers["means"], gamma=0.01 ** (1.0 / steps))
+    settle_at = int(steps * SETTLE[0])
+    strategy = MCMCStrategy(cap_max=WALK_SPLATS, refine_start_iter=500, refine_stop_iter=settle_at, refine_every=100)
+    strategy.check_sanity(params, optimizers)
+    state = strategy.initialize_state()
+    looks = torch.nn.Parameter(torch.zeros((n, 3, 4), device=dev))      # each frame's own colours, as the light changes over a walk
+    look_opt = torch.optim.Adam([looks], lr=1e-3)
+    window, eye3 = _ssim_window(dev), torch.eye(3, device=dev)
+
+    def render(vm, **kw):
+        return rasterization(params["means"], params["quats"], torch.exp(params["scales"]), torch.sigmoid(params["opacities"]),
+                             torch.sigmoid(params["colors"]), vm[None], K[None], W, H, packed=False, **kw)
+
+    rng = np.random.default_rng(0)
+    upto = np.cumsum(weights[train])
+    cams = torch.tensor(centres, dtype=torch.float32, device=dev)
+    total, settled = 0, {}
+    for step in range(steps):
+        if step == settle_at:       # from here on, only what will be kept
+            with torch.no_grad():
+                now = (params["means"], F.normalize(params["quats"], dim=1), torch.exp(params["scales"]), torch.sigmoid(params["opacities"]),
+                       torch.sigmoid(params["colors"]))
+                keep, settled, _ = walk_keep(now, vms[train], K, (W, H), cams, radius, SETTLE[1])
+            total = len(keep)
+            remove(params, optimizers, {}, ~keep)
+            del now, keep
+            torch.cuda.empty_cache()
+            log(f"splat: step {step} of {steps}: {len(params['means'])} of {total} blobs kept, and fitted on without the rest")
+        settling = step >= settle_at
+        i = train[min(int(np.searchsorted(upto, rng.random() * upto[-1], side="right")), len(train) - 1)]
+        gt, m = image(i)
+        colors, alphas, info = render(vms[i])
+        rgb = colors[0] + (1 - alphas[0]) * torch.rand(3, device=dev)     # a random background: only what the frames show becomes opaque
+        rgb = rgb @ (eye3 + looks[i, :, :3]).T + looks[i, :, 3]
+        if squares[i] > 1:      # a smeared one, compared only as finely as it shows, if asked
+            pool = lambda x: F.avg_pool2d(x.permute(2, 0, 1)[None], squares[i])[0]  # noqa: E731
+            loss = torch.abs(pool((rgb - gt) * m)).sum() / (pool(m.float()).sum() * 3 + 1)
+        else:
+            loss = (1 - SSIM_SHARE) * (torch.abs(rgb - gt) * m).sum() / (m.sum() * 3 + 1) + SSIM_SHARE * (1 - ssim(rgb * m, gt * m, window))
+        sc = torch.exp(params["scales"])
+        # MCMC's own: nothing opaque or big without cause. Once settling, what's kept may be as opaque as it takes
+        loss = loss + (0.0 if settling else 0.01 * torch.sigmoid(params["opacities"]).mean()) + 0.01 * sc.mean()
+        loss = loss + NEEDLE[1] * (sc.max(dim=1).values / sc.median(dim=1).values.clamp(min=1e-9) - NEEDLE[0]).clamp(min=0).mean()
+        loss.backward()
+        if not settling:
+            strategy.step_post_backward(params, optimizers, state, step, info, lr=sched.get_last_lr()[0])
+        for opt in [*optimizers.values(), look_opt]:
+            opt.step()
+            opt.zero_grad(set_to_none=True)
+        sched.step()
+        if step % 1000 == 0 or step == steps - 1:
+            log(f"splat: step {step + 1} of {steps}, {len(params['means'])} blobs, loss {loss.item():.4f}")
+    fitted = time.time()
+
+    for p in params.values():
+        p.grad = None
+
+    with torch.no_grad():
+        total = total or len(params["means"])
+        opacity, scales, means = torch.sigmoid(params["opacities"]), torch.exp(params["scales"]), params["means"]
+        quats = F.normalize(params["quats"], dim=1)
+        look = looks[train].mean(dim=0)       # the walk's own light, on average: the colours the file keeps
+        colors = (torch.sigmoid(params["colors"]) @ (eye3 + look[:, :3]).T + look[:, 3]).clamp(0, 1)
+        blobs = (means, quats, scales, opacity, colors)
+        keep, left, (seen, dirs, front, each) = walk_keep(blobs, vms[train], K, (W, H), cams, radius)
+        left = {k: v + settled.get(k, 0) for k, v in left.items()}
+        facing = sides(seen, dirs, front, quats, scales)
+        weight = opacity * scales.prod(dim=1).pow(1 / 3)        # the most visible first, for SMALL_FILE
+        order = torch.argsort(torch.where(keep, weight, torch.full_like(weight, -1)), descending=True)[:int(keep.sum())]
+        # the walk's outskirts, where it's closed in: the few blobs far from where any frame was taken, or that few saw
+        plan = torch.cat([torch.cdist(means[i:i + 200_000][:, [0, 2]], cams[:, [0, 2]]).min(dim=1).values for i in range(0, len(means), 200_000)])
+        far = plan > OUTSKIRTS[0]
+        if float((~far[order]).float().mean()) < OUTSKIRTS[1]:
+            far = torch.zeros_like(far)
+        else:
+            far |= seen < OUTSKIRTS[2] * float(seen[order].float().median())
+        args = [x[order].cpu().numpy() for x in (means, scales, quats, colors, opacity, facing, far)]
+        # scored on the frames held back, as the file's blobs draw them from where each was taken (one-sided blobs left
+        # out from behind, as the viewer has them), each in its own light: the colours drawn are fitted to the frame's as
+        # a whole (as the fit learns each of its frames' "looks"), in one go. They aren't lined up first as score_held()
+        # does: they were placed along with the rest
+        kept, scores = tuple(x[order] for x in blobs), {}
+        for i in held:
+            gt, m = image(i)
+            faced = kept[3] * shown(kept[0], kept[1], kept[2], facing[order], cams[i])
+            drawn, alphas, _ = rasterization(kept[0], kept[1], kept[2], faced, kept[4], vms[i][None], K[None], W, H, packed=False)
+            rgb = drawn[0] + (1 - alphas[0]) * 0.5
+            x = torch.cat([rgb, torch.ones_like(rgb[..., :1])], dim=-1)
+            xs, ys = x[m[..., 0]], gt[m[..., 0]]
+            if len(xs) < 1000:
+                continue
+            fitted_look = torch.linalg.solve(xs.T @ xs + 1e-6 * torch.eye(4, device=dev), xs.T @ ys)
+            mse = float((((x @ fitted_look).clamp(0, 1) - gt) ** 2 * m).sum() / (m.sum() * 3 + 1))
+            scores[views[i]["name"]] = -10 * math.log10(max(mse, 1e-10))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        write(out_dir / FILE, *args)
+        write(out_dir / SMALL_FILE, *(a[:WALK_SMALL] for a in args))
+        # where a visitor starts: where the sharp frame that saw the most was, looking at what it looked at
+        best = max((k for k, i in enumerate(train) if not (views[i].get("blur_px") or 0) > 4), key=lambda k: each[k], default=0)
+        vm = data["viewmats"][train[best]]
+        drawn, _, _ = rasterization(*(x[order] for x in blobs), vms[train[best]][None], K[None], W, H, packed=False, render_mode="ED")
+        ahead = float(drawn[0, H // 2 - 20:H // 2 + 20, W // 2 - 20:W // 2 + 20, 0].median())
+        start = centres[train[best]]
+        view_ = {"eye": [round(float(x), 3) for x in start], "target": [round(float(x), 3) for x in start + vm[2, :3] * (ahead if ahead > 0.2 else 2.0)],
+                 "frame": views[train[best]]["name"]}
+    # where each frame was, as its features placed it, in the order they were taken: for a view to follow the walk by, and
+    # for drawing the splat as a frame saw it
+    (out_dir / CAMERAS_FILE).write_text(json.dumps({"size": [W, H], "K": [[round(float(x), 2) for x in row] for row in data["K"]], "frames": [
+        {"name": v["name"], "eye": [round(float(x), 4) for x in centres[i]], "ahead": [round(float(x), 4) for x in data["viewmats"][i][2][:3]],
+         "down": [round(float(x), 4) for x in data["viewmats"][i][1][:3]], **({"blur_px": round(float(v["blur_px"]), 1)} if isinstance(v.get("blur_px"), (int, float)) else {})}
+        for i, v in enumerate(views)]}))
+    stats = placed["stats"]
+    record = {"splats": len(order), "dropped": total - len(order), "left_out": left, "photos": n, "steps": steps, "seconds": round(time.time() - t0),
+              "fit_seconds": round(fitted - t0 - stats["seconds"]), "created": time.time(), "centre": [float(x) for x in centre], "radius": radius,
+              "small": min(len(order), WALK_SMALL), "size": [W, H], "sources": "capture", "ties": task.get("ties"), "frames": task.get("frames"),
+              "splat_only": True, "subject": task.get("subject"), "spell": task.get("spell"), "level": task.get("level"), "blinks": task.get("blinks"),
+              "facing": {"one_sided": int((args[5] >= 0).sum()), "far": int(args[6].sum())}, "view": view_,
+              "placed": {**{k: stats.get(k) for k in ("frames", "placed", "points", "off_m_median", "off_m_most", "turned_deg_median", "seconds", "lens", "check")},
+                         "found_again": len(stats.get("found_again") or []), "left": placed["left"]}}
+    if scores:
+        record["quality"] = {"psnr": round(float(np.median(list(scores.values()))), 2), "held": len(scores), "each": {k: round(x, 2) for k, x in scores.items()}}
+        log(f"splat: {len(scores)} of its held-back frames drawn at {record['quality']['psnr']} dB (median)")
+    if smeared:
+        record["blur"] = {**how, "smeared": len(smeared), "left_out": sum(1 for i in smeared if not weights[i]),
+                          "px_max": round(max(views[i]["blur_px"] for i in smeared), 1)}
+    pano = [v for v in views if v["kind"] == "pano"]
+    if pano:
+        try:
+            record["pano"] = panorama(job, task, out_dir / PANO_FILE)
+        except Exception as e:      # a backdrop without its far part is still one
+            log(f"splat: the panorama failed: {type(e).__name__}: {e}")
+    record.update(rock=None, fit_version=FIT_VERSION, walk_version=WALK_VERSION)
+    (out_dir / RECORD).write_text(json.dumps(record))
+    log(f"splat: {record['splats']} blobs kept of {total} ({left['unseen']} seen by under {MIN_VIEWS} frames, {left['faint']} faint, {left['by_camera']} by a camera, "
+        f"{left['huge']} huge, {left['specks']} specks in the air), {record['facing']['one_sided']} of them only seen from one side, "
+        f"{record['facing']['far']} of its outskirts; in {record['seconds']} s")
+    return record
 
 
 def panorama(job: Path, task: dict, out: Path, width: int = PANO_W) -> dict:
@@ -1045,18 +1538,53 @@ def blend(frames: list):
     return out[:, pad:-pad]
 
 
-def write(path: Path, means, scales, quats, colors, opacity) -> None:
+ROW = [("pos", "<f4", 3), ("scale", "<f4", 3), ("rgba", "u1", 4), ("rot", "u1", 4)]
+
+
+def write(path: Path, means, scales, quats, colors, opacity, facing=None, far=None) -> None:
     """The .splat layout: per blob, position and scale (float32 x 3 each), colour and opacity (uint8 x 4), and rotation
-    as a quaternion w, x, y, z mapped to 0-255."""
+    as a quaternion w, x, y, z mapped to 0-255 (ROW).
+
+    facing: for each blob -1, or the 6-bit code (octa()) of the one side it was ever seen from (sides()). It's kept in
+    the lowest bits of the blob's colour, where a viewer that knows nothing of it shows a shade's difference at most:
+    opacity's lowest bit says whether the blob has one (so with facing given, every blob's opacity gives that bit up),
+    and the two lowest bits of red, green and blue hold the code, its highest two first. A blob with one is at least 7
+    of 255 opaque, so that no viewer drops it as invisible (the page's drops those under 5). read_facing() reads it back.
+
+    far: for each blob, whether it's of the walk's outskirts (OUTSKIRTS: far from where any frame was taken, or seen by
+    few), in opacity's next bit (so with far given every blob's opacity gives up its two lowest bits, and is at least 8
+    of 255). read_far() reads it back."""
     import numpy as np
     n = len(means)
-    rows = np.zeros(n, dtype=[("pos", "<f4", 3), ("scale", "<f4", 3), ("rgba", "u1", 4), ("rot", "u1", 4)])
+    rows = np.zeros(n, dtype=ROW)
     rows["pos"], rows["scale"] = means, scales
     rows["rgba"] = np.clip(np.concatenate([colors, opacity[:, None]], axis=1) * 255, 0, 255).round()
     rows["rot"] = np.clip(quats * 128 + 128, 0, 255).round()
+    rgba = rows["rgba"]
+    one = np.asarray(facing) >= 0 if facing is not None else np.zeros(n, bool)
+    if facing is not None:
+        code = np.where(one, np.asarray(facing), 0).astype(np.uint8)
+        rgba[:, 3] = np.where(one, np.maximum(rgba[:, 3], 6) | 1, rgba[:, 3] & 0xFE)
+        for channel, shift in ((0, 4), (1, 2), (2, 0)):
+            rgba[:, channel] = np.where(one, (rgba[:, channel] & 0xFC) | ((code >> shift) & 3), rgba[:, channel])
+    if far is not None:
+        rgba[:, 3] = (np.maximum(rgba[:, 3], 8) & 0xFC) | one.astype(np.uint8) | (np.asarray(far, bool).astype(np.uint8) << 1)
     tmp = path.with_suffix(".partial")
     tmp.write_bytes(rows.tobytes())
     tmp.replace(path)
+
+
+def read_facing(path: Path):
+    """Each blob's facing from a .splat written with it (write()): -1, or its side's code."""
+    import numpy as np
+    rgba = np.fromfile(path, dtype=ROW)["rgba"].astype(np.int64)
+    return np.where(rgba[:, 3] & 1, ((rgba[:, 0] & 3) << 4) | ((rgba[:, 1] & 3) << 2) | (rgba[:, 2] & 3), -1)
+
+
+def read_far(path: Path):
+    """Which blobs of a .splat written with far (write()) are of the walk's outskirts."""
+    import numpy as np
+    return (np.fromfile(path, dtype=ROW)["rgba"][:, 3] & 2) > 0
 
 
 def main() -> None:

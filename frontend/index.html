@@ -770,7 +770,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     #toctl{padding:3px 10px;border:1px solid transparent} #toctl .arrow{font-size:17px;line-height:0;vertical-align:-1px}
     #viewing{display:none!important}
     /* back, Random, Nearby and Map at the left (then what shows only now and then), and share and settings at the right */
-    #vnearby{order:1} #vmap{order:2} #vfrom{order:3}
+    #vnearby{order:1} #vmap{order:2} #vwalk{order:3} #vfrom{order:3}
     /* back at the left and share and settings at the right stay in sight, whatever's between them scrolling under them */
     #toctl{position:sticky;left:0;z-index:1;box-shadow:-10px 0 0 var(--panel),6px 0 0 var(--panel)}
     #vend{order:4;margin-left:auto;display:flex;gap:6px;position:sticky;right:0;z-index:1;background:var(--panel);box-shadow:-6px 0 0 var(--panel),10px 0 0 var(--panel)}
@@ -1187,6 +1187,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <button class="sm sec" id="vrandom" title="Another mesh, picked at random"><span class="long">Random mesh</span><span class="short">Random</span></button>
       <button class="sec sm" id="vnearby" disabled title="Shows the meshes near this one around it, placed by their coordinates, at their real size and facing as best known" aria-expanded="false">Nearby</button>
       <button class="sec sm" id="vmap">Map</button>
+      <button class="sec sm" id="vwalk" hidden title="Takes the view along the walk this splat was fitted from, where it's sharpest. Dragging or scrolling stops it where it is.">Walk through</button>
       <button class="sm" id="vstale" hidden>⟳ Reload</button>
       <!-- put away for now: its code stays -->
       <button class="sec sm" id="vsway" hidden disabled title="Rocks the view a few degrees either way from where it is now, to show off that it's 3D. Dragging or scrolling stops it.">Sway</button>
@@ -2700,8 +2701,80 @@ function shownObjects(roots){
   for (const r of roots) walk(r);
   return out;
 }
+// A splat alone has no surface for a ray to hit: where a ray meets it is reckoned from its blobs, about as they're drawn.
+// Each blob the ray passes within three of its widths of hides what its opacity would, less the further from its middle
+// the ray goes; from the front, the hit is the blob at which half of what's behind is hidden. Read once more from the
+// browser's cache (32 bytes a blob: place, size, colour, turn), as GaussianSplats3D keeps its own copy to itself.
+// A blob only ever seen from one side (its facing, as splatFacing() below reads it from its colour's lowest bits) isn't
+// drawn from behind, so isn't hit from there either: side holds the way each such blob faces (its own thin axis if it's
+// flat, else where it was seen from), and edge how far round behind it the view may go (2: any way, a blob with no side).
+// Nor is one of the walk's outskirts (far, where the file marks them) from outside the walk, as far as it's faded there.
+let splatCloud = null;     // {id, n, pos, rad, alpha, side, edge, far}
+async function readSplatCloud(id, url, facing, marked){
+  try {
+    const buf = await (await fetch(url)).arrayBuffer();
+    if (splat?.id !== id) return;
+    const n = Math.floor(buf.byteLength / 32), f = new Float32Array(buf, 0, n * 8), b = new Uint8Array(buf);
+    const pos = new Float32Array(n * 3), rad = new Float32Array(n), alpha = new Float32Array(n), side = new Float32Array(n * 3), edge = new Float32Array(n).fill(2);
+    const far = marked ? new Uint8Array(n) : null;
+    for (let i = 0; i < n; i++) {
+      const sx = f[8 * i + 3], sy = f[8 * i + 4], sz = f[8 * i + 5], c = 32 * i + 24;
+      pos[3 * i] = f[8 * i]; pos[3 * i + 1] = f[8 * i + 1]; pos[3 * i + 2] = f[8 * i + 2];
+      rad[i] = Math.cbrt(sx * sy * sz);
+      alpha[i] = b[c + 3] / 255;
+      if (far) far[i] = b[c + 3] >> 1 & 1;
+      if (!facing || !(b[c + 3] & 1)) continue;
+      const code = (b[c] & 3) << 4 | (b[c + 1] & 3) << 2 | b[c + 2] & 3, u = ((code >> 3) + .5) / 4 - 1, v = ((code & 7) + .5) / 4 - 1;
+      let x = u, y = 1 - Math.abs(u) - Math.abs(v), z = v;
+      if (y < 0) { x += x >= 0 ? y : -y; z += z >= 0 ? y : -y; }
+      const l = Math.hypot(x, y, z); x /= l; y /= l; z /= l;
+      edge[i] = -.45;
+      const least = Math.min(sx, sy, sz);
+      if (least * least < .0025 * (sx * sx + sy * sy + sz * sz)) {     // flat: its own thin axis, the way round it was seen from
+        const qw = (b[c + 4] - 128) / 128, qx = (b[c + 5] - 128) / 128, qy = (b[c + 6] - 128) / 128, qz = (b[c + 7] - 128) / 128, q = Math.hypot(qw, qx, qy, qz) || 1;
+        const W = qw / q, X = qx / q, Y = qy / q, Z = qz / q;
+        const t = least === sx ? [1 - 2 * (Y * Y + Z * Z), 2 * (X * Y + W * Z), 2 * (X * Z - W * Y)]
+                : least === sy ? [2 * (X * Y - W * Z), 1 - 2 * (X * X + Z * Z), 2 * (Y * Z + W * X)]
+                : [2 * (X * Z + W * Y), 2 * (Y * Z - W * X), 1 - 2 * (X * X + Y * Y)];
+        const s = t[0] * x + t[1] * y + t[2] * z < 0 ? -1 : 1;
+        x = s * t[0]; y = s * t[1]; z = s * t[2]; edge[i] = -.08;
+      }
+      side[3 * i] = x; side[3 * i + 1] = y; side[3 * i + 2] = z;
+    }
+    splatCloud = { id, n, pos, rad, alpha, side, edge, far };
+  } catch {}      // no double click to turn about a spot, then: the view still works
+}
+function splatUnder(ev){
+  const c = splatCloud, v = splat?.viewer;
+  if (!c || c.id !== shownMesh || !v?.visible) return null;
+  const r = renderer.domElement.getBoundingClientRect();
+  raycaster.setFromCamera(new THREE.Vector2((ev.clientX - r.left) / r.width * 2 - 1, 1 - (ev.clientY - r.top) / r.height * 2), camera);
+  v.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(v.matrixWorld).invert(), unit = v.matrixWorld.getMaxScaleOnAxis();
+  const o = raycaster.ray.origin.clone().applyMatrix4(inv), d = raycaster.ray.direction.clone().transformDirection(inv);
+  const { n, pos, rad, alpha, side, edge, far } = c, ox = o.x, oy = o.y, oz = o.z, dx = d.x, dy = d.y, dz = d.z, least = .03 / unit;
+  const within = far ? 1 - (splat?.facing?.uniforms.outside.value || 0) : 1;
+  const ts = [], as = [];
+  for (let i = 0, j = 0; i < n; i++, j += 3) {
+    const x = pos[j] - ox, y = pos[j + 1] - oy, z = pos[j + 2] - oz, t = x * dx + y * dy + z * dz;
+    if (t < least) continue;
+    const s2 = rad[i] * rad[i], l2 = x * x + y * y + z * z, d2 = l2 - t * t;
+    if (d2 > 9 * s2) continue;
+    if (edge[i] < 1 && -(side[j] * x + side[j + 1] * y + side[j + 2] * z) < edge[i] * Math.sqrt(l2)) continue;     // seen from behind: not drawn
+    const a = alpha[i] * (far?.[i] ? within : 1) * Math.exp(-d2 / (2 * s2));
+    if (a > .02) { ts.push(t); as.push(a); }
+  }
+  const order = ts.map((_, k) => k).sort((p, q) => ts[p] - ts[q]);
+  let through = 1;
+  for (const k of order) {
+    through *= 1 - Math.min(as[k], .99);
+    if (through < .5) return { point: raycaster.ray.at(ts[k] * unit, new THREE.Vector3()), distance: ts[k] * unit, object: current };
+  }
+  return null;      // mostly air that way
+}
 function surfaceUnder(ev, anySide = false, among = null){
   if (!current) return null;
+  if (current.userData.splatAlone && !among) return splatUnder(ev);
   const r = renderer.domElement.getBoundingClientRect();
   raycaster.setFromCamera(new THREE.Vector2((ev.clientX - r.left) / r.width * 2 - 1, 1 - (ev.clientY - r.top) / r.height * 2), camera);
   const cast = () => raycaster.intersectObjects(shownObjects((among || [current, nearby?.group, nearby?.terrain?.obj, holdsView?.group]).filter(Boolean)), false).filter(h => !h.object.userData.beta);
@@ -3100,6 +3173,83 @@ function applySway(now){
   at.phi = THREE.MathUtils.clamp(at.phi + amount * SWAY.upDown * Math.sin(2 * phase), .05, Math.PI - .05);   // a figure of eight, not just side to side
   camera.position.setFromSpherical(at).add(controls.target);
 }
+// ---- following the walk a splat alone was fitted from (its scene-cameras.json, splat.fit_walk()): the view goes where its
+// frames were taken, one after another, smoothed, at a walk's pace; from the frame the view is nearest, if it's by one,
+// else from the first. A drag or a scroll stops it where it is
+const TOUR = { speed: .7, turn: 28, least: .05, smooth: 5, ahead: 1.5, ease: 1.5, by: .6 };   // m/s; degrees/s; least seconds between frames;
+                                                   // frames either side smoothed over; metres ahead looked at; seconds easing in; "by" a frame, m
+let tour = null;      // {id, eyes, looks, times, started, from: {eye, target} it eased in from, at0: the time it started at}
+function showWalkButton(){
+  const b = $('#vwalk'), m = shownMesh && meshesById[shownMesh];
+  b.hidden = !(current?.userData.splatAlone && m?.splat_only?.walk) || !!thumbMode || !!cmp;
+  b.textContent = tour ? 'Stop' : 'Walk through';
+}
+function endTour(){ if (!tour) return; tour = null; showWalkButton(); }
+// Where a splat alone's frames were taken, read once for the splat as it's shown (of: the page's splat): to follow the
+// walk by, and to tell how far outside it the view is
+function walkOf(of){
+  of.walk ||= api(`/meshes/${of.id}/scene-cameras.json${meshesById[of.id]?.v ? `?v=${meshesById[of.id].v}` : ''}`)
+    .then(rec => (rec.frames || []).filter(x => x.eye?.length === 3 && x.ahead?.length === 3));
+  return of.walk;
+}
+// How far outside the walk a view from e (in the splat's own coordinates) is, 0 to 1, by the nearest of its frames' places
+function outsideOf(e, eyes){
+  let least = Infinity;
+  for (let i = 0; i < eyes.length; i += 3) {
+    const x = eyes[i] - e.x, y = eyes[i + 1] - e.y, z = eyes[i + 2] - e.z, d = x * x + y * y + z * z;
+    if (d < least) least = d;
+  }
+  return THREE.MathUtils.smoothstep(Math.sqrt(least), OUTSIDE_M[0], OUTSIDE_M[1]);
+}
+async function startTour(){
+  const id = shownMesh, of = splat;
+  if (!of || of.id !== id) return;
+  let f;
+  try { f = await walkOf(of); }
+  catch (e) { of.walk = null; return viewNote(`The walk wouldn't load (${e.message || e}).`); }
+  if (shownMesh !== id || !current?.userData.splatAlone || f.length < 10) return;
+  const smoothed = key => f.map((_, i) => {
+    const s = [0, 0, 0]; let n = 0;
+    for (let k = Math.max(0, i - TOUR.smooth); k <= Math.min(f.length - 1, i + TOUR.smooth); k++) {
+      const w = Math.exp(-((k - i) ** 2) / (2 * (TOUR.smooth / 2) ** 2));
+      for (let c = 0; c < 3; c++) s[c] += w * f[k][key][c];
+      n += w;
+    }
+    return new THREE.Vector3(s[0] / n, s[1] / n, s[2] / n);
+  });
+  const eyes = smoothed('eye'), looks = smoothed('ahead').map(v => v.lengthSq() > 1e-8 ? v.normalize() : new THREE.Vector3(0, 0, 1));
+  const times = [0];
+  for (let i = 1; i < f.length; i++)
+    times.push(times[i - 1] + Math.max(eyes[i].distanceTo(eyes[i - 1]) / TOUR.speed, looks[i].angleTo(looks[i - 1]) * 180 / Math.PI / TOUR.turn, TOUR.least));
+  current.updateMatrixWorld(true);
+  const node = meshNode(), eye = node.worldToLocal(camera.position.clone()), target = node.worldToLocal(controls.target.clone());
+  const facing = target.clone().sub(eye).normalize();
+  let at = 0, best = Infinity;      // the frame the view is by, and looking much as it did: the walk carries on from there
+  for (let i = 0; i < f.length - 20; i++) {
+    const d = eyes[i].distanceTo(eye) + looks[i].angleTo(facing);
+    if (d < best && eyes[i].distanceTo(eye) < TOUR.by) { best = d; at = i; }
+  }
+  controls.enableDamping = false; controls.update(); controls.enableDamping = true;    // any drift left from a drag ends here
+  tour = { id, eyes, looks, times, started: performance.now(), from: { eye, target }, at0: times[at] };
+  showWalkButton(); woke();
+}
+function applyTour(now){
+  if (!tour) return;
+  if (shownMesh !== tour.id || !current?.userData.splatAlone) return endTour();
+  const { eyes, looks, times } = tour, s = (now - tour.started) / 1000, t = tour.at0 + Math.max(0, s - TOUR.ease);
+  if (t >= times[times.length - 1]) return endTour();
+  let lo = 0, hi = times.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (times[mid] <= t) lo = mid; else hi = mid; }
+  const k = (t - times[lo]) / Math.max(times[hi] - times[lo], 1e-6);
+  const eye = eyes[lo].clone().lerp(eyes[hi], k), look = looks[lo].clone().lerp(looks[hi], k).normalize();
+  const target = eye.clone().addScaledVector(look, TOUR.ahead);
+  if (s < TOUR.ease) {      // eased from where the view was
+    const e = s / TOUR.ease, w = e * e * (3 - 2 * e);
+    eye.lerpVectors(tour.from.eye, eye, w); target.lerpVectors(tour.from.target, target, w);
+  }
+  const node = meshNode();
+  camera.position.copy(node.localToWorld(eye)); controls.target.copy(node.localToWorld(target));
+}
 // Drawn only while the 3D view can be seen: not behind a phone's controls (where it went on drawing a big mesh every frame,
 // slowing scrolling there), nor the map, nor a hidden tab. Once nothing has moved for STILL_MS, a few times a second
 // rather than every frame, which still catches what changes the scene by other ways (holds shown, a texture loaded).
@@ -3125,11 +3275,11 @@ function frame(now){
   frameAsked = 0;
   if (!vEl.classList.contains('on') || document.hidden || !viewSeen || holdPop) return askFrameIn(STILL_EVERY_MS);    // nothing to draw while it can't be seen, or a hold's open over it
   applyCrop();
-  applySway(now);
+  applySway(now); applyTour(now);
   const moved = controls.update(), acting = bodyTick();
   // moving, easing, swaying, or a body acting: every frame; a splat sorts for the view as it moves, and is drawn again
   // as it's still (it went on drawing every frame for good, a still view and all)
-  if (moved || sway || acting) lastMove = now;
+  if (moved || sway || tour || acting) lastMove = now;
   const lively = now - lastMove <= STILL_MS;
   if (lively) askFrame();
   else if (now - lastDraw < STILL_EVERY_MS) return askFrameIn(STILL_EVERY_MS - (now - lastDraw));
@@ -3138,6 +3288,10 @@ function frame(now){
   liftRings(); placeLineLabels(); fadeLines();
   if (splat?.mat) splat.mat.uniforms.clear.value = splatClear();
   if (splat?.viewer && current) splat.viewer.matrix.copy(current.matrixWorld);   // the splat is in the mesh's own frame
+  if (splat?.facing && current) {
+    const e = splat.facing.uniforms.eyeLocal.value.copy(camera.position).applyMatrix4(new THREE.Matrix4().copy(current.matrixWorld).invert());
+    if (splat.eyes) splat.facing.uniforms.outside.value = outsideOf(e, splat.eyes);
+  }
   if (bowlMesh.visible && current) bowlFit();   // and so is its backdrop
   const near = THREE.MathUtils.clamp(camera.position.distanceTo(controls.target) / 50, 1e-4, .01);   // so a close surface isn't clipped
   if (near !== camera.near) { camera.near = near; camera.updateProjectionMatrix(); }
@@ -4170,6 +4324,8 @@ function fitEverything(){
   camera.position.copy(c).addScaledVector(away, Math.max(r, .5) / Math.sin(camera.fov * Math.PI / 360) * 1.1);
 }
 for (const stop of ['pointerdown', 'wheel']) renderer.domElement.addEventListener(stop, endSway, { capture: true, passive: true });   // the view is theirs again
+for (const stop of ['pointerdown', 'wheel']) renderer.domElement.addEventListener(stop, endTour, { capture: true, passive: true });
+$('#vwalk').onclick = () => { if (tour) endTour(); else { showRight('3d'); startTour(); } };
 $('#vsway').onclick = () => {
   if (!sway) { showRight('3d'); startSway(); }
   else if (sway.stopping === null) sway.stopping = performance.now();
@@ -5466,6 +5622,49 @@ function splatBehind(m, id){
   m.renderOrder = -.5;
   return mat;
 }
+// A splat alone is of a room or a place walked through, and looked at from outside its walls hide it. Its fit says of each
+// blob whether it was only ever seen from one side, and from where (splat.py's facing(): the lowest bits of its colour),
+// so such a blob isn't drawn from behind: a wall between the view and the room is gone, as in a doll's house, and what's
+// in the room is seen. A flat blob's own thin axis says which way it faces, more exactly than where it was seen from
+// (the adjugate of its covariance: its longest column lies along the thinnest axis).
+// A room's fit also marks the few blobs far from where any of its frames was taken (its outskirts: what was glimpsed
+// through a door or a window, or in a mirror, which from outside the room is a litter of smears round it). Those are
+// drawn only from within the walk: they fade as the view leaves it (outside, by how far the view is from the nearest
+// frame's place, OUTSIDE_M), so that from outside there's the room alone.
+const OUTSIDE_M = [1.2, 2.2];
+const SPLAT_COV_AT = 'mat3 J;';     // in GaussianSplats3D's vertex shader (0.4.7), once the blob's covariance, Vrk, is known
+function splatFacing(m){
+  const mat = m?.material;
+  if (!mat?.vertexShader.includes(SPLAT_COV_AT) || !mat.vertexShader.includes(SPLAT_AT)) throw new Error("its walls can't be seen through from behind");
+  Object.assign(mat.uniforms, { eyeLocal: { value: new THREE.Vector3() }, facingOn: { value: 1 }, outside: { value: 0 } });
+  mat.vertexShader = mat.vertexShader.replace('void main', 'uniform vec3 eyeLocal; uniform float facingOn; uniform float outside;\nvoid main')
+    .replace(SPLAT_COV_AT, `
+      { uint by = sampledCenterColor.r;      // its colour as stored: red, green, blue and opacity, a byte each from the lowest
+        if (outside > 0.0 && ((by >> 25) & 1u) == 1u) {      // of the walk's outskirts: not from outside it
+          vColor.a *= 1.0 - outside;
+          if (vColor.a < 0.01) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; } }
+        if (facingOn > 0.5 && ((by >> 24) & 1u) == 1u) {
+          int code = int(((by & 3u) << 4) | (((by >> 8) & 3u) << 2) | ((by >> 16) & 3u));
+          vec2 oc = (vec2(float(code >> 3), float(code & 7)) + 0.5) / 4.0 - 1.0;
+          vec3 from = vec3(oc.x, 1.0 - abs(oc.x) - abs(oc.y), oc.y);
+          float fold = max(-from.y, 0.0);
+          from.x += from.x >= 0.0 ? -fold : fold; from.z += from.z >= 0.0 ? -fold : fold;
+          from = normalize(from);
+          vec3 c0 = cross(Vrk[1], Vrk[2]), c1 = cross(Vrk[2], Vrk[0]), c2 = cross(Vrk[0], Vrk[1]);
+          float l0 = dot(c0, c0), l1 = dot(c1, c1), l2 = dot(c2, c2);
+          vec3 thin = l0 > l1 ? (l0 > l2 ? c0 : c2) : (l1 > l2 ? c1 : c2);
+          float len = length(thin), tr = Vrk[0][0] + Vrk[1][1] + Vrk[2][2];
+          // its thinnest axis's variance is about det / len; flat when that's under a twentieth of the widest's
+          bool flat_ = len > 0.0 && determinant(Vrk) / len < tr * 0.0025;
+          vec3 toEye = normalize(eyeLocal - splatCenter);
+          float facing = dot(from, toEye), edge = -0.45;
+          if (flat_) { thin /= len; facing = dot(dot(thin, from) < 0.0 ? -thin : thin, toEye); edge = -0.08; }
+          vColor.a *= smoothstep(edge - 0.08, edge + 0.08, facing);
+          if (vColor.a < 0.01) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; } } }
+      ` + SPLAT_COV_AT);
+  mat.needsUpdate = true;
+  return mat;
+}
 let splat = null;     // {id, viewer, done (once shown, or not)}: the splat drawn behind the mesh now
 // "Loading scenery", with how much has come, while a splat loads; nothing once it's shown, or won't be
 function sceneLoad(text){
@@ -5490,11 +5689,19 @@ async function loadSplat(){
     const viewer = new GS.DropInViewer({ sharedMemoryForWorkers: false, gpuAcceleratedSort: false, sphericalHarmonicsDegree: 0 });
     viewer.matrixAutoUpdate = viewer.visible = false;      // until it's made to draw behind the mesh
     mine.viewer = viewer; scene.add(viewer);
-    await viewer.addSplatScene(`/meshes/${id}/${smallScene ? 'scene-small' : 'scene'}.splat${meshesById[id]?.v ? `?v=${meshesById[id].v}` : ''}`, { showLoadingUI: false, format: GS.SceneFormat.Splat, splatAlphaRemovalThreshold: 5,
+    const url = `/meshes/${id}/${smallScene ? 'scene-small' : 'scene'}.splat${meshesById[id]?.v ? `?v=${meshesById[id].v}` : ''}`;
+    await viewer.addSplatScene(url, { showLoadingUI: false, format: GS.SceneFormat.Splat, splatAlphaRemovalThreshold: 5,
       // its loader's statuses, which it doesn't export: 0 downloading, 1 processing
       onProgress: (pct, label, status) => said(status === 0 && pct > 0 && pct < 100 ? `Loading scenery… ${Math.round(pct)}%` : status === 1 ? 'Preparing scenery…' : 'Loading scenery…') });
     if (splat !== mine) return;
     if (!alone) mine.mat = splatBehind(viewer.splatMesh || viewer.viewer?.splatMesh, id);
+    else {
+      const so = meshesById[id]?.splat_only || {};
+      readSplatCloud(id, url, !!so.facing, !!so.far);
+      showWalkButton();
+      if (so.facing) try { mine.facing = splatFacing(viewer.splatMesh || viewer.viewer?.splatMesh); } catch (e) { viewNote(`Showing its walls from behind too: ${e.message || e}.`); }
+      if (mine.facing && so.far && so.walk) walkOf(mine).then(f => { mine.eyes = new Float32Array(f.flatMap(x => x.eye)); woke(); }, () => { mine.walk = null; });
+    }
     applySplatTune();
     viewer.visible = true;
     sceneLoad(''); woke();
@@ -5757,6 +5964,7 @@ async function loadMeshUrl(url, filename, label, id, local = false){
   const passive = () => since !== null && viewChosen > since;
   if (!local) endLocal();
   $('#vold').hidden = true;     // viewMesh() says if it's old
+  endTour(); $('#vwalk').hidden = true;
   flushRating();
   stopDetail();
   clearNearby();
@@ -11286,7 +11494,7 @@ function reshowMesh(id, climbChanged){
 function showFrom(m, from){
   const sel = $('#vfrom'), seen = (m?.boulder_climbs || []).filter(c => c.view);
   sel.style.display = seen.length ? '' : 'none';
-  if (!seen.length) { if (m?.view) homeView(m); return; }
+  if (!seen.length) { if (homeOf(m)) homeView(m); return; }
   sel.innerHTML = '<option value="">Seen from: the whole boulder</option>' + seen.map(c => `<option value="${c.id}">Seen from ${esc(named(c, true))}</option>`).join('');
   sel.value = seen.some(c => c.id === from) ? from : '';
   sel.onchange = () => {
@@ -11299,11 +11507,15 @@ function showFrom(m, from){
   else if (m.view) homeView(m);
 }
 // Where a mesh opens: the view an editor chose for it (Use this view, in its edit box), further back on a screen taller
-// than it's wide, as frameMain() is; else frameMain()'s
+// than it's wide, as frameMain() is; else frameMain()'s. A splat alone, with none chosen: where its fit says (the frame
+// of its walk that saw the most, splat.py's fit_walk()), from which it's sure to look as it should; not further back on
+// a tall screen, which in a room is through its wall
+const homeOf = m => m?.view || m?.splat_only?.view || null;
 function homeView(m){
-  if (!m?.view) return frameMain();
-  lookFrom(m.view);
-  const k = Math.max(1, 1 / camera.aspect);
+  const view = homeOf(m);
+  if (!view) return frameMain();
+  lookFrom(view);
+  const k = m.view ? Math.max(1, 1 / camera.aspect) : 1;
   if (k > 1) { camera.position.sub(controls.target).multiplyScalar(k).add(controls.target); controls.update(); }
 }
 function lookFrom(view){

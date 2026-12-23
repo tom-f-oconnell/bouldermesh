@@ -69,7 +69,7 @@ class PrintedTracker(Tracker):
 # what each task makes in its mesh's folder, which goes back
 MADE = {"beta": re.compile(r"beta\.json|beta_poses\.json|beta_[0-9a-f]{8}\.jpg"),
         "scale": re.compile(r"scale\.json|poses\.json|scale_people\.json|objects\.json"),
-        "splat": re.compile(r"scene\.splat|scene-small\.splat|scene\.json|scene-pano\.webp"),
+        "splat": re.compile(r"scene\.splat|scene-small\.splat|scene\.json|scene-pano\.webp|scene-cameras\.json"),
         "repack": re.compile(r"mesh\.glb|.+-tight\.png|texrepack\.json|scene_dense_mesh_texture_g[0-9a-f]+-\d+\.png|faces-order\.bin"),
         "bowl": re.compile(r"scene-bowl\.webp|bowl\.json"),
         "clean": re.compile(r"cleanup\.json|cleanup_faces\.bin"),

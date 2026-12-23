@@ -365,4 +365,90 @@ with tempfile.TemporaryDirectory() as td:
     wants = np.abs(np.diff(want[band].mean(axis=-1).mean(axis=0)))
     assert jumps.max() < 8 + 3 * wants.max(), (jumps.max(), wants.max())      # 42 when stitched by weights alone (before Dec 5)
 print("the panorama OK")
+
+# ---- a walk's own fit (fit_walk()): which blobs were only ever seen from one side, as the file says it and the page's
+# shader reads it; and which are specks alone in the air
+import torch  # noqa: E402
+
+g = torch.Generator().manual_seed(1)
+d = torch.nn.functional.normalize(torch.randn((5000, 3), generator=g), dim=1)
+code = splat.octa(d)
+assert int(code.min()) >= 0 and int(code.max()) <= 63 and len(torch.unique(code)) == 64
+back = splat.unocta(code)
+assert float((back * d).sum(dim=1).min()) > math.cos(math.radians(30)), "a code's direction is its cell's middle: never far from what it stands for"
+assert torch.equal(splat.octa(back), code), "and a cell's middle is in that cell"
+for axis, want in (([0, 1.0, 0], [0, 1, 0]), ([0, -1.0, 0], [0, -1, 0]), ([1.0, 0, 0], [1, 0, 0]), ([0, 0, -1.0], [0, 0, -1])):
+    got = splat.unocta(splat.octa(torch.tensor([axis])))[0]
+    assert float(got @ torch.tensor(want, dtype=torch.float32)) > 0.85, (axis, got)
+
+# three blobs: a wall's (flat, its thin axis along x, seen only from +x), a post's (round, seen from all round), a
+# cushion's (round, seen from one side), and one too few frames saw
+quats = torch.tensor([[1.0, 0, 0, 0]] * 4)
+scales = torch.tensor([[0.002, 0.2, 0.2], [0.05, 0.05, 0.05], [0.05, 0.05, 0.05], [0.002, 0.2, 0.2]])
+thin, flat = splat.thin_axes(quats, scales)
+assert flat.tolist() == [True, False, False, True] and torch.allclose(thin[0], torch.tensor([1.0, 0, 0]))
+half = math.sqrt(0.5)
+turned = splat.thin_axes(torch.tensor([[half, 0, half, 0]]), scales[:1])[0][0]        # a quarter turn about y takes x to -z
+assert torch.allclose(turned, torch.tensor([0.0, 0, -1.0]), atol=1e-6), turned
+seen = torch.tensor([20, 20, 20, 2], dtype=torch.int32)
+dirs = torch.tensor([[14.0, 3.0, 2.0], [0.5, 1.0, -0.5], [2.0, 15.0, 3.0], [2.0, 0, 0]])
+front = torch.tensor([20, 11, 17, 2], dtype=torch.int32)
+facing = splat.sides(seen, dirs, front, quats, scales)
+assert facing[1] == -1 and facing[3] == -1 and facing[0] >= 0 and facing[2] >= 0, facing
+assert float(splat.unocta(facing[:1])[0] @ torch.tensor([1.0, 0, 0])) > 0.85, "a flat blob's side is its own thin axis, not where the frames happened to be"
+assert float(splat.unocta(facing[2:3])[0] @ torch.nn.functional.normalize(dirs[2], dim=0)) > 0.85
+assert splat.sides(seen, dirs, torch.tensor([18, 11, 17, 2], dtype=torch.int32), quats, scales)[0] == -1, "seen from behind by a tenth of its frames: two-sided"
+assert float(splat.unocta(splat.sides(seen, -dirs, torch.tensor([0, 11, 17, 2], dtype=torch.int32), quats, scales)[:1])[0] @ torch.tensor([-1.0, 0, 0])) > 0.85
+means = torch.zeros((4, 3))
+see = lambda eye: splat.shown(means, quats, scales, facing, torch.tensor(eye)).tolist()  # noqa: E731
+assert see([3.0, 0.5, 0.2]) == [1, 1, 1, 1]
+assert see([-3.0, 0.5, 0.2])[0] == 0 and see([-3.0, 0.5, 0.2])[1:] == [1, 1, 1], "the wall from behind: gone; the rest as they were"
+assert see([-0.2, -3.0, -0.5])[2] == 0 and 0 < see([-0.3, 0.0, 3.0])[0] < 1, "the cushion from below: gone; the wall edge on: fading"
+
+# as the file keeps it: in the lowest bits of each blob's colour, which then reads back; without it, the bytes of before
+out = Path(tempfile.mkdtemp(prefix="bouldermesh-splat-facing-"))
+colors = np.array([[0.2, 0.4, 0.6], [1.0, 0.0, 0.5], [0.3, 0.3, 0.3], [0.9, 0.8, 0.7]])
+opacity = np.array([0.9, 0.5, 0.004, 1.0])
+args = (means.numpy(), scales.numpy(), quats.numpy(), colors, opacity)
+codes = np.array([37, -1, 63, 0])
+splat.write(out / "a.splat", *args, codes)
+assert (out / "a.splat").stat().st_size == 4 * 32 and splat.read_facing(out / "a.splat").tolist() == codes.tolist()
+rows = np.fromfile(out / "a.splat", dtype=splat.ROW)
+splat.write(out / "b.splat", *args)
+plain = np.fromfile(out / "b.splat", dtype=splat.ROW)
+assert np.abs(rows["rgba"].astype(int) - plain["rgba"].astype(int)).max() <= 7 and (rows["rgba"][[0, 3], :3].astype(int) - plain["rgba"][[0, 3], :3]).__abs__().max() <= 3
+assert rows["rgba"][2, 3] == 7, "one with a side is never so faint that a viewer drops it"
+assert (rows["rgba"][1] == plain["rgba"][1] & [255, 255, 255, 254]).all() and all(rows[k].tobytes() == plain[k].tobytes() for k in ("pos", "scale", "rot"))
+# and which blobs are of a room's outskirts, in opacity's next bit: read back, the sides with it, the colours as they were
+far = np.array([False, True, True, False])
+splat.write(out / "c.splat", *args, codes, far)
+marked = np.fromfile(out / "c.splat", dtype=splat.ROW)
+assert splat.read_far(out / "c.splat").tolist() == far.tolist() and splat.read_facing(out / "c.splat").tolist() == codes.tolist()
+assert (marked["rgba"][:, :3] == rows["rgba"][:, :3]).all() and np.abs(marked["rgba"][:, 3].astype(int) - plain["rgba"][:, 3].astype(int)).max() <= 10
+assert marked["rgba"][:, 3].min() >= 8, "none so faint that a viewer drops it"
+splat.write(out / "d.splat", *args, None, far)
+assert splat.read_far(out / "d.splat").tolist() == far.tolist() and (np.fromfile(out / "d.splat", dtype=splat.ROW)["rgba"][:, :3] == plain["rgba"][:, :3]).all()
+# as the viewer shows them: from within the walk all there, from outside it the outskirts gone, the rest as they were
+means = torch.zeros((4, 3))
+in_view = splat.shown(means, quats, scales, facing, torch.tensor([3.0, 0.5, 0.2]), torch.tensor(far), 0.0).tolist()
+out_view = splat.shown(means, quats, scales, facing, torch.tensor([3.0, 0.5, 0.2]), torch.tensor(far), 1.0).tolist()
+half_way = splat.shown(means, quats, scales, facing, torch.tensor([3.0, 0.5, 0.2]), torch.tensor(far), 0.5).tolist()
+assert in_view == [1, 1, 1, 1] and out_view == [1, 0, 0, 1] and half_way == [1, 0.5, 0.5, 1], (in_view, out_view, half_way)
+# and as its record tells the viewer
+(out / "scene.json").write_text(json.dumps({"facing": {"one_sided": 3, "far": 2}, "view": {"eye": [0, 1, 2], "target": [1, 1, 1]}, "quality": {"psnr": 26.5}}))
+told = splat.quality(out)
+assert told["facing"] is True and told["far"] is True and told["psnr"] == 26.5 and told["view"] == {"eye": [0, 1, 2], "target": [1, 1, 1]}, told
+(out / "scene.json").write_text(json.dumps({"facing": {"one_sided": 3, "far": 0}}))
+assert splat.quality(out)["far"] is False and splat.quality(out / "nowhere")["far"] is False
+
+# specks: small, with next to nothing round them
+cluster = torch.tensor([[0.0, 1.0, 0.0]]) + 0.01 * torch.randn((30, 3), generator=g)
+means = torch.cat([cluster, torch.tensor([[2.0, 1.5, 0.3], [-3.0, 2.0, 1.0], [5.0, 0.0, 5.0], [5.02, 0.0, 5.0]])])
+widest = torch.cat([torch.full((30,), 0.01), torch.tensor([0.01, 0.3, 0.01, 0.01])])
+counted = torch.ones(34, dtype=torch.bool)
+alone = splat.specks(means, widest, counted)
+assert not alone[:30].any() and alone[30] and not alone[31] and alone[32] and alone[33], alone.tolist()
+counted[:28] = False        # what's dropped anyway isn't company
+assert splat.specks(means, widest, counted)[28:30].all()
+print("a walk's blobs' sides and specks OK")
 print("ALL SPLAT TESTS PASSED")

@@ -3281,6 +3281,62 @@ frames held back worse on a sparse walk and no better on a dense one, as a blur 
 than a hole (`experiments/scenery/README.md`; the smears were made ones, so a real capture may say otherwise). `splat.BLUR` has the settings, which a job's task may change; the admin page's *Splat
 fits* fits one capture again with others, and lists each fit's score.
 
+**The scenery alone** (the apps' owner-only *Splat only*: `splat.fit_walk()`, `backend/walksfm.py`). A walk with no rock
+has nothing to place its frames but the phone's tracking, which has them centimetres and a degree or two off and knows
+nothing of the lens's bend (15 px at a Pixel 6's edges). That's near enough for scenery far behind a rock, but a room's
+walk fitted so was a smear (18 dB on its held-back frames, Dec 22, 2026). So its frames are first placed by their own
+features, starting from the tracking: each is matched with those the tracking has near it, matched features are joined
+into tracks, each track's point is triangulated from the places as they stand, and the places, the lens and the points
+are adjusted together (COLMAP's bundle adjustment through pycolmap), over three rounds from loose to tight.
+- **Why not COLMAP's own mappers:** they find the places from scratch. Its global mapper took 21 minutes for 1,000
+  frames and put a seventh of them in the wrong place (a bare corridor, and two alike corners of the room); starting from
+  the tracking takes about five, and a frame can't end up across the room from where the phone was.
+- **Frames the tracking had elsewhere** (after it blinked, or drifted) agree with their neighbours, so nothing moves
+  them: after the first round each frame is placed again from points that frames taken well before or after it see
+  (PnP), and put there if that's elsewhere.
+- **After the tracking blinks** its world may have jumped, so the frames from there on (a stretch) are tied to the rest
+  by what they see, or left out. A stretch's frames are placed from the points of frames already tied; where they agree
+  on one turn and shift the stretch is moved by it, counts as tied for the stretches after it, and a loose round more is
+  run. A stretch sharing too little with the rest for that is left out, but for the frames that can be placed one by
+  one. (The room below: its last 99 frames, after three blinks that moved the tracking 0.2 to 0.9 m, were close-ups in
+  the next room sharing no point with the other 890. Left where the tracking had them, they drew a second copy of
+  that room's end, offset, over the first.)
+- **Still in the tracking's world:** after each round the places are moved as one back onto the tracked ones, so its
+  scale, level and middle stay. COLMAP fixes its own scale by its first two frames, which a walk takes 3 cm apart.
+
+It's then fitted as 3D Gaussian splatting usually is, which the fit behind a mesh isn't: at 1,600 px, from the points
+the frames share, by colour and structure (SSIM), with gsplat's MCMC strategy up to a million blobs, and needles (blobs
+over 6 times longer than wide) held back, as they fit one frame's edge and streak from anywhere else.
+
+**The last fifth of it is of what's kept alone** (`SETTLE`). That fit leans on a haze of faint blobs (seven in ten of
+the room's were under 0.15 opaque), which it keeps moving about, and what's dropped from the file afterwards (blobs
+under 3 frames saw, the faintest, specks alone in the air) was holding up what's left. So at four-fifths of the steps
+those are dropped (`walk_keep()`), and the rest are fitted on with nothing moved about and nothing pressing their
+opacity down: the file is what was fitted. Its quality is of the file's blobs as the viewer draws them from where each
+held-back frame was taken: 23 to 25 dB for the room, whose first fit drew them at 18.
+
+**Seen from outside.** A room's splat is hidden by its own walls from anywhere the walk didn't go. So after the fit
+each blob is checked against every frame for whether it was really seen (drawn, and not behind what the frame sees
+there) and from where. A blob only ever seen from one side says so in the file (the lowest bits of its colour:
+`splat.write()`), and the viewer's shader doesn't draw it from behind (`splatFacing()`): from outside, the near walls
+and the ceiling are gone and the room is seen, as a doll's house. A flat blob faces along its own thin axis; another,
+where it was seen from. The same pass drops blobs under 3 frames saw, and small ones alone in the air.
+
+**And from outside the walk** there's more to leave out: what it glimpsed beyond the room (through a door or a window,
+or in a mirror, as a lit room's windows are at night) and what only a few frames caught is a litter of dark smears
+round the room. Those blobs (over 1.2 m, on the plan, from where any frame was taken, or seen by under a quarter of the
+frames the median blob was) are marked in the file too (the next bit of opacity), and the viewer fades them out as the
+view leaves the walk: by how far it is from the nearest frame's place, over 1.2 to 2.2 m (`outsideOf()`). From within
+the walk they're all drawn. Only where nine in ten of the blobs are within that 1.2 m, as a room's are: a walk outdoors
+has no outskirts, and is drawn whole from anywhere.
+
+**Moving round it.** With no mesh to find a spot on, a double-click (and a scroll's zoom to the pointer) finds it among
+the blobs themselves: the page reads the file a second time for where they are, and follows the pointer's ray through
+them, front to back, to where what's behind is half hidden (`splatUnder()`), skipping those seen from behind. The view
+opens where the sharp frame that saw the most was, looking where it looked (the record's `view`), and *Walk through*
+takes it along the whole walk, smoothed, at a walk's pace (`scene-cameras.json`: where each frame was): the splat is
+sharpest from where it was seen, and whoever walked it could walk there.
+
 Tried on hal's 3090 with gsplat 1.5.3 (torch 2.4.1 with CUDA 12.4, Python 3.10, in a scratch environment) on Monkey Gone
 to Heaven, whose 115 placed photos are the most of any mesh: 7,000 steps took 62 s, and kept 88,600 of 278,000 blobs
 (2.8 MB). From the framing it shows trees and nearby rock in place, with smears where only a photo or two looked.

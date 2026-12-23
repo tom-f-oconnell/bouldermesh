@@ -507,9 +507,11 @@ _server_`"]
 _machine_`"]
     splat_m0["walk frames tied to the mesh's cameras (phone tracking)"]
     splat_m1(["walk frames' people masks: DeepLabV3 MobileNetV3 (the photos have theirs)"])
-    splat_m2["gsplat (Gaussian splats)"]
+    splat_m2["the scenery alone: its frames placed by their own features (COLMAP's SIFT and bundle adjustment)"]
+    splat_m3["gsplat (Gaussian splats)"]
     splat_m0 --> splat_m1
     splat_m1 --> splat_m2
+    splat_m2 --> splat_m3
   end
   intake["Harvest and uploads (Photos and videos in)"]
   masks["People masks (Placing the photos)"]
@@ -534,7 +536,7 @@ _machine_`"]
   classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
   classDef away fill:none,stroke:#888,stroke-dasharray:4 3
   class retexture_m0,retexture_m1,retexture_m2,splat_m1 ml
-  class retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,splat_m2 tool
+  class retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,splat_m2,splat_m3 tool
   class cleanup,intake,lines,masks,scale,texture away
 ```
 
@@ -926,9 +928,11 @@ _server_`"]
 _machine_`"]
       splat_m0["walk frames tied to the mesh's cameras (phone tracking)"]
       splat_m1(["walk frames' people masks: DeepLabV3 MobileNetV3 (the photos have theirs)"])
-      splat_m2["gsplat (Gaussian splats)"]
+      splat_m2["the scenery alone: its frames placed by their own features (COLMAP's SIFT and bundle adjustment)"]
+      splat_m3["gsplat (Gaussian splats)"]
       splat_m0 --> splat_m1
       splat_m1 --> splat_m2
+      splat_m2 --> splat_m3
     end
   end
   subgraph st_beta["Beta and climbers"]
@@ -1051,7 +1055,7 @@ _machine_`"]
   classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
   classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
   class filter_m1,masks_m0,mapping_m1,join_m1,texture_m0,texture_m1,texture_m2,scale_m0,scale_m1,scale_m2,facing_m0,retexture_m0,retexture_m1,retexture_m2,splat_m1,beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1,makers_m0,detail_m0,detail_m1 ml
-  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m0,dense_m0,dense_m1,texture_m3,texture_m4,retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,splat_m2,beta_m3,bodies_m2,holdkit_m0,holdkit_m1,gymlook_m0,gymlook_m1,gymlook_m2,gymlook_m3,boardlook_m0,replica_m0,replica_m1,detail_m2 tool
+  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m0,dense_m0,dense_m1,texture_m3,texture_m4,retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,splat_m2,splat_m3,beta_m3,bodies_m2,holdkit_m0,holdkit_m1,gymlook_m0,gymlook_m1,gymlook_m2,gymlook_m3,boardlook_m0,replica_m0,replica_m1,detail_m2 tool
 ```
 
 </details>
@@ -3351,7 +3355,8 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
     python3 tests/test_reconstruction.py  # offline: what a mesh keeps of its reconstruction: the model, verified pairs, no features
     python3 tests/test_vggt_place.py  # offline: which photos VGGT places, its cameras as a COLMAP model, the rounds after
     python3 tests/test_gputurn.py     # offline: jobs' GPU steps taking turns, between processes
-    python3 tests/test_splat.py       # offline: splats' cameras and lenses, their file, the rock's box, photos for fitting
+    python3 tests/test_splat.py       # offline: splats' cameras and lenses, their file, the rock's box, photos for fitting, blobs' sides
+    python3 tests/test_walksfm.py     # offline: a walk's frames placed by their own features, on a made-up room (no COLMAP run)
     python3 tests/test_campaign.py    # offline: meshing an area, with harvest and reconstruction stubbed: order, stopping, restarts, retries, boulders' meshes
     python3 tests/test_viewpoints.py  # offline: placing each climb on a boulder's mesh by its own photos
     python3 tests/test_bundle.py      # offline: moving a boulder's mesh and its harvests to another copy of the data

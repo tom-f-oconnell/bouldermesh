@@ -11147,7 +11147,11 @@ def load_mesh_rows() -> int:
 def splat_only_fields(r: dict) -> None:
     """mesh_files_fields() of a splat alone (is_splat_only()): none of a mesh's, only its splat, shown whatever its score
     (the owner's alone, to judge by eye), its panorama if it has one, and splat_only: how far the walk round its middle
-    reached ({rock_m, ring_m, box}, in its own metres, ground at y = 0), for the viewer to frame it by."""
+    reached ({rock_m, ring_m, box}, in its own metres, ground at y = 0), for the viewer to frame it by; where its fit says
+    a visitor's view starts (view: {eye, target}, or None), whether its blobs say which side they were seen from
+    (facing), for the viewer to leave a room's walls out from behind, whether some are marked as its outskirts (far),
+    for it to leave those out from outside the walk, and whether where its frames were is kept (walk:
+    splat.CAMERAS_FILE), for the viewer to follow them and to tell how far outside the walk a view is (splat.fit_walk())."""
     r.update({k: None for k in MESH_ROW_FIELDS}, uploads=[])
     d = MESHES / r["id"]
     r["texture"] = texture_mode(r["id"], r["source"])
@@ -11157,7 +11161,8 @@ def splat_only_fields(r: dict) -> None:
     r["splat"] = has and not r["scene_hidden"]["splat"]
     r["pano"] = r["scene_has"]["panorama"] and not r["scene_hidden"]["panorama"]
     rec = splat_mod.quality(d)
-    r["splat_only"] = {**(rec["subject"] or {}), "psnr": rec["psnr"]}
+    r["splat_only"] = {**(rec["subject"] or {}), "psnr": rec["psnr"], "facing": rec["facing"], "far": rec["far"], "view": rec["view"],
+                       "walk": (d / splat_mod.CAMERAS_FILE).is_file()}
     r["v"] = mesh_version(r["id"], r["texture"], r["filename"])
 
 

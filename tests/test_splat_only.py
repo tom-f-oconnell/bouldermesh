@@ -127,6 +127,7 @@ assert task["ties"]["ab.2"]["status"] == "left out" and task["ties"]["ab"] == {"
 assert {v["name"] for v in task["views"]} == {f["name"] for f in USED}, "not the frame taken 0.5 s after the blink"
 assert task["blinks"] == {"settle_s": splat.BLINK_SETTLE_S, "left_out": 1, "at": [BLINK]}, task["blinks"]
 assert [v["name"] for v in task["views"] if v.get("hand")] == ["scn_c_009.jpg"], "the one taken by hand says so, so that the fit never holds it back"
+assert {v["name"]: v["stretch"] for v in task["views"] if v["stretch"]} == {"scn_c_009.jpg": 1}, "the one after the blink: a stretch of its own to be placed by"
 assert abs(task["level"]["tilt_deg"] - 2.0) < 1e-3, task["level"]
 assert np.allclose(L @ DOWN, [0, -1, 0]) and np.allclose(L @ L.T, np.eye(3))
 for v in task["views"]:
@@ -176,14 +177,18 @@ def priority(p):
 
 server.pullwork.priority = priority
 back = tmp / "back"
+RECORD_MORE: dict = {}
 
 
 def machine(kind, files, args, label, log, **kw):
     asked.update(kind=kind, files=sorted(files), label=label, box=args["box"])
     (back / "out").mkdir(parents=True, exist_ok=True)
     (back / "out" / splat.FILE).write_bytes(b"\0" * 320)
-    (back / "out" / splat.RECORD).write_text(json.dumps({"sources": "capture", "fit_version": splat.FIT_VERSION, "splat_only": True,
-                                                          "subject": args["subject"], "quality": {"psnr": 12.0}}))
+    (back / "out" / splat.RECORD).write_text(json.dumps({"sources": "capture", "fit_version": splat.FIT_VERSION, "walk_version": splat.WALK_VERSION, "splat_only": True,
+                                                          "subject": args["subject"], "quality": {"psnr": 12.0}, **RECORD_MORE}))
+    if RECORD_MORE:      # as fit_walk() leaves it: where its frames were, too; and something no fit makes, which stays behind
+        (back / "out" / splat.CAMERAS_FILE).write_text(json.dumps({"size": [900, 1600], "K": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "frames": []}))
+        (back / "out" / "notes.txt").write_text("not a splat's")
     return None, back
 
 
@@ -215,6 +220,8 @@ for who, headers in {"nobody": NOBODY, "sam": SAM, "editor": EDITOR, "owner": OW
     assert (MID in geo) == (who == "owner"), (who, "the map")
 m = listed[MID]
 assert m["kept_to"] == "owner" and m["splat"] is True and m["splat_only"]["box"] == task["subject"]["box"] and m["splat_only"]["psnr"] == 12.0, m
+assert m["splat_only"]["facing"] is False and m["splat_only"]["far"] is False and m["splat_only"]["view"] is None, "one fitted where the tracking had its frames: no sides, no view of its own"
+assert m["splat_only"]["walk"] is False and not (server.MESHES / MID / splat.CAMERAS_FILE).exists()
 assert not m["old"] and m["pack"] is None and m["thumb"] is None and m["texture"] == "full", m
 assert MID not in {x["id"] for x in server.labels_view()["meshes"]}
 
@@ -237,11 +244,37 @@ assert server.q("SELECT mesh_id FROM projects WHERE id=?", PID, one=True)["mesh_
 assert [r["mesh"] for r in server.splat_fits()] == [MID, MID] and server.splat_fits()[0]["psnr"] == 12.0
 (server.PROJECTS / PID / "scenery" / server.SCENERY_ASKED).unlink()        # as the worker's thread does
 
-# ---- a restart: fitted as fit_views() fits now, so not again; one fitted under an older FIT_VERSION, again
+# ---- fitted from its frames as their own features place them (splat.fit_walk()): the list says where a visitor's view of
+# it starts, that its blobs say which side they were seen from, and which are of its outskirts
+RECORD_MORE.update(facing={"one_sided": 7, "far": 2}, view={"eye": [1.0, 1.5, -2.0], "target": [0.0, 1.0, 0.5], "frame": "scn_c_003.jpg"}, placed={"placed": 8})
+server.queue_scenery(PID, MID, server.PRIO_NEXT)
+server._sceneries.get()
+assert server.run_scenery(PID) is False
+(server.PROJECTS / PID / "scenery" / server.SCENERY_ASKED).unlink()
+with server._mesh_list_lock:
+    server._mesh_lists_kept.clear()
+m = {x["id"]: x for x in req("/api/meshes", OWNER)[1]}[MID]
+assert m["splat_only"]["facing"] is True and m["splat_only"]["view"] == {"eye": [1.0, 1.5, -2.0], "target": [0.0, 1.0, 0.5]}, m["splat_only"]
+assert m["splat_only"]["far"] is True
+assert m["splat_only"]["walk"] is True and (server.MESHES / MID / splat.CAMERAS_FILE).is_file() and not (server.MESHES / MID / "notes.txt").exists()
+# where its frames were: its owner's alone, as the rest of what's kept with it
+assert req(f"/meshes/{MID}/{splat.CAMERAS_FILE}", OWNER)[0] == 200 and req(f"/meshes/{MID}/{splat.CAMERAS_FILE}", NOBODY)[0] == 404
+assert splat.quality(tmp / "nowhere") == {"psnr": None, "rock": None, "subject": None, "facing": False, "far": False, "view": None}
+(tmp / "odd").mkdir()
+(tmp / "odd" / splat.RECORD).write_text(json.dumps({"view": {"eye": [1, 2], "target": "x"}, "facing": {"one_sided": 0}}))
+assert splat.quality(tmp / "odd")["view"] is None and splat.quality(tmp / "odd")["facing"] is False
+
+# ---- a restart: fitted as fit_walk() fits now, so not again; one fitted under an older WALK_VERSION, or by a machine
+# whose image knew nothing of it, again; never for FIT_VERSION, which is of the fits behind meshes
 server._scenery_busy.clear()
 assert server.sceneries_left() == 0
 rec = json.loads((server.MESHES / MID / splat.RECORD).read_text())
 (server.MESHES / MID / splat.RECORD).write_text(json.dumps({**rec, "fit_version": splat.FIT_VERSION - 1}))
+assert server.sceneries_left() == 0
+(server.MESHES / MID / splat.RECORD).write_text(json.dumps({**rec, "walk_version": splat.WALK_VERSION - 1}))
+assert server.sceneries_left() == 1 and server._sceneries.get()[2] == PID
+server._scenery_busy.clear()
+(server.MESHES / MID / splat.RECORD).write_text(json.dumps({k: v for k, v in rec.items() if k != "walk_version"}))
 assert server.sceneries_left() == 1 and server._sceneries.get()[2] == PID
 (server.MESHES / MID / splat.RECORD).write_text(json.dumps(rec))
 server._scenery_busy.clear()
