@@ -19,6 +19,11 @@ well before or after it see (crosscheck(), PnP), and those that come out elsewhe
 the tracking's own world still: the adjusted places are moved as one onto the tracked ones after each round, so that its
 scale, its level and its middle stay.
 
+A placing can be kept (save()) and a later fit of the same frames started from it (load()): two placings of one walk
+have most frames a millimetre or two apart and a few of them centimetres, and a frame more or fewer placed changes
+which frames the fit is scored by: between them that moves its score as much as its settings do. And placing is a third
+of the time a fit takes.
+
     python3 backend/walksfm.py <a job's folder: task.json, scenery/> <work dir>     # needs COLMAP 4 and pycolmap
 """
 from __future__ import annotations
@@ -34,6 +39,8 @@ from pathlib import Path
 from typing import Callable
 
 Log = Callable[[str], None]
+VERSION = 1             # raised when place() would place a walk's frames otherwise: a placing kept from before (save()) is
+                        # then made again, not fitted from again (load())
 NEAR = 30               # each frame is matched with this many of those the tracking has nearest and looking most its way,
 NEXT = 8                # and with this many taken next after it
 NEAR_M, NEAR_DEG = 5.0, 80.0    # none further off than this, or turned further from it
@@ -533,7 +540,7 @@ def place(images: Path, views: list[dict], work: Path, log: Log = print, use_gpu
     Returns:
         {placed: {name: viewmat} as adjusted, in the same world; K, dist: the lens as adjusted (OpenCV's k1, k2, p1,
         p2); points (n, 3) and colours (n, 3; 0 to 1): the points the frames share, to start a splat from; left: the
-        frames not placed; stats}.
+        frames not placed; stats; made: when (a time)}.
 
     Raises:
         RuntimeError: it can't be done here (unavailable()), or too few frames share enough to go on.
@@ -636,7 +643,7 @@ def place(images: Path, views: list[dict], work: Path, log: Log = print, use_gpu
         f"median {stats['off_m_median'] * 100:.1f} cm and {stats['turned_deg_median']:.2f} degrees from there"
         + (f"; {len(stats['found_again'])} it had lost found again" if stats["found_again"] else ""))
     return {"placed": out, "K": K, "dist": dist, "points": X[ok].astype(np.float32), "colours": colours,
-            "left": [names[i] for i in np.flatnonzero(~placed)], "stats": stats}
+            "left": [names[i] for i in np.flatnonzero(~placed)], "stats": stats, "made": time.time()}
 
 
 def _colours(images: Path, names: list[str], obs: dict, tri: dict, ok):
@@ -660,6 +667,63 @@ def _colours(images: Path, names: list[str], obs: dict, tri: dict, ok):
     return col
 
 
+KEPT = ("version", "made", "names", "tracked", "stretch", "lens", "size", "placed", "viewmats", "K", "dist", "points", "colours", "stats")
+
+
+def save(path: Path, got: dict, views: list[dict]) -> None:
+    """Keep a placing (what place() returned of these views) in one file (.npz), with what it was made from: the frames
+    in order, where the tracking had each, their stretches and the lens as the phone gave it. load() reads it."""
+    import numpy as np
+    names = [v["name"] for v in views]
+    at = got["placed"]
+    part = path.with_name(path.name + ".part.npz")
+    np.savez_compressed(
+        part, version=VERSION, made=float(got.get("made") or time.time()), names=np.array(names), tracked=np.array([v["viewmat"] for v in views], float),
+        stretch=np.array([int(v.get("stretch") or 0) for v in views]), lens=np.array(views[0]["K"], float), size=np.array(views[0]["size"], int),
+        placed=np.array([n in at for n in names]), viewmats=np.array([at[n] if n in at else np.eye(4) for n in names], float),
+        K=np.array(got["K"], float), dist=np.array(got["dist"], float), points=np.asarray(got["points"], np.float32),
+        colours=np.asarray(got["colours"], np.float32), stats=json.dumps(got["stats"]))
+    os.replace(part, path)
+
+
+def load(path: Path, views: list[dict]) -> dict:
+    """A placing save() kept, as place() returned it, where it's of these very views as place() would place them now.
+
+    Raises:
+        ValueError: it can't be read, was placed before VERSION, or is of other frames than these: others by name or in
+            another order, or the same with the tracking, its stretches or the lens read otherwise since. It says which.
+    """
+    import numpy as np
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            got = {k: z[k] for k in KEPT}
+        version, made, stats = int(got["version"]), float(got["made"]), json.loads(str(got["stats"]))
+    except Exception as e:  # noqa: BLE001 - whatever a file that isn't one of these fails by
+        raise ValueError(f"it can't be read ({type(e).__name__}: {e})") from e
+    if version != VERSION:
+        raise ValueError(f"frames are placed otherwise now (as {VERSION}, these as {version})")
+    names = [v["name"] for v in views]
+    if [str(x) for x in got["names"]] != names:
+        raise ValueError(f"it's of other frames ({len(got['names'])} then, {len(names)} now)")
+    n = len(names)
+    shapes = {"tracked": (n, 4, 4), "viewmats": (n, 4, 4), "placed": (n,), "stretch": (n,), "lens": (3, 3), "size": (2,), "K": (3, 3), "dist": (4,)}
+    if (any(got[k].shape != shape for k, shape in shapes.items()) or got["points"].ndim != 2 or got["points"].shape[1] != 3
+            or got["colours"].shape != got["points"].shape or not isinstance(stats, dict)):
+        raise ValueError("it isn't whole")
+    if not n or not np.allclose(got["tracked"], np.array([v["viewmat"] for v in views], float), rtol=0, atol=1e-6):
+        raise ValueError("the tracking has its frames elsewhere now")
+    if (got["stretch"] != np.array([int(v.get("stretch") or 0) for v in views])).any():
+        raise ValueError("its stretches of tracking are counted otherwise now")
+    if not np.allclose(got["lens"], np.array(views[0]["K"], float), rtol=0, atol=1e-3) or (got["size"] != np.array(views[0]["size"], int)).any():
+        raise ValueError("its lens is read otherwise now")
+    if not (np.isfinite(got["viewmats"]).all() and np.isfinite(got["K"]).all() and np.isfinite(got["dist"]).all() and np.isfinite(got["points"]).all()):
+        raise ValueError("it isn't whole")
+    placed = got["placed"].astype(bool)
+    return {"placed": {names[i]: got["viewmats"][i].tolist() for i in np.flatnonzero(placed)}, "K": got["K"].tolist(), "dist": got["dist"].tolist(),
+            "points": got["points"].astype(np.float32), "colours": got["colours"].astype(np.float32),
+            "left": [names[i] for i in np.flatnonzero(~placed)], "stats": stats, "made": made}
+
+
 def main() -> None:
     import argparse
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -671,6 +735,7 @@ def main() -> None:
     views = [v for v in task["views"] if v.get("folder") == "scenery"]
     got = place(a.job / "scenery", views, a.work, db=a.db)
     (a.work / "placed.json").write_text(json.dumps({k: got[k] for k in ("placed", "K", "dist", "left", "stats")}))
+    save(a.work / "placing.npz", got, views)
     print(json.dumps(got["stats"], indent=1))
 
 

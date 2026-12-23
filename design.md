@@ -3276,10 +3276,12 @@ the rock's box (the mesh shows the rock, and blobs over it would hide it), blobs
 scene. Where those were, the plain sky and ground show.
 
 **Smeared frames.** A walk's frame says how much the phone's turning smeared it (blur_px), and one over 8 px is never
-held back to score the fit by. It counts in the fit as much as a sharp one: counting it less, or leaving it out, drew the
-frames held back worse on a sparse walk and no better on a dense one, as a blur of what nothing else looked at is better
-than a hole (`experiments/scenery/README.md`; the smears were made ones, so a real capture may say otherwise). `splat.BLUR` has the settings, which a job's task may change; the admin page's *Splat
-fits* fits one capture again with others, and lists each fit's score.
+held back to score the fit by. Behind a mesh it counts in the fit as much as a sharp one: counting it less, or leaving
+it out, drew the frames held back worse on a sparse walk and no better on a dense one, as a blur of what nothing else
+looked at is better than a hole (`experiments/scenery/README.md`; the smears were made ones, on frames left where the
+phone's tracking had them). `splat.BLUR` has the settings, of which a job's task may change any (only those it names:
+the rest stay as the fit has them); the admin page's *Splat fits* fits one capture again with others, and lists each
+fit's score. The scenery alone has its own (`WALK_BLUR`, below), where real smears told otherwise.
 
 **The scenery alone** (the apps' owner-only *Splat only*: `splat.fit_walk()`, `backend/walksfm.py`). A walk with no rock
 has nothing to place its frames but the phone's tracking, which has them centimetres and a degree or two off and knows
@@ -3329,8 +3331,20 @@ on its own at that size would do better than a cut: not built.)
   under 0.02 opaque as dead (it moved four in ten of them every hundred steps, and the fit's loss doubled).
 - **If a fit does become all haze,** the settle drops at most three in four of its blobs as faint: the faintest.
 
+**Its smeared frames count less** (`WALK_BLUR`): one smeared over 3 px is compared with what's drawn only as finely as
+it shows, and is drawn less often, by the square of how smeared it is, down to a tenth as often as a sharp one. A third
+of the room's frames were smeared, to 46 px (night-time shutter speeds, on the move). Its 69 held-back frames were drawn
+0.22 dB better so on average (24.75 dB for 24.53), in each of two fits from the same placing, 40 and 44 of the 69
+better; close-ups came a little crisper, with no more holes (blobs under 0.9 opaque: 13.6% for 14.2%). One capture
+(Dec 23, 2026). Behind a mesh, above, counting them less drew it worse: those were made smears, on frames left where the
+tracking had them.
+
 Its quality is of the file's blobs as the viewer draws them from where each held-back frame was taken: 24 to 25 dB for
-the room, whose first fit drew them at 18.
+the room, whose first fit drew them at 18. The record has each frame's score, their median and their average
+(`held_quality()`). The median says whether a splat is fit to show. Two fits are compared by the average over the
+frames both were scored by: a frame's score moves 0.6 dB between two fits alike in everything, so that two such fits'
+medians were 0.35 dB apart where their averages were the same to 0.01 (another pair: 0.04 and 0.04). The admin page's
+*Splat fits* lists each fit so against the fit before it (`fits_apart()`).
 
 **Seen from outside.** A room's splat is hidden by its own walls from anywhere the walk didn't go. So after the fit
 each blob is checked against every frame for whether it was really seen (drawn, and not behind what the frame sees
@@ -3366,10 +3380,27 @@ opens where the sharp frame that saw the most was, looking where it looked (the 
 takes it along the whole walk, smoothed, at a walk's pace (`scene-cameras.json`: where each frame was): the splat is
 sharpest from where it was seen, and whoever walked it could walk there.
 
-**Fitted again,** a splat alone keeps the fit before (`splat_set_aside()`): its files, in the mesh's folder's
-`splats-replaced/<when it was fitted>` for 30 days, served to nobody. A fit is an hour of a GPU, and each places its
-frames afresh, which alone moved a room's score by 0.9 dB between two fits with the same settings (Dec 23, 2026): one
-made again may come out worse. Putting one back is by hand, its files moved over the mesh's own.
+**Fitted again,** a splat alone starts from where its fit before had its frames. The placing (the frames' places, the
+lens and the points they share: `walksfm.save()`, 4 MB for the room's) comes back with the fit that made it, is kept in
+the mesh's folder (`scene-placing.npz`, served to nobody) and goes with the next fit's job, which uses it where it's of
+the very frames it's given, as they'd be placed now (`walksfm.load()`, `walksfm.VERSION`), and places them itself
+where it isn't.
+- **Why:** two placings of the room's walk had its frames a median 0.9 mm apart, one in twenty over a centimetre and
+  one 41 cm, and each placed one frame the other didn't. Which frames are held back is counted through those placed
+  (every 8th sharp one), so that one frame changed 26 of the 69, and the two fits, alike in everything else, drew the
+  43 they shared 0.18 dB apart. From one placing, every frame held back is the same and so is where it was: two fits
+  alike drew them the same to 0.04 dB on average, which is what lets a setting worth 0.2 show. Placing was also 23 of a
+  fit's 57 minutes.
+- **Which frames are held back** doesn't follow what a fit is asked about smeared frames either: only frames sharp as
+  `WALK_BLUR` has it are, whatever the task says.
+- **Placed again** when the admin page's *Splat fits* is asked to, once `walksfm.VERSION` is raised, or when the frames
+  to fit aren't the same (a rule for leaving frames out changed).
+- **Earlier, a figure of 0.9 dB** for what placing again did to the score was given here and to the user: it compared a
+  trial run before that night's fit was finished with the fit as deployed, so it was of the code's changes too.
+
+It also keeps the fit before (`splat_set_aside()`): its files, the placing among them, in the mesh's folder's
+`splats-replaced/<when it was fitted>` for 30 days, served to nobody. A fit is most of an hour of a GPU, and one made
+again may come out worse. Putting one back is by hand, its files moved over the mesh's own.
 
 Tried on hal's 3090 with gsplat 1.5.3 (torch 2.4.1 with CUDA 12.4, Python 3.10, in a scratch environment) on Monkey Gone
 to Heaven, whose 115 placed photos are the most of any mesh: 7,000 steps took 62 s, and kept 88,600 of 278,000 blobs

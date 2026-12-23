@@ -5,6 +5,7 @@ somewhere else altogether put back (recheck()). Offline, on a made-up room: its 
 COLMAP is run (the features, the matching and the adjustment are its own, and tried on a real walk)."""
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 import tempfile
@@ -195,6 +196,73 @@ for p in list(points.values())[:40]:        # each point's sightings are that po
     for image, k in zip(p[8::2], p[9::2]):
         assert seen_in[ids[image]][3 * int(k) + 2] == p[0], (p[0], image, k)
 print("the model OK")
+
+# ---- a placing kept for a later fit of the same frames (save(), load()): read back as it was made, to the last bit;
+# and not taken as these frames' where it's of others, or of these as place() would no longer be given or place them
+views = [{"name": names[i], "viewmat": np.vstack([np.c_[R[i], -R[i] @ C[i]], [0, 0, 0, 1]]).tolist(), "K": K, "size": [W, H], "stretch": int(i >= 40)}
+         for i in range(N)]
+got = {"placed": {v["name"]: (np.array(v["viewmat"]) + 1e-3 * rng.standard_normal((4, 4))).tolist() for i, v in enumerate(views) if placed[i]},
+       "K": [[901.25, 0, 539.5], [0, 902.5, 961.75], [0, 0, 1]], "dist": [0.0712, -0.0698, 0.0011, 0.0004],
+       "points": rng.standard_normal((300, 3)).astype(np.float32), "colours": rng.random((300, 3)).astype(np.float32),
+       "left": [n for i, n in enumerate(names) if not placed[i]], "made": 1798000000.25,
+       "stats": {"frames": N, "placed": int(placed.sum()), "points": 300, "seconds": 12.5, "check": {"untied": {1: 4}}, "found_again": [names[3]]}}
+assert got["left"], "some frame isn't placed, as in a real walk"
+kept = tmp / "scene-placing.npz"
+walksfm.save(kept, got, views)
+assert sorted(f.name for f in tmp.iterdir() if "placing" in f.name) == [kept.name], "nothing half written left beside it"
+back = walksfm.load(kept, views)
+assert back["placed"] == got["placed"] and back["K"] == got["K"] and back["dist"] == got["dist"] and back["left"] == got["left"]
+assert np.array_equal(back["points"], got["points"]) and np.array_equal(back["colours"], got["colours"]) and back["points"].dtype == np.float32
+assert back["made"] == got["made"] and back["stats"] == json.loads(json.dumps(got["stats"])), back["stats"]
+jitter = [{**v, "viewmat": (np.array(v["viewmat"]) + 1e-9).tolist()} for v in views]       # the same record, read with other rounding
+assert walksfm.load(kept, jitter)["placed"] == got["placed"]
+for what, other, why in (
+        ("a frame fewer", views[:-1], "other frames"), ("in another order", views[::-1], "other frames"),
+        ("one by another name", [{**views[0], "name": "other.jpg"}] + views[1:], "other frames"),
+        ("the tracking read otherwise", [{**views[0], "viewmat": (np.array(views[0]["viewmat"]) + 1e-4).tolist()}] + views[1:], "tracking"),
+        ("a blink counted that wasn't", [{**views[0], "stretch": 1}] + views[1:], "stretches"),
+        ("another lens", [{**views[0], "K": [[910.0, 0, 540.0], [0, 900.0, 960.0], [0, 0, 1]]}] + views[1:], "lens"),
+        ("another size", [{**views[0], "size": [H, W]}] + views[1:], "lens")):
+    try:
+        walksfm.load(kept, other)
+        raise AssertionError(f"taken as these frames': {what}")
+    except ValueError as e:
+        assert why in str(e), (what, e)
+was = walksfm.VERSION
+walksfm.VERSION = was + 1       # placed as frames no longer are
+try:
+    walksfm.load(kept, views)
+    raise AssertionError("an older placing taken")
+except ValueError as e:
+    assert "placed otherwise now" in str(e), e
+walksfm.VERSION = was
+for name, bad in (("cut.npz", kept.read_bytes()[:2000]), ("text.npz", b"not a placing"), ("empty.npz", b"")):
+    (tmp / name).write_bytes(bad)
+    try:
+        walksfm.load(tmp / name, views)
+        raise AssertionError(f"read: {name}")
+    except ValueError as e:
+        assert "can't be read" in str(e), e
+np.savez(tmp / "less.npz", version=walksfm.VERSION, names=np.array(names))      # not all of one
+try:
+    walksfm.load(tmp / "less.npz", views)
+    raise AssertionError("part of a placing read")
+except ValueError as e:
+    assert "can't be read" in str(e), e
+with np.load(kept) as z:
+    parts = {k: z[k] for k in z.files}
+np.savez(tmp / "short.npz", **{**parts, "viewmats": parts["viewmats"][:-1]})     # and one whose parts don't fit each other
+try:
+    walksfm.load(tmp / "short.npz", views)
+    raise AssertionError("a placing that isn't whole read")
+except ValueError as e:
+    assert "isn't whole" in str(e), e
+try:
+    walksfm.load(tmp / "none.npz", views)
+    raise AssertionError("no file read")
+except ValueError as e:
+    assert "can't be read" in str(e), e
+print("a placing kept and read back OK")
 
 if walksfm.unavailable():
     try:

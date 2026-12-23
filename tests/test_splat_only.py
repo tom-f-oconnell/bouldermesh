@@ -179,14 +179,24 @@ def priority(p):
 server.pullwork.priority = priority
 back = tmp / "back"
 RECORD_MORE: dict = {}
+PLACED_AT = [None]      # when the placing the mesh keeps was made
 
 
 def machine(kind, files, args, label, log, **kw):
     asked.update(kind=kind, files=sorted(files), label=label, box=args["box"])
     (back / "out").mkdir(parents=True, exist_ok=True)
     (back / "out" / splat.FILE).write_bytes(b"\0" * 320)
+    more = dict(RECORD_MORE)
+    if "at" in (more.get("placed") or {}):       # as fit_walk() does: placed again only where no placing came with the job
+        given_placing = files.get(splat.PLACING_FILE)
+        more["placed"] = {**more["placed"], "reused": given_placing is not None, **({"at": PLACED_AT[0]} if given_placing else {})}
+        if given_placing is None:
+            PLACED_AT[0] = more["placed"]["at"]
+            (back / "out" / splat.PLACING_FILE).write_bytes(f"placed at {PLACED_AT[0]}".encode())
+        else:
+            asked["placing"] = (given_placing, pathlib.Path(given_placing).read_bytes())
     (back / "out" / splat.RECORD).write_text(json.dumps({"sources": "capture", "fit_version": splat.FIT_VERSION, "walk_version": splat.WALK_VERSION, "splat_only": True,
-                                                          "subject": args["subject"], "quality": {"psnr": 12.0}, **RECORD_MORE}))
+                                                          "subject": args["subject"], "quality": {"psnr": 12.0}, **more}))
     if RECORD_MORE:      # as fit_walk() leaves it: where its frames were, too; and something no fit makes, which stays behind
         (back / "out" / splat.CAMERAS_FILE).write_text(json.dumps({"size": [900, 1600], "K": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "frames": []}))
         (back / "out" / "notes.txt").write_text("not a splat's")
@@ -240,7 +250,8 @@ def again(kind, files, args, label, log, **kw):
 
 server.MACHINES.task = again
 asked.clear()
-assert server.run_scenery(PID) is False and asked["prio"] == server.PRIO_NEXT and given["blur"] == {**splat.BLUR, "coarse": True}, (asked, given.get("blur"))
+# only what was said goes with it: the rest is as a walk's own fit has it (splat.WALK_BLUR), not as one behind a mesh does
+assert server.run_scenery(PID) is False and asked["prio"] == server.PRIO_NEXT and given["blur"] == {"coarse": True}, (asked, given.get("blur"))
 assert server.q("SELECT mesh_id FROM projects WHERE id=?", PID, one=True)["mesh_id"] == MID
 assert [r["mesh"] for r in server.splat_fits()] == [MID, MID] and server.splat_fits()[0]["psnr"] == 12.0
 # the fit it took the place of is kept beside it (one made again may come out worse), and isn't served
@@ -279,6 +290,72 @@ assert splat.quality(tmp / "nowhere") == {"psnr": None, "rock": None, "subject":
 (tmp / "odd").mkdir()
 (tmp / "odd" / splat.RECORD).write_text(json.dumps({"view": {"eye": [1, 2], "target": "x"}, "facing": {"one_sided": 0}}))
 assert splat.quality(tmp / "odd")["view"] is None and splat.quality(tmp / "odd")["facing"] is False
+
+# ---- where its frames were placed is kept with it (splat.PLACING_FILE), and goes with the next fit of them, which isn't
+# to place them again: fits of the same places are scored alike. Unless that's asked for. It's served to nobody
+RECORD_MORE["placed"] = {"placed": 8, "at": 1798000000.5}
+EACH = {f"scn_c_{k:03d}.jpg": 20 + 0.25 * k for k in range(12)}       # how it drew each frame held back
+RECORD_MORE["quality"] = {"psnr": 21.38, "mean": 21.38, "held": 12, "each": EACH}
+log_before = len((server.PROJECTS / PID / "job.log").read_text())
+
+
+def fit(**body):
+    """Asked for on the admin page and done; what was said of the asking."""
+    asked.clear()
+    said = server.admin_scenery_fit({"mesh": MID, **body})["result"]
+    server._sceneries.get()
+    assert server.run_scenery(PID) is False
+    return said
+
+
+assert "placed again" not in fit()
+placing = server.MESHES / MID / splat.PLACING_FILE
+assert splat.PLACING_FILE not in asked["files"] and "placing" not in asked, "none kept yet: placed for this fit"
+assert placing.read_bytes() == b"placed at 1798000000.5" and server.splat_fits()[0]["placing"] == {"at": 1798000000.5, "reused": False}
+assert "its frames placed for it" in (server.PROJECTS / PID / "job.log").read_text()[log_before:]
+assert server.splat_fits()[0]["mean"] == 21.38 and "each" not in server.splat_fits()[0] and "vs" not in server.splat_fits()[0], "the fit before it said nothing of each frame"
+assert not server.scenery_place(PID)
+(server.PROJECTS / PID / "scenery" / server.SCENERY_ASKED).unlink()
+RECORD_MORE["placed"] = {"placed": 8, "at": 1798000999.0}       # what a placing made now would say: it isn't
+RECORD_MORE["quality"] = {"psnr": 21.6, "mean": 21.58, "held": 12, "each": {k: x + (0.1 if n % 2 else 0.3) for n, (k, x) in enumerate(EACH.items())}}
+log_before = len((server.PROJECTS / PID / "job.log").read_text())
+assert "placed again" not in fit(blur={"least": 1.0})
+assert splat.PLACING_FILE in asked["files"] and asked["placing"] == (placing, b"placed at 1798000000.5"), asked
+assert placing.read_bytes() == b"placed at 1798000000.5", "as it was: nothing came back in its place"
+assert server.splat_fits()[0]["placing"] == {"at": 1798000000.5, "reused": True} and server.splat_fits()[0]["asked"] == {"least": 1.0}
+# scored by the same frames as the fit before, of the same places: how much better it drew them, frame for frame
+assert server.splat_fits()[0]["vs"] == {"mean": 0.2, "se": 0.03, "frames": 12, "same_places": True}, server.splat_fits()[0]
+assert "its frames where the fit before had them" in (server.PROJECTS / PID / "job.log").read_text()[log_before:]
+assert json.loads((server.MESHES / MID / splat.RECORD).read_text())["placed"] == {"placed": 8, "at": 1798000000.5, "reused": True}
+assert server.fits_apart({"each": EACH}, None) is None and server.fits_apart({"each": EACH}, {"psnr": 20.0}) is None
+assert server.fits_apart({"each": EACH}, {"each": dict(list(EACH.items())[:9])}) is None, "too few frames in common to say"
+assert server.fits_apart({"each": EACH}, {"each": {**EACH, "another.jpg": 3.0}}) == {"mean": 0.0, "se": 0.0, "frames": 12, "same_places": False}
+# the fit set aside keeps the placing it was of
+newest = max((d for d in aside.iterdir()), key=lambda d: d.stat().st_mtime)
+assert (newest / splat.PLACING_FILE).read_bytes() == b"placed at 1798000000.5", sorted(f.name for f in newest.iterdir())
+for who in (OWNER, EDITOR, NOBODY):
+    assert req(f"/meshes/{MID}/{splat.PLACING_FILE}", who)[0] == 404
+(server.PROJECTS / PID / "scenery" / server.SCENERY_ASKED).unlink()
+# asked to place them again: nothing goes with it, and what it makes is kept in the old one's place; over a restart too
+said = server.admin_scenery_fit({"mesh": MID, "place": True})["result"]
+assert "its frames placed again" in said and server.scenery_place(PID), said
+server._sceneries.get()
+server._scenery_busy.clear()
+assert server.sceneries_left() == 1 and server._sceneries.get()[2] == PID and server.scenery_place(PID), "kept over the restart"
+asked.clear()
+assert server.run_scenery(PID) is False
+assert splat.PLACING_FILE not in asked["files"] and "placing" not in asked, asked
+assert placing.read_bytes() == b"placed at 1798000999.0" and server.splat_fits()[0]["placing"] == {"at": 1798000999.0, "reused": False}
+assert server.splat_fits()[0]["vs"] == {"mean": 0.0, "se": 0.0, "frames": 12, "same_places": False}, "against the fit before still, but not of the same places"
+(server.PROJECTS / PID / "scenery" / server.SCENERY_ASKED).unlink()
+assert not server.scenery_place(PID)
+# and the next, not asked for (a start that finds it fitted under an older WALK_VERSION), is of those places
+asked.clear()
+server._scenery_busy.clear()
+server.queue_scenery(PID)
+server._sceneries.get()
+assert server.run_scenery(PID) is False and asked["placing"] == (placing, b"placed at 1798000999.0"), asked
+server._scenery_busy.clear()
 
 # ---- a restart: fitted as fit_walk() fits now, so not again; one fitted under an older WALK_VERSION, or by a machine
 # whose image knew nothing of it, again; never for FIT_VERSION, which is of the fits behind meshes

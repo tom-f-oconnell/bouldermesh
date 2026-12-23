@@ -11,7 +11,8 @@ gets relevance.json (its report, nothing moved) and cache.sqlite, with what it w
 {diversity, order} too, diversity.json: the viewpoint check (diversity.assess_unique()) of the photos it kept, in order.
 Or fitting a capture's scenery (splat.py fit_capture()): mesh/, photos/ (the capture's photos the mesh placed), masks/,
 scenery/ (its frames) and task.json (splat.capture_task()); out/ gets the splat, its small copy, scene.json and the
-panorama. Or packing a mesh's textures tighter (texrepack.py): mesh/ (its mesh.glb and textures) and task.json's {slow};
+panorama (a capture of the scenery alone: scenery/, task.json and, from a fit before, scene-placing.npz, where its frames
+were placed then; out/ gets that too when they're placed now). Or packing a mesh's textures tighter (texrepack.py): mesh/ (its mesh.glb and textures) and task.json's {slow};
 out/ gets the new mesh.glb, the textures packed again and texrepack.json. Or making a mesh's copies for viewing
 (glbpack.py): mesh/ (its GLB, the textures whose JPEG copies are wanted, and old copies to look at) and task.json {glb,
 preview, middle, keep, look, textures}; out/ gets the copies, made.json and smaller/. Or drawing its picture (thumbs.py)
@@ -69,7 +70,7 @@ class PrintedTracker(Tracker):
 # what each task makes in its mesh's folder, which goes back
 MADE = {"beta": re.compile(r"beta\.json|beta_poses\.json|beta_[0-9a-f]{8}\.jpg"),
         "scale": re.compile(r"scale\.json|poses\.json|scale_people\.json|objects\.json"),
-        "splat": re.compile(r"scene\.splat|scene-small\.splat|scene\.json|scene-pano\.webp|scene-cameras\.json"),
+        "splat": re.compile(r"scene\.splat|scene-small\.splat|scene\.json|scene-pano\.webp|scene-cameras\.json|scene-placing\.npz"),
         "repack": re.compile(r"mesh\.glb|.+-tight\.png|texrepack\.json|scene_dense_mesh_texture_g[0-9a-f]+-\d+\.png|faces-order\.bin"),
         "bowl": re.compile(r"scene-bowl\.webp|bowl\.json"),
         "clean": re.compile(r"cleanup\.json|cleanup_faces\.bin"),

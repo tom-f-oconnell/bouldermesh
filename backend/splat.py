@@ -70,7 +70,7 @@ HOLD_EVERY = 8          # every this-many-th walk frame is held back from the fi
 HELD_STEPS = 200        # steps lining a held-back frame up, and its colours, on the fitted splat before it's scored
 # how much less a walk's frame smeared by the phone's turning (its blur_px, in the picture as stored) counts in the fit
 # (blur_weight()): one over from_px is drawn (from_px / its smear) ** power as often as a sharp one, but never under
-# least (1: as often, as every fit has it: less drew frames held back worse, or no better, experiments/scenery/README.md);
+# least (1: as often, as a fit behind a mesh has it: less drew frames held back worse, or no better, experiments/scenery/README.md);
 # over drop_px (None: never) it's left out. "coarse": over from_px, compared with what's drawn only as finely as it shows
 # (coarseness()). A job's task.json may have others ("blur"), and its record says which it had
 BLUR = {"from_px": 8.0, "power": 2.0, "least": 1.0, "drop_px": None, "coarse": False}
@@ -141,6 +141,22 @@ def quality(mesh_dir: Path) -> dict:
             "facing": bool(isinstance(rec.get("facing"), dict) and rec["facing"].get("one_sided")),
             "far": bool(isinstance(rec.get("facing"), dict) and rec["facing"].get("far")),
             "view": {"eye": view["eye"], "target": view["target"]} if ok else None}
+
+
+def held_quality(scores: dict[str, float]) -> dict:
+    """A fit's record of how it drew its held-back frames (each frame's PSNR, by name): {psnr: their median, which is
+    what says whether a splat is fit to show (one bad frame doesn't sink it); mean: their average, which is what to
+    compare two fits of the same frames by; held: how many; each}.
+
+    Two fits of a room alike in everything, scored by the same 69 frames, had medians 0.35 dB apart and averages 0.00
+    apart (another two: 0.04 and 0.04): a frame's own score moves by 0.6 dB between such fits, and the median is
+    whichever frames happen to be in the middle (Dec 23, 2026)."""
+    each = list(scores.values())
+    each.sort()
+    mid = len(each) // 2
+    median = each[mid] if len(each) % 2 else (each[mid - 1] + each[mid]) / 2
+    return {"psnr": round(float(median), 2), "mean": round(float(sum(each) / len(each)), 2), "held": len(each),
+            "each": {k: round(float(x), 2) for k, x in scores.items()}}
 
 
 def outdated(mesh_dir: Path) -> bool:
@@ -519,9 +535,8 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
             params["means"], params["quats"], torch.exp(params["scales"]), torch.sigmoid(params["opacities"]), torch.sigmoid(params["colors"]),
             vm[None], Ks[i][None], bytes_[i].shape[1], bytes_[i].shape[0], packed=False), viewmats=viewmats, images={i: image(i) for i in held}, valid=valid,
             radius=radius, names=[v["name"] for v in data])
-        record["quality"] = {"psnr": round(float(np.median(list(scores.values()))), 2), "held": len(scores),
-                             "each": {k: round(x, 2) for k, x in scores.items()}}
-        log(f"splat: its {len(scores)} held-back frames drawn at {record['quality']['psnr']} dB (median)")
+        record["quality"] = held_quality(scores)
+        log(f"splat: its {len(scores)} held-back frames drawn at {record['quality']['psnr']} dB (median; {record['quality']['mean']} on average)")
     if smeared:
         record["blur"] = {**how, "smeared": len(smeared), "left_out": sum(1 for i in smeared if not weights[i]),
                           "px_max": round(max(data[i]["blur_px"] for i in smeared), 1)}
@@ -837,7 +852,8 @@ def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:
 def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, max_side: int = MAX_SIDE) -> dict:
     """Fit a capture's scenery as capture_task() (or splat_only_task()) set it out in job/task.json, with the job's scenery/ and photos/, into
     out_dir: the splat (FILE and SMALL_FILE), its RECORD, and the panorama of the turn's frames (PANO_FILE) if it had some.
-    The task's "blur", if it has one, is how smeared frames count (BLUR's settings). A capture of the scenery alone is
+    The task's "blur", if it has one, is how smeared frames count: those of BLUR's settings that aren't to be as the fit
+    has them (BLUR; a walk's own, WALK_BLUR). A capture of the scenery alone is
     fitted by fit_walk(), from its frames as their own features place them; or, where they can't be placed so (too few
     points shared, or no COLMAP here), as the rest are: where the phone's tracking had them, which its record then says
     ("unplaced": why).
@@ -881,12 +897,20 @@ def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, 
 
 # ---- a walk's own fit: its frames placed by their own features (walksfm.py), then fitted as 3DGS usually is -----------
 CAMERAS_FILE = "scene-cameras.json"     # where a walk's frames were, as fit_walk() placed them
-WALK_VERSION = 2        # raised when a capture of the scenery alone would come out otherwise: older ones are fitted again
+PLACING_FILE = "scene-placing.npz"      # and all that placing them made (walksfm.save()): a later fit of them, given it in its
+                                        # job's folder, starts from the same places and points, and is scored by the same frames
+WALK_VERSION = 3        # raised when a capture of the scenery alone would come out otherwise: older ones are fitted again
+                        # (3: smeared frames count less, WALK_BLUR)
 WALK_SIDE = 1600        # its frames are fitted at most this many pixels across
 WALK_STEPS = (7000, 30_000)     # at least and at most: 30 a frame fitted, between them
 WALK_SPLATS = 1_000_000         # about 32 MB
-WALK_BLUR = {"from_px": 3.0, "coarse": True}    # BLUR, as a walk's own fit has it unless its task says: a frame smeared over 3 px
-                                # is compared only as finely as it shows, so that it doesn't smear what sharper ones show
+# BLUR, as a walk's own fit has it unless its task says: a frame smeared over 3 px is compared only as finely as it shows,
+# so that it doesn't smear what sharper ones show, and is drawn less often by how smeared it is ((3 / its smear) squared),
+# down to a tenth as often as a sharp one. A room's 69 held-back frames were drawn 0.22 dB better so on average (24.75 dB
+# for 24.53, in each of two fits from the same placing, where fits alike are under 0.05 apart), its close-ups a little
+# crisper and nothing holed (Dec 23, 2026: a third of its frames were smeared, to 46 px). Before its frames were placed
+# by their features, counting them less drew it worse
+WALK_BLUR = {"from_px": 3.0, "least": 0.1, "coarse": True}
 WALK_SMALL = 600_000            # its copy for phones (SMALL_FILE): it's all there is to see, so more than a rock's surroundings get.
                                 # The most visible of what REFILL split leave holes where the rest were: of a room's 826,000,
                                 # 400,000 drew its held-back frames at 22.4 dB, 600,000 at 24.0 (as 400,000 of an unsplit fit's
@@ -934,6 +958,42 @@ BY_CAMERA = 0.1         # one nearer than this (m) to where a frame was taken is
 
 class Unplaced(RuntimeError):
     """A walk's frames couldn't be placed by their own features."""
+
+
+def _ago(seconds: float) -> str:
+    """A length of time in words, roughly: "40 minutes", "5 hours", "12 days"."""
+    for unit, length in (("day", 86400), ("hour", 3600)):
+        if seconds >= 2 * length:
+            return f"{seconds / length:.0f} {unit}s"
+    return f"{max(seconds, 0) / 60:.0f} minutes"
+
+
+def walk_placing(job: Path, views: list[dict], out_dir: Path, log: Log = print) -> tuple[dict, bool]:
+    """Where a walk's frames are, for fit_walk(): (what walksfm.place() makes of them, whether it's a fit before's).
+
+    With a PLACING_FILE in the job's folder that's of these very frames (walksfm.load()), that: they aren't placed
+    again. Else they're placed now, and the placing is kept in out_dir as PLACING_FILE, to go back with what's fitted.
+
+    Raises:
+        Unplaced: they couldn't be placed by their features.
+    """
+    import walksfm
+    kept = job / PLACING_FILE
+    if kept.is_file():
+        try:
+            placed = walksfm.load(kept, views)
+            log(f"splat: its frames are fitted from where they were placed {_ago(time.time() - placed['made'])} ago ({len(placed['placed'])} of "
+                f"{len(views)}, by {len(placed['points'])} points): not placed again")
+            return placed, True
+        except ValueError as e:
+            log(f"splat: where its frames were placed before isn't used ({e}): they're placed again")
+    try:
+        placed = walksfm.place(job / "scenery", views, job / "sfm", log)
+    except RuntimeError as e:
+        raise Unplaced(str(e)) from e
+    out_dir.mkdir(parents=True, exist_ok=True)
+    walksfm.save(out_dir / PLACING_FILE, placed, views)
+    return placed, False
 
 
 def walk_frames(job: Path, views: list[dict], placed: dict, max_side: int = WALK_SIDE) -> dict:
@@ -1163,6 +1223,12 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
     frame by colour and by structure (SSIM_SHARE); blobs are moved to where they're needed, up to WALK_SPLATS of them
     (gsplat's MCMC strategy), by steps that shrink as it goes; needles are held back (NEEDLE).
 
+    The placing is kept beside what's fitted (PLACING_FILE). With one in the job's folder, of these same frames (a fit
+    before this one's, walksfm.load()), the frames aren't placed again: it starts from the same places and points and
+    holds the same frames back, so that the two fits' scores differ by their settings and not by where their frames
+    were put (placings of a room's walk differed by a millimetre or two a frame, a few frames by centimetres; and
+    placing was 23 of a fit's 57 minutes). The record's "placed" says when they were placed and whether for this fit.
+
     The last part of it (SETTLE) is of the blobs it keeps alone: by which blobs the frames really saw (walk_keep()), one
     seen by under MIN_VIEWS, faint, huge, right by a camera, or a speck alone in the air is dropped there, and the rest
     are fitted on without them, so that the file is what was fitted. What that frees of the budget goes to where the
@@ -1180,17 +1246,14 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
     from gsplat import rasterization
     from gsplat.strategy import MCMCStrategy
     from gsplat.strategy.ops import remove, split
-    import walksfm
     t0, dev = time.time(), "cuda"
     F = torch.nn.functional
     how = blur_settings({**WALK_BLUR, **(task.get("blur") or {})})
     views = [v for v in task["views"] if v["folder"] == "scenery"]
     if len({tuple(v["size"]) for v in views}) != 1:
         raise Unplaced("its frames aren't all of one size")
-    try:
-        placed = walksfm.place(job / "scenery", views, job / "sfm", log)
-    except RuntimeError as e:
-        raise Unplaced(str(e)) from e
+    placed, reused = walk_placing(job, views, out_dir, log)
+    placing_s = 0.0 if reused else placed["stats"]["seconds"]
     data = walk_frames(job, views, placed, max_side)
     views, frames = data["views"], torch.from_numpy(data["frames"])
     n, (H, W) = len(views), frames.shape[1:3]
@@ -1206,10 +1269,12 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
         f = frames[i].to(dev)
         return f[..., :3].float() / 255, f[..., 3:] > 127
 
-    # held back and weighted as fit_views() has them, but only sharp ones are held back: it's scored by what it could draw
+    # held back and weighted as fit_views() has them, but only sharp ones are held back: it's scored by what it could draw.
+    # Which are sharp enough for that is as WALK_BLUR has it whatever the task says, so that fits of the same places
+    # with other settings are scored by the same frames
     weights = np.array([blur_weight(v.get("blur_px"), how) for v in views])
     smeared = [i for i, v in enumerate(views) if isinstance(v.get("blur_px"), (int, float)) and v["blur_px"] > how["from_px"]]
-    walks = [i for i, v in enumerate(views) if v.get("kind") == "walk" and not v.get("hand") and not (v.get("blur_px") or 0) > min(how["from_px"], BLUR["from_px"])]
+    walks = [i for i, v in enumerate(views) if v.get("kind") == "walk" and not v.get("hand") and not (v.get("blur_px") or 0) > min(WALK_BLUR["from_px"], BLUR["from_px"])]
     held = walks[HOLD_EVERY // 2::HOLD_EVERY] if len(walks) >= 2 * HOLD_EVERY else []
     train = [i for i in range(n) if i not in set(held) and weights[i] > 0]
     if len(train) < MIN_VIEWS:
@@ -1400,17 +1465,19 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
         for i, v in enumerate(views)]}))
     stats = placed["stats"]
     record = {"splats": len(order), "dropped": total + split_n - len(order), "left_out": left, "photos": n, "steps": steps, "seconds": round(time.time() - t0),
-              "fit_seconds": round(fitted - t0 - stats["seconds"]), "created": time.time(), "centre": [float(x) for x in centre], "radius": radius,
+              "fit_seconds": round(fitted - t0 - placing_s), "created": time.time(), "centre": [float(x) for x in centre], "radius": radius,
               "gpu_mb": round(torch.cuda.max_memory_allocated() / 2 ** 20),      # the most of the GPU's memory it held: what a machine needs for one like it
               "split": split_n,      # blobs split in two after the settle, where detail was missing (REFILL)
               "small": min(len(order), WALK_SMALL), "size": [W, H], "sources": "capture", "ties": task.get("ties"), "frames": task.get("frames"),
               "splat_only": True, "subject": task.get("subject"), "spell": task.get("spell"), "level": task.get("level"), "blinks": task.get("blinks"),
               "facing": {"one_sided": int((args[5] >= 0).sum()), "far": int(args[6].sum())}, "view": view_,
+              # "at": when its frames were placed, and "reused": whether that was for a fit before this one (PLACING_FILE):
+              # fits with the same "at" are of the same places, and scored by the same frames. "seconds": what placing took then
               "placed": {**{k: stats.get(k) for k in ("frames", "placed", "points", "off_m_median", "off_m_most", "turned_deg_median", "seconds", "lens", "check")},
-                         "found_again": len(stats.get("found_again") or []), "left": placed["left"]}}
+                         "found_again": len(stats.get("found_again") or []), "left": placed["left"], "at": placed["made"], "reused": reused}}
     if scores:
-        record["quality"] = {"psnr": round(float(np.median(list(scores.values()))), 2), "held": len(scores), "each": {k: round(x, 2) for k, x in scores.items()}}
-        log(f"splat: {len(scores)} of its held-back frames drawn at {record['quality']['psnr']} dB (median)")
+        record["quality"] = held_quality(scores)
+        log(f"splat: {len(scores)} of its held-back frames drawn at {record['quality']['psnr']} dB (median; {record['quality']['mean']} on average)")
     if smeared:
         record["blur"] = {**how, "smeared": len(smeared), "left_out": sum(1 for i in smeared if not weights[i]),
                           "px_max": round(max(views[i]["blur_px"] for i in smeared), 1)}

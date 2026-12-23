@@ -377,10 +377,14 @@
       <h3>Splat fits</h3>
       <div class="note">Fits a capture's splat again (its scenery's, or a Splat only's), ahead of other jobs, in place of the one it
         has (a Splat only's is kept 30 days in its folder on the server, <code>splats-replaced</code>, as a new fit may come out
-        worse). Frames smeared by the phone's turning count as much as sharp ones, unless this fit is told otherwise here: try
-        a share of 0.1. An empty box is as every fit has it (shown in grey), and a later fit goes back to that. The score is
-        how well the splat draws sharp frames it wasn't given, so compare fits of the same capture; about 0.2 dB either way
-        is chance.</div>
+        worse). Frames smeared by the phone's turning count as much as sharp ones behind a mesh, and less in a Splat only (down
+        to a tenth), unless this fit is told otherwise here. An empty box is as every fit of its kind has it (shown in grey),
+        and a later fit goes back to that. The score is how well the splat draws sharp frames it wasn't given, so compare fits
+        of the same capture.</div>
+      <div class="note">Compare two fits by the average over the frames both were scored by, which the list gives against the
+        fit before: a single frame's score moves 0.6 dB between two fits alike, so their medians came as much as 0.35 dB apart
+        where their averages were within 0.05. A Splat only's fits start from where its first had its frames (the list says
+        when they were placed) and are scored by the same frames; placed again, a third of the frames it's scored by change.</div>
       <div class="grid">
         <div><label>A mesh or splat <small>(its id or link)</small></label><input type="text" id="sf-mesh" placeholder="https://boulderme.sh/m/…"></div>
         <div><label>Smeared means over <small>(pixels, of a 1920-pixel picture)</small></label><input type="number" id="sf-from_px" min="0.5" step="0.5"></div>
@@ -389,7 +393,8 @@
         <div><label>Left out over <small>(pixels)</small></label><input type="number" id="sf-drop_px" min="0.5" step="1"></div>
         <div><label>Compare smeared ones only as finely as they show</label><select id="sf-coarse"><option value=""></option><option value="yes">Yes</option><option value="no">No</option></select></div>
       </div>
-      <div class="row"><button id="sf-run">Fit it again</button></div>
+      <div class="row"><button id="sf-run">Fit it again</button>
+        <label class="choice" title="About 20 minutes more. Its score then isn't to be compared with those of fits before it"><input type="checkbox" id="sf-place"> Place a Splat only's frames again</label></div>
       <div id="sf-runs"></div>
     </div>
     <div id="ec2">
@@ -809,13 +814,18 @@ function renderTextureTests(t, ms){
       <td>${r.seconds != null ? `${mins(r.seconds)}${r.peak_gb ? `, up to ${r.peak_gb} GB` : ''}` : ''}${r.stages?.length ? `<details><summary class="note">Stages</summary><table>${r.stages.map(stage).join('')}</table></details>` : ''}</td></tr>`).join('')}</table>`;
 }
 // splats fitted from captures (server splat_fits()), with how smeared frames counted; blur: how they do in every fit
-function renderSplatFits(rows, blur){
-  for (const k of ['from_px', 'power', 'least', 'drop_px']) $(`#sf-${k}`).placeholder = blur?.[k] ?? 'none';
-  $('#sf-coarse').options[0].textContent = blur?.coarse ? 'As every fit: yes' : 'As every fit: no';
+function renderSplatFits(rows, blur, walk){
+  // each setting as fits have it: behind a mesh, and where a Splat only's own differs (server splat.WALK_BLUR), that too
+  const said = (k, word = x => x ?? 'none') => word(blur?.[k]) + (walk && walk[k] !== blur?.[k] ? `; a Splat only: ${word(walk[k])}` : '');
+  for (const k of ['from_px', 'power', 'least', 'drop_px']) $(`#sf-${k}`).placeholder = said(k);
+  $('#sf-coarse').options[0].textContent = `As every fit: ${said('coarse', x => x ? 'yes' : 'no')}`;
+  const when = t => new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const how = b => `over ${b.from_px} px: ${b.least < 1 ? `counting less, by the power ${b.power}, at least ${b.least}` : 'counting as sharp ones'}${b.drop_px != null ? `, left out over ${b.drop_px} px` : ''}${b.coarse ? ', compared coarsely' : ''}`;
   $('#sf-runs').innerHTML = !rows?.length ? '' : `<table><tr><th>Fitted</th><th>Of</th><th>Score</th><th>Smeared frames</th></tr>${rows.map(r =>
-    `<tr><td>${esc(new Date(r.at * 1000).toLocaleString())}<div class="note">${mins(r.seconds)}</div></td><td><a href="/m/${esc(r.mesh)}" target="_blank" rel="noopener">${esc(r.name || r.mesh)}</a></td>
-      <td>${r.psnr != null ? `${r.psnr.toFixed(2)} dB<div class="note">on ${r.held} frames</div>` : '–'}</td>
+    `<tr><td>${esc(new Date(r.at * 1000).toLocaleString())}<div class="note">${mins(r.seconds)}</div></td><td><a href="/m/${esc(r.mesh)}" target="_blank" rel="noopener">${esc(r.name || r.mesh)}</a>${
+        r.placing ? `<div class="note" title="Fits of one capture with the same time here share their frames' places and the frames they're scored by">frames ${r.placing.reused ? 'as placed' : 'placed'} ${esc(when(r.placing.at))}</div>` : ''}</td>
+      <td>${r.psnr != null ? `${(r.mean ?? r.psnr).toFixed(2)} dB<div class="note">${r.mean != null ? `the average of ${r.held} frames; median ${r.psnr.toFixed(2)}` : `the median of ${r.held} frames`}</div>${
+        r.vs ? `<div class="note" title="Each frame both fits were scored by, the later's score less the earlier's: the average, and its standard error">${r.vs.mean >= 0 ? '+' : '−'}${Math.abs(r.vs.mean).toFixed(2)} ± ${r.vs.se.toFixed(2)} dB on the fit before, over ${r.vs.frames === r.held ? 'the same' : `the ${r.vs.frames} they share of its`} frames${r.vs.same_places ? '' : r.placing ? ', placed anew between them' : ''}</div>` : ''}` : '–'}</td>
       <td>${r.blur ? `${r.blur.smeared} of ${r.views}, to ${r.blur.px_max} px${r.blur.left_out ? `; ${r.blur.left_out} left out` : ''}<div class="note">${esc(how(r.blur))}</div>` : 'None'}${
         r.asked ? '<div class="note">asked for here</div>' : ''}</td></tr>`).join('')}</table>`;
 }
@@ -1096,7 +1106,7 @@ function render(s){
   if (!$('#ec2-spot').dataset.touched) $('#ec2-spot').checked = !!v['compute.aws.spot'];
   renderFleet('ec2', 'EC2', s.compute.ec2, ms);
   $('#textests').style.display = v['compute.provider'] === 'pull' || (s.texture_tests?.runs || []).length ? '' : 'none';
-  renderTextureTests(s.texture_tests, ms); renderSplatFits(s.splat_fits, s.splat_blur);
+  renderTextureTests(s.texture_tests, ms); renderSplatFits(s.splat_fits, s.splat_blur, s.splat_blur_walk);
   renderFleet('vast', 'vast.ai', s.compute.vast, ms);
   if ((ms.changes || []).length) $('#mach-list').innerHTML += `<details${machChangesOpen ? ' open' : ''} id="mach-changes"><summary class="note">Latest changes</summary><table>${
     ms.changes.map(c => `<tr><td>${new Date(c.start * 1000).toLocaleString()}</td><td>${esc(c.name || c.machine)}</td><td>${esc(c.state)}${c.why ? `: ${esc(c.why)}` : ''}</td></tr>`).join('')}</table></details>`;
@@ -1731,7 +1741,7 @@ $('#sf-run').onclick = async () => {
   const blur = {};
   for (const k of ['from_px', 'power', 'least', 'drop_px']) if ($(`#sf-${k}`).value !== '') blur[k] = +$(`#sf-${k}`).value;
   if ($('#sf-coarse').value) blur.coarse = $('#sf-coarse').value === 'yes';
-  try { msg((await call('/api/admin/actions/scenery-fit', { mesh: $('#sf-mesh').value.trim(), blur })).result, 10000); refresh(); } catch (e) { msg(e.message, 10000); }
+  try { msg((await call('/api/admin/actions/scenery-fit', { mesh: $('#sf-mesh').value.trim(), blur, place: $('#sf-place').checked })).result, 10000); $('#sf-place').checked = false; refresh(); } catch (e) { msg(e.message, 10000); }
 };
 $('#mach-list').addEventListener('click', async ev => {
   const row = ev.target.closest('tr[data-mshow]');

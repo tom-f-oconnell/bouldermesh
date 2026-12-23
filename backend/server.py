@@ -16968,7 +16968,7 @@ def splat_worker() -> None:
 # ---- a capture's scenery: frames walked round the rock, fitted as a splat behind its mesh (splat.py) ------------------
 SCENERY_DONE = "DONE"           # in a project's scenery/: its app has sent every frame
 SCENERY_TRIED = "TRIED"         # and once it's been fitted, or found unfit, for a mesh: which (sceneries_left())
-SCENERY_ASKED = "ASKED"         # a fit asked for on the admin page, for which mesh, how soon and with how smeared frames count, until it's done (kept over a restart)
+SCENERY_ASKED = "ASKED"         # a fit asked for on the admin page, for which mesh, how soon, with how smeared frames count and whether its frames are placed again, until it's done (kept over a restart)
 SPLAT_FITS = DATA / "splat-fits.jsonl"      # each splat fitted from a capture: its mesh, how it scored and how smeared frames counted (note_splat_fit())
 SCENERY_VERSION = 27            # the oldest machines' script that fits it (remote_job.py --task splat): 18 to 26 refused its frames
 SCENERY_WAIT = 1800             # seconds before trying again, when no machine with a GPU could take it
@@ -17020,7 +17020,7 @@ def sceneries_left() -> int:
         pid = done.parent.parent.name
         asked = scenery_asked(pid)
         if asked:
-            queue_scenery(pid, *asked, blur=scenery_blur(pid).get("blur"))
+            queue_scenery(pid, *asked, blur=scenery_blur(pid).get("blur"), place=scenery_place(pid))
             n += 1
             continue
         proj = q("SELECT status, mesh_id, kind FROM projects WHERE id=?", pid, one=True)
@@ -17050,12 +17050,14 @@ def sceneries_left() -> int:
     return n
 
 
-def queue_scenery(pid: str, mid: str | None = None, prio: float | None = None, blur: dict | None = None) -> None:
+def queue_scenery(pid: str, mid: str | None = None, prio: float | None = None, blur: dict | None = None, place: bool = False) -> None:
     """Queue a capture's scenery: for its project's mesh, or one of its other meshes (mid), ahead of the queue and at
     pullwork priority prio on the machines if that's given, its smeared frames counting as blur says (some of splat.BLUR's
-    settings) rather than as they do (admin_scenery_fit())."""
+    settings) rather than as they do, and (place) a Splat only's frames placed again rather than where its fit before had
+    them (admin_scenery_fit())."""
     if mid:
-        (PROJECTS / pid / "scenery" / SCENERY_ASKED).write_text(json.dumps({"mesh": mid, "prio": prio, "at": time.time(), **({"blur": blur} if blur else {})}))
+        (PROJECTS / pid / "scenery" / SCENERY_ASKED).write_text(json.dumps({"mesh": mid, "prio": prio, "at": time.time(), **({"blur": blur} if blur else {}),
+                                                                            **({"place": True} if place else {})}))
     if pid not in _scenery_busy or prio is not None:
         _scenery_busy.add(pid)
         _sceneries.put((0 if prio is not None else 1, next(_scenery_order), pid))
@@ -17097,12 +17099,24 @@ def scenery_asked(pid: str) -> tuple[str, float | None] | None:
 
 def scenery_blur(pid: str) -> dict:
     """How a fit asked for on the admin page has smeared frames count (some of splat.BLUR's settings), as its task gives
-    it: {"blur": …}, or {} where nothing was said of it."""
+    it: {"blur": …}, or {} where nothing was said of it. Only what was said: the rest is as the fit itself has it, which
+    isn't the same for a Splat only's (splat.WALK_BLUR) as for one behind a mesh."""
     try:
         blur = json.loads((PROJECTS / pid / "scenery" / SCENERY_ASKED).read_text()).get("blur")
-        return {"blur": splat_mod.blur_settings(blur)} if blur else {}
+        if not blur:
+            return {}
+        splat_mod.blur_settings(blur)
+        return {"blur": blur}
     except (OSError, ValueError, AttributeError, TypeError):
         return {}
+
+
+def scenery_place(pid: str) -> bool:
+    """Whether a fit asked for on the admin page is to place a Splat only's frames again (SCENERY_ASKED's "place")."""
+    try:
+        return json.loads((PROJECTS / pid / "scenery" / SCENERY_ASKED).read_text()).get("place") is True
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def note_splat_fit(pid: str, mid: str, asked: dict) -> str:
@@ -17113,23 +17127,55 @@ def note_splat_fit(pid: str, mid: str, asked: dict) -> str:
         rec = json.loads((MESHES / mid / splat_mod.RECORD).read_text())
     except (OSError, ValueError):
         return ""
-    psnr, blur = (rec.get("quality") or {}).get("psnr"), rec.get("blur")
-    row = {"at": time.time(), "mesh": mid, "project": pid, "psnr": psnr, "held": (rec.get("quality") or {}).get("held"), "views": rec.get("photos"),
-           "splats": rec.get("splats"), "seconds": rec.get("seconds"), "blur": blur, "asked": asked.get("blur")}
+    quality = rec.get("quality") if isinstance(rec.get("quality"), dict) else {}
+    psnr, blur = quality.get("psnr"), rec.get("blur")
+    placed = rec.get("placed") if isinstance(rec.get("placed"), dict) else {}
+    row = {"at": time.time(), "mesh": mid, "project": pid, "psnr": psnr, "held": quality.get("held"), "views": rec.get("photos"),
+           "splats": rec.get("splats"), "seconds": rec.get("seconds"), "blur": blur, "asked": asked.get("blur"),
+           # the average of its held-back frames, and each one's score: what two fits of the same frames compare by (splat_fits())
+           **({"mean": quality["mean"]} if isinstance(quality.get("mean"), (int, float)) else {}),
+           **({"each": quality["each"]} if isinstance(quality.get("each"), dict) else {}),
+           # a Splat only's: when its frames were placed, and whether for a fit before this one. Fits of the same placing compare
+           **({"placing": {"at": placed["at"], "reused": bool(placed.get("reused"))}} if isinstance(placed.get("at"), (int, float)) else {})}
     with SPLAT_FITS.open("a") as f:
         f.write(json.dumps(row) + "\n")
     return (f"; its held-back frames drawn at {psnr:g} dB" if psnr is not None else "") + (
-        f"; {plural(blur['smeared'], 'frame')} smeared over {blur['from_px']:g} px (to {blur['px_max']:g}), {blur['left_out']} left out" if blur else "")
+        f"; {plural(blur['smeared'], 'frame')} smeared over {blur['from_px']:g} px (to {blur['px_max']:g}), {blur['left_out']} left out" if blur else "") + (
+        "" if "placing" not in row else "; its frames where the fit before had them" if row["placing"]["reused"] else "; its frames placed for it")
 
 
 def splat_fits(most: int = 12) -> list[dict]:
-    """The latest splats fitted from captures (SPLAT_FITS), newest first, each with its mesh's name."""
+    """The latest splats fitted from captures (SPLAT_FITS), newest first, each with its mesh's name, and "vs": how it
+    drew the held-back frames it shares with the fit of that mesh before it (fits_apart()), where that's known."""
     try:
         rows = [json.loads(line) for line in SPLAT_FITS.read_text().splitlines()[-most:]]
     except (OSError, ValueError):
         return []
     names = {r["id"]: r["name"] for r in q(f"SELECT id, name FROM meshes WHERE id IN ({','.join('?' * len(rows))})", *[r["mesh"] for r in rows])} if rows else {}
-    return [{**r, "name": names.get(r["mesh"])} for r in reversed(rows)]
+    out, before = [], {}
+    for r in rows:
+        vs = fits_apart(r, before.get(r["mesh"]))
+        before[r["mesh"]] = r
+        out.append({**{k: v for k, v in r.items() if k != "each"}, "name": names.get(r["mesh"]), **({"vs": vs} if vs else {})})
+    return out[::-1]
+
+
+def fits_apart(now: dict, before: dict | None) -> dict | None:
+    """How two fits of a capture (SPLAT_FITS rows) drew the held-back frames both were scored by: {mean: how much better
+    the later drew them on average (dB), se: how sure that is (the standard error of the frames' differences), frames:
+    how many, same_places: whether both were of one placing of its frames (a Splat only's: its fits' "placing")}. None
+    where they share under 10. A frame's score is some 0.6 dB either way between two fits alike, so one fit's median
+    says little (splat.held_quality()), and the average over the same frames a lot."""
+    a, b = (now or {}).get("each"), (before or {}).get("each")
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return None
+    d = [a[k] - b[k] for k in a if k in b and isinstance(a[k], (int, float)) and isinstance(b[k], (int, float))]
+    if len(d) < 10:
+        return None
+    mean = sum(d) / len(d)
+    se = math.sqrt(sum((x - mean) ** 2 for x in d) / (len(d) - 1) / len(d))
+    same = isinstance(now.get("placing"), dict) and isinstance(before.get("placing"), dict) and now["placing"].get("at") == before["placing"].get("at")
+    return {"mean": round(mean, 2), "se": round(se, 2), "frames": len(d), "same_places": bool(same)}
 
 
 def run_scenery(pid: str) -> bool:
@@ -17254,6 +17300,11 @@ def _run_splat_only(proj: dict, mid: str | None, failed) -> bool:
            f" ({plural(len(task['blinks']['at']), 'blink')})" if task["blinks"]["left_out"] else "")
         + ("" if task["subject"]["tapped"] else "; no middle was tapped: the walk's own taken"))
     files = {f"scenery/{v['name']}": PROJECTS / pid / "scenery" / v["name"] for v in task["views"]}
+    # where the fit before had its frames goes with it, for this one to be of the same places: placing them again is a
+    # third of the time, and moves the score as much as the settings do. Not when asked to place them again
+    kept = MESHES / mid / splat_mod.PLACING_FILE if mid else None
+    if kept and kept.is_file() and not (asked and scenery_place(pid)):
+        files[splat_mod.PLACING_FILE] = kept
     try:
         with pullwork.priority(asked[1] if asked and asked[1] is not None else contribution_prio(proj)):     # the owner's, waiting to see it
             _, back = MACHINES.task("splat", files, task, pid, log, version=SCENERY_VERSION,
@@ -26524,6 +26575,8 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/meshes/([0-9a-f]+)/([A-Za-z0-9._-]+)", p)
             if m:
                 mid, name = m[1], m[2]
+                if name == splat_mod.PLACING_FILE:      # where a Splat only's frames were placed: for its next fit alone
+                    return self.send_json({"error": "not found"}, 404)
                 private = None
                 closed = Path(name).suffix.lower() not in OPEN_MESH_FILES and name != meshclean.FACES_FILE
                 if closed or name.startswith("beta_"):
@@ -29884,7 +29937,7 @@ def _admin_state() -> dict:
                       "system": _usage.get("system") and {**_usage["system"], "cap": system_cap() or None, **system_room()}}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
             "texture_again": texture_again_state(), "texture_again_counts": texture_again_counts(), "texture_carried": texture_carried(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
-            "packing": pack_progress(), "splats": splat_counts(), "splat_fits": splat_fits(), "splat_blur": splat_mod.BLUR, "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "texture_tests": texture_tests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": tiers_state(), "boulder_shares": SLOW["boulder_shares"].get(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
+            "packing": pack_progress(), "splats": splat_counts(), "splat_fits": splat_fits(), "splat_blur": splat_mod.BLUR, "splat_blur_walk": {**splat_mod.BLUR, **splat_mod.WALK_BLUR}, "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "texture_tests": texture_tests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": tiers_state(), "boulder_shares": SLOW["boulder_shares"].get(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
             "offload": offload_mod.state(DATA, q), "backup": backup_state(), "addresses": addresses().listing(),
             "manifest": {**manifest_state(), "quiet": manifest_quiet(), "hours": MANIFEST_HOURS}, "lost_blocks": lost_blocks()}
 
@@ -29917,8 +29970,10 @@ def admin_ec2_start(body: dict) -> dict:
 def admin_scenery_fit(body: dict) -> dict:
     """Fit a capture's scenery for one of its meshes ({"mesh": id or link}), whichever its project shows, or a Splat only
     capture's splat again, ahead of every other job on the machines (PRIO_NEXT): the next machine with a GPU takes it.
-    blur: how smeared frames count in it, some of splat.BLUR's settings, where not as they do for every fit."""
+    blur: how smeared frames count in it, some of splat.BLUR's settings, where not as they do for every fit. place: a
+    Splat only's frames are placed again, rather than fitted from where its fit before had them."""
     blur = body.get("blur") or None
+    place = body.get("place") is True
     if blur is not None:
         if not isinstance(blur, dict):
             raise ValueError("blur is the settings of smeared frames, by name")
@@ -29932,8 +29987,9 @@ def admin_scenery_fit(body: dict) -> dict:
         raise ValueError("that isn't a capture's mesh whose scenery has all come")
     if not is_splat_only(source) and not (MESHES / mid / "cameras.json").exists():
         raise ValueError("that mesh has no cameras to fit its scenery to")
-    queue_scenery(pid, mid, PRIO_NEXT, blur)
-    how = f", smeared frames counting as {', '.join(f'{k} {v}' for k, v in blur.items())}" if blur else ""
+    place = place and is_splat_only(source)
+    queue_scenery(pid, mid, PRIO_NEXT, blur, place)
+    how = (f", smeared frames counting as {', '.join(f'{k} {v}' for k, v in blur.items())}" if blur else "") + (", its frames placed again" if place else "")
     append_log(pid, f"the scenery: asked for, for mesh {mid}, ahead of other jobs{how}")
     return {"result": f"queued: the scenery of {pid} for mesh {mid}, ahead of other jobs{how}"}
 

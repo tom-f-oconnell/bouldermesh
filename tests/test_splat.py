@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -462,4 +463,60 @@ assert not alone[:30].any() and alone[30] and not alone[31] and alone[32] and al
 counted[:28] = False        # what's dropped anyway isn't company
 assert splat.specks(means, widest, counted)[28:30].all()
 print("a walk's blobs' sides and specks OK")
+
+# ---- where a walk's frames are (walk_placing()): placed now and the placing kept to go back with the fit; or, given a fit
+# before's of these very frames in its job's folder, that, with nothing placed again; one of other frames isn't taken
+import walksfm  # noqa: E402
+
+job, out = Path(tempfile.mkdtemp(prefix="bouldermesh-walk-")), Path(tempfile.mkdtemp(prefix="bouldermesh-walk-out-")) / "out"
+wviews = [{"name": f"w{k}.jpg", "folder": "scenery", "viewmat": np.eye(4).tolist(), "K": [[900.0, 0, 540.0], [0, 900.0, 960.0], [0, 0, 1]], "size": [1080, 1920]}
+          for k in range(6)]
+calls, said = [], []
+real_place = walksfm.place
+
+
+def placing(images, views, work, log=print, **kw):
+    calls.append((images, [v["name"] for v in views]))
+    return {"placed": {v["name"]: np.eye(4).tolist() for v in views[:-1]}, "K": views[0]["K"], "dist": [0.07, -0.07, 0.0, 0.0],
+            "points": np.ones((40, 3), np.float32), "colours": np.full((40, 3), 0.5, np.float32), "left": [views[-1]["name"]],
+            "stats": {"frames": len(views), "placed": len(views) - 1, "points": 40, "seconds": 3.0}, "made": 1798000000.0 + len(calls)}
+
+
+walksfm.place = placing
+try:
+    first, reused = splat.walk_placing(job, wviews, out, said.append)
+    assert not reused and calls == [(job / "scenery", [v["name"] for v in wviews])] and (out / splat.PLACING_FILE).is_file(), (reused, calls)
+    shutil.copy(out / splat.PLACING_FILE, job / splat.PLACING_FILE)       # as the server sends it with the next fit of them
+    out2 = out.parent / "out2"
+    again, reused = splat.walk_placing(job, wviews, out2, said.append)
+    assert reused and len(calls) == 1 and not out2.exists(), "not placed again, and nothing to send back"
+    assert again["placed"] == first["placed"] and again["left"] == first["left"] and again["made"] == first["made"] == 1798000001.0
+    assert np.array_equal(again["points"], first["points"]) and again["stats"]["seconds"] == 3.0
+    assert "not placed again" in said[-1] and "5 of 6" in said[-1], said
+    fewer, reused = splat.walk_placing(job, wviews[:-1], out2, said.append)     # a frame fewer to fit (left out by a rule since): placed afresh
+    assert not reused and len(calls) == 2 and "isn't used (it's of other frames (6 then, 5 now))" in said[-1], said
+    assert walksfm.load(out2 / splat.PLACING_FILE, wviews[:-1])["made"] == fewer["made"] == 1798000002.0
+    (job / splat.PLACING_FILE).write_bytes(b"cut short")
+    _, reused = splat.walk_placing(job, wviews, out2, said.append)
+    assert not reused and len(calls) == 3 and "can't be read" in said[-1], said
+
+    def cannot(*a, **kw):
+        raise RuntimeError("the frames share only 3 points: too few to place them by")
+    walksfm.place = cannot
+    try:
+        splat.walk_placing(job, wviews, out2, said.append)
+        raise AssertionError("placed by nothing")
+    except splat.Unplaced as e:
+        assert "too few" in str(e)
+finally:
+    walksfm.place = real_place
+assert [splat._ago(x) for x in (0, 90, 7100, 7300, 86400 * 1.5, 86400 * 12)] == ["0 minutes", "2 minutes", "118 minutes", "2 hours", "36 hours", "12 days"]
+# and how its smeared frames count, unless its task says: over 3 px less by the square of how smeared, down to a tenth,
+# compared only as finely as they show; which a task changes one setting at a time
+walk = splat.blur_settings(splat.WALK_BLUR)
+assert walk == {"from_px": 3.0, "power": 2.0, "least": 0.1, "drop_px": None, "coarse": True}, walk
+assert [round(splat.blur_weight(px, walk), 4) for px in (None, 3.0, 6.0, 9.0, 46.0)] == [1.0, 1.0, 0.25, 0.1111, 0.1]
+asked = splat.blur_settings({**splat.WALK_BLUR, **{"least": 1.0}})
+assert asked == {**walk, "least": 1.0} and splat.blur_weight(46.0, asked) == 1.0
+print("a walk's placing kept and used again OK")
 print("ALL SPLAT TESTS PASSED")
