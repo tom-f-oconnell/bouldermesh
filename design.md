@@ -214,8 +214,12 @@ near-copies (`experiments/whichrock`, whose README has the rest):
   and CLIP's doesn't for 387 photos, the other way round for 7; a list from both is no better than MegaLoc's.
 - **It's good enough in `relevance.nearest()`**, which picks by it the 8 climbs of its area each is compared with
   (`LINK_NEAREST`). Comparing every pair in the 36 areas that limit reaches found 375 links: CLIP's 8 have 352 of them,
-  MegaLoc's 368, and in the 5 that aren't one boulder both have all 25. 8 is most of an area's climbs. What's never
-  compared is climbs of different lowest areas, and some rocks are filed under two.
+  MegaLoc's 368, and in the 5 that aren't one boulder both have all 25. 8 is most of an area's climbs.
+- **No rock was found filed under two lowest areas**, whose climbs are never compared: MegaLoc proposed 4,574 pairs of the 472
+  rocks, SIFT tied 336, and those looked at (182) were photos of one rock found for another, or what's behind both.
+  7 pairs of climbs in the same lowest area look like one rock, their links a match or two short.
+- **A mesh can be of another rock altogether**: 12 live ones are and 3 likely are, made of another rock's video or photos
+  that a search for a name like "Unnamed" or "Coyote" found, with none of their own climb's page photos placed.
 - **SIFT can confirm, but not decide.** On MegaLoc's first 10 rocks (3 photos of each, 30 pairs) it gave the right rock
   for 48%, another for 4%, and nothing for 48%, over half of which MegaLoc's first rock had right.
 - **Captions match.** Of 39 photos it tied best to another rock, or as well, 16 were by eye the same rock after all or a

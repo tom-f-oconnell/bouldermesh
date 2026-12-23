@@ -82,9 +82,34 @@ in all 36 such areas (498 climbs, 3,623 pairs), which found 375 links; how many 
 - 19 links only MegaLoc's 8 would find, 3 only CLIP's, 4 neither. All 3 of CLIP's are known already, from COLMAP.
 - In the 5 areas that aren't one boulder (85 climbs), where every new climb is compared so, CLIP misses none of the 25.
   The other 31 are one boulder each, compared only where the boulder's own mesh fell short.
-- So changing the model there would gain little: 8 of about 14 climbs is most of them. Rocks filed twice are in different
-  lowest areas (above), and those are never compared.
+- So changing the model there would gain little: 8 of about 14 climbs is most of them.
 - "Links" are SIFT's, so a few may be captions matching.
+
+## Rocks filed twice, and meshes of the wrong rock
+
+Climbs of different lowest areas are never compared. Are some of the 472 rocks one rock under two areas? Each rock was
+matched against its 12 most alike by MegaLoc, and any at 0.38 or more: 4,574 pairs of rocks, up to 8 pairs of photos each
+(36,396). SIFT tied 364 of them, 336 with captions left out (`twice.py`, `judge.py`).
+
+**None is one rock under two areas.** For each tying photo, `whose.py` asks whether it's tied to its own rock's page photos
+too, or only to the other rock's. 107 pairs are a photo of one rock that a search found for another; 77 have both, which
+by eye are the mountains or the next boulder behind, sponsors' logos, or a photo found for both, but for four of
+the pairs below. The other 152 have no page photo to go by. 182 of the 336 were looked at, those 77 among them.
+
+**Seven pairs of climbs look like one rock in the same lowest area**, whose links had 0 or 1 of the 2 matches they need:
+Moonshine Left and the rest of Moonshine Roof, Chocolate Roof Right and Center, Warm-up and the rest of Sandy Wash
+Corridor, Scorpion and Fritz Face, Tanpopo and Nexus, Pile Driver and Gomer Pile's boulder, and (least sure, maybe one cave
+rather than one problem's wall) Ledoborec and Terranova.
+
+**Live meshes of another rock** (`wrongrock.py`, `shared.py`): none of these placed a page photo of its own climb.
+- 7 match the other rock's page photos, or are made of a video named after it: Shot Hole Boulder, X-Men, Black Rock
+  Boulder, Coyote, Traverse (Satellite Boulder), Methane Boulder, Unnamed Boulder (The Hang).
+- 5 are of one video titled "Unnamed V0 ... (Manx Boulders/Pig Sty)", at Yabo Roof Area, Zarmog, Group Camp 5 Boulder, Stoney
+  Point Boulder and Teflon Boulder.
+- 3 are likely: Flight Attendant Rock, Iron Meteorite, Morgan Crack.
+- 4 more, of three rocks, are of one video titled only "Unnamed- Joshua Tree", so at most one rock's are right.
+- Names like Unnamed, Traverse and Coyote find other rocks' videos, and nothing checks a mesh with no page photo in it.
+  Only meshes tied to another of these rocks can be found so: one of a rock with no mesh here isn't.
 
 ## Running it
 
@@ -104,3 +129,7 @@ and numpy < 2; `R` is this folder. About 25 minutes, most of it fetching (3-5 GB
     python3 $R/leaves.py; bash $R/fetch.sh; cd links; ln -s ../img img         # links between an area's climbs
     python3 $R/embed.py; cp index.json index-sift.json; python3 $R/sift.py
     for p in 0 1 2; do python3 $R/allpairs.py $p 3; done; python3 $R/links.py
+
+    cd ..; mkdir twice; python3 $R/twice.py                                    # rocks filed twice, meshes of the wrong one
+    for p in 0 1 2 3; do python3 $R/twice.py $p 4; done; python3 $R/judge.py   # (judge.py needs onnxruntime)
+    python3 $R/whose.py; python3 $R/tiesheets.py twice/both.jpg; python3 $R/wrongrock.py; python3 $R/shared.py
