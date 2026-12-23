@@ -3413,6 +3413,7 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
     python3 tests/test_fallback.py    # offline: meshes' files kept for Caddy to send while the app restarts, as the app sends them
     python3 tests/test_pacer.py       # offline: background threads waiting while visitors' requests are answered
     python3 tests/test_mesh_list.py   # offline: the kept list of meshes: fresh, older while made again, a change waited for
+    python3 tests/test_dbconn.py      # offline: database connections kept for the next read, closed after a failed one
     python3 tests/test_ground.py      # offline: the ground by a capture's mesh, from its phone's tracked points
     python3 tests/test_devshow.py     # offline: the admin page's Dev tab, and what's put up on it
     python3 tests/test_marks.py       # offline: areas marked bad, from any copy, given back in another's order, ticked off

@@ -749,7 +749,7 @@ AREAS_SQL = re.compile(r"\b(campaign_items|campaigns|pools)\b|\b(INSERT\s+(OR\s+
 _areas_gen = 0
 
 
-READ_SQL = re.compile(r"\s*SELECT\b", re.I)   # a query that only reads: it takes no lock (q())
+READ_SQL = dbconn.READ_SQL     # a query that only reads: it takes no lock (q())
 
 
 def q(sql: str, *args, one=False, write=False):
@@ -758,9 +758,15 @@ def q(sql: str, *args, one=False, write=False):
     Writes, and anything that isn't a SELECT, take _db_lock, one at a time. A SELECT takes no lock: in WAL mode readers
     never block, nor are blocked by, a writer, and the sqlite3 module lets go of Python's lock while a query runs. With
     every query in turn, a visitor's few queries waited behind the background's (a mesh's beta took 15-40 s after a
-    deploy, Dec 7, 2026, the lock held 86% of the time)."""
+    deploy, Dec 7, 2026, the lock held 86% of the time). A SELECT runs on a connection kept from an earlier one
+    (dbconn.reading()): a new one's reading of the schema was most of a small query's time, and of the list of meshes'
+    (575 queries, Dec 2026)."""
     global _kinds_gen, _areas_gen
-    with (contextlib.nullcontext() if not write and READ_SQL.match(sql) else _db_lock), db() as con:
+    if not write and READ_SQL.match(sql):
+        with dbconn.reading(DATA / "bouldermesh.sqlite", sqlite3.Row) as con:
+            rows = [dict(r) for r in con.execute(sql, args).fetchall()]
+        return (rows[0] if rows else None) if one else rows
+    with _db_lock, db() as con:
         cur = con.execute(sql, args)
         if not write:
             rows = [dict(r) for r in cur.fetchall()]
@@ -1973,7 +1979,8 @@ def leaf_url(leaf: str, cache: dict) -> str | None:
 
 
 def pooled_summary(key: str, climbs: list[dict], kinds: dict, mid: str | None = None, homes: dict | None = None,
-                   least: float | None = None, known_on: dict[str, set] | None = None, source: str | None = None) -> dict:
+                   least: float | None = None, known_on: dict[str, set] | None = None, source: str | None = None,
+                   rests: dict[str, dict | None] | None = None) -> dict:
     """What a pooled mesh's card says of it: how many climbs' photos it's made from and how many of them it places (by
     their own photos, each counted only on the mesh of its boulder that places most of them: homes, {climb: mesh}), its
     lowest area and what that is, and whether it's one boulder. climbs: {id, name, view (views.json's, if placed), own
@@ -1988,7 +1995,8 @@ def pooled_summary(key: str, climbs: list[dict], kinds: dict, mid: str | None = 
     more than one climb is a group. A mesh from before its rest was kept goes by whether every climb known on the area
     is placed in it. short: the climbs with own photos too few of which it places, {name, placed, of}; apart: how many
     scenes (or climbs) it left out to mesh apart, and rest how that went, as rest_summary() says. known_on: every
-    climb's id by its area_path (climbs_by_area()), and source the mesh's, for many meshes at once.
+    climb's id by its area_path (of every boulder's area, at least), source the mesh's, and rests ({mesh: its rest
+    record, or None}), for many meshes at once.
     """
     leaf = pool_leaf(key)
     placed = {c["id"] for c in climbs if c.get("view") and (not homes or homes.get(c["id"], mid) == mid)}
@@ -2000,7 +2008,7 @@ def pooled_summary(key: str, climbs: list[dict], kinds: dict, mid: str | None = 
         if of and (n < 1 or 100 * n < least * of):
             short.append({"name": c.get("name"), "placed": n, "of": of})
     kind = leaf_kind(leaf, kinds)
-    rest = load_rest(mid) if mid and not is_pool(key) else None
+    rest = (rests[mid] if rests is not None and mid in rests else load_rest(mid)) if mid and not is_pool(key) else None
     apart, state, split, blocks = rest_summary(rest) if rest is not None else (0, None, False, False)
     untried = boulder_untried(mid, leaf, known_on, source) if mid and not is_pool(key) else None
     if len(placed) < 2 or short:
@@ -2037,36 +2045,57 @@ def boulder_shares() -> list[dict]:
     return out
 
 
-def climbs_by_area() -> dict[str, set]:
-    """Every climb's id by its area_path: for pooled_summary() of many meshes, one query in place of one each."""
-    out: dict[str, set] = {}
-    for r in q("SELECT id, area_path FROM climbs"):
-        out.setdefault(r["area_path"], set()).add(r["id"])
-    return out
-
-
 def boulder_untried(mid: str, leaf: str, known_on: dict[str, set] | None = None, source: str | None = None) -> int | None:
     """How many of a boulder's climbs its mesh didn't try to place: known on it, or listed on its Mountain Project page
     when the mesh was made, but with no photo pooled into it from a harvest of theirs (never harvested, a harvest that
-    found none, or known since). None if its project's record of them can't be read. known_on: climbs_by_area()'s; source:
-    the mesh's, if known."""
+    found none, or known since). None if its project's record of them can't be read. known_on: pooled_summary()'s;
+    source: the mesh's, if known."""
     if source is None:
         source = (q("SELECT source FROM meshes WHERE id=?", mid, one=True) or {}).get("source") or ""
     if not source.startswith("project:"):
         return None
-    pdir = PROJECTS / source.split(":", 1)[1]
+    got = pooled_record(PROJECTS / source.split(":", 1)[1])
+    if got is None:
+        return None
+    pooled, listed = got
+    known = known_on.get(leaf, set()) if known_on is not None else {r["id"] for r in q("SELECT id FROM climbs WHERE area_path=?", leaf)}
+    return max(len(known - pooled), listed - len(pooled), 0)
+
+
+_pooled_read: dict[str, tuple] = {}     # a boulder's project folder: (its two files' times and sizes, pooled_record())
+
+
+def pooled_record(pdir: Path) -> tuple[frozenset, int] | None:
+    """The climbs a boulder's project pooled a photo of from a harvest of theirs, and how many its Mountain Project page
+    listed when it was made, from its CLIMBS_FILE and sources.json: kept, and read again only when either changes. The
+    list of meshes read both for each boulder's mesh each time it was made (~28 MB, Dec 2026). None if its record of its
+    climbs can't be read."""
+    stamp = []
+    for name in (CLIMBS_FILE, "sources.json"):
+        try:
+            st = (pdir / name).stat()
+            stamp.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            stamp.append(None)
+    got = _pooled_read.get(str(pdir))
+    if got and got[0] == stamp:
+        return got[1]
     try:
         record = json.loads((pdir / CLIMBS_FILE).read_text())
     except (OSError, ValueError):
-        return None
-    try:
-        files = json.loads((pdir / "sources.json").read_text()).get("files") or []
-        gave = {h for f in files for h in [f.get("pooled_from"), *(f.get("also_in") or [])] if h}
-    except (OSError, ValueError):   # no record of which harvest gave which photo: those harvested, as before
-        gave = {h for c in record.get("climbs") or [] for h in c.get("projects") or []}
-    pooled = {c["id"] for c in record.get("climbs") or [] if gave & set(c.get("projects") or [])}
-    known = known_on.get(leaf, set()) if known_on is not None else {r["id"] for r in q("SELECT id FROM climbs WHERE area_path=?", leaf)}
-    return max(len(known - pooled), (record.get("page_problems") or 0) - len(pooled), 0)
+        record = None
+    if record is not None:
+        try:
+            files = json.loads((pdir / "sources.json").read_text()).get("files") or []
+            gave = {h for f in files for h in [f.get("pooled_from"), *(f.get("also_in") or [])] if h}
+        except (OSError, ValueError):   # no record of which harvest gave which photo: those harvested, as before
+            gave = {h for c in record.get("climbs") or [] for h in c.get("projects") or []}
+        out = (frozenset(c["id"] for c in record.get("climbs") or [] if gave & set(c.get("projects") or [])),
+               record.get("page_problems") or 0)
+    else:
+        out = None
+    _pooled_read[str(pdir)] = (stamp, out)
+    return out
 
 
 def boulder_homes(rows: list[dict], views: dict[str, dict]) -> dict[str, str]:
@@ -10982,20 +11011,30 @@ def spread_areas() -> set[str]:
     return {r["name"] for r in q("SELECT name FROM campaigns WHERE area_id LIKE 'ch:%'")}
 
 
-def mesh_areas():
+def mesh_areas(paths: dict[str, str] | None = None):
     """A function giving a mesh row (with its climbs, and boulder_climbs for a boulder's own) the names of the areas it
     was made for (those whose list holds it as a climb's mesh, or else lists its climbs; or else the area its upload's
-    GPS put it in), and the Mountain Project path of its first climb's area, top first."""
+    GPS put it in), and the Mountain Project path of its first climb's area, top first. paths: {climb: its area_path}
+    for at least the rows' climbs, if the caller has them; else every climb's is read.
+
+    Each area's climbs and meshes are read once, and only its items that name a mesh or a known climb: reading every
+    item and every Mountain Project climb to match them was ~13,000 rows (Dec 2026), and the sqlite3 module lets go of
+    Python's lock at each row, to wait for it again while the server's other threads are busy."""
     made_for: dict[str, set] = {}
     by_climb: dict[str, set] = {}
     # a climb an area lists is its, linked yet or not: one imported on its own is matched by its Mountain Project id
-    mp = {r["source_id"]: r["id"] for r in q("SELECT id, source_id FROM climbs WHERE source='mountainproject'")}
-    for r in q("SELECT ci.mesh_id, ci.climb_id, ci.source_id, c.name FROM campaign_items ci JOIN campaigns c ON c.id=ci.campaign_id"):
+    for r in q("SELECT ci.mesh_id, NULL AS climb, c.name FROM campaign_items ci JOIN campaigns c ON c.id=ci.campaign_id "
+               "WHERE ci.mesh_id IS NOT NULL "
+               "UNION SELECT NULL, ci.climb_id, c.name FROM campaign_items ci JOIN campaigns c ON c.id=ci.campaign_id "
+               "WHERE ci.climb_id IS NOT NULL "
+               "UNION SELECT NULL, cl.id, c.name FROM campaign_items ci JOIN campaigns c ON c.id=ci.campaign_id "
+               "JOIN climbs cl ON cl.source='mountainproject' AND cl.source_id=ci.source_id"):
         if r["mesh_id"]:
             made_for.setdefault(r["mesh_id"], set()).add(r["name"])
-        for climb in {r["climb_id"], mp.get(r["source_id"])} - {None}:
-            by_climb.setdefault(climb, set()).add(r["name"])
-    paths = {c["id"]: c["area_path"] for c in q("SELECT id, area_path FROM climbs WHERE area_path IS NOT NULL")}
+        if r["climb"] is not None:
+            by_climb.setdefault(r["climb"], set()).add(r["name"])
+    if paths is None:
+        paths = {c["id"]: c["area_path"] for c in q("SELECT id, area_path FROM climbs WHERE area_path IS NOT NULL")}
     by_gps = {}     # an upload's, by its photos' GPS: the area here, or Mountain Project's
     for p in q("SELECT id, area FROM projects WHERE area IS NOT NULL"):
         v = area_view(p["area"])
@@ -11122,15 +11161,42 @@ def splat_only_fields(r: dict) -> None:
     r["v"] = mesh_version(r["id"], r["texture"], r["filename"])
 
 
+_mesh_subdirs: dict[str, tuple[int, tuple[str, ...]]] = {}     # mesh: (its folder's time, its subfolders), for _mesh_stamp()
+
+
 def _mesh_stamp(mid: str) -> tuple:
+    """A mesh's folder's time and each of its subfolders' (name, time), by name; () if it's gone. Which subfolders it has
+    is looked for again only when its folder's time changes (as an entry is added, renamed or taken away): listing a
+    folder lets go of Python's lock and waits for it again at each of its files, and the list of meshes listed every
+    mesh's (~1.4 s of its ~9.5 on the server's busy cores, Dec 2026)."""
     d = MESHES / mid
     try:
-        out = [d.stat().st_mtime_ns]
-        with os.scandir(d) as it:
-            out += sorted((e.name, e.stat().st_mtime_ns) for e in it if e.is_dir(follow_symlinks=False))
-        return tuple(out)
+        t = d.stat().st_mtime_ns
+        got = _mesh_subdirs.get(mid)
+        if got and got[0] == t:
+            names = got[1]
+        else:
+            with os.scandir(d) as it:
+                names = tuple(sorted(e.name for e in it if e.is_dir(follow_symlinks=False)))
+            _mesh_subdirs[mid] = (t, names)
+        return (t, *((n, os.stat(d / n).st_mtime_ns) for n in names))
     except OSError:
         return ()
+
+
+_pooled_files: dict[str, tuple] = {}     # a pooled mesh: (its _mesh_stamp(), with rest, when read, views, rest record)
+
+
+def pooled_files(mid: str, stamp: tuple, rest: bool) -> tuple[dict, dict | None]:
+    """A pooled mesh's views.json (viewpoints.load(), {} without one) and, with rest, its rest record (load_rest()), for
+    the list of meshes: kept, and read again only when its folder changes (stamp, its _mesh_stamp(): both are written by
+    renaming over) or after MESH_ROW_TTL, as its row is (mesh_files_fields()). Neither is to be changed by the caller."""
+    got = _pooled_files.get(mid)
+    if got and got[0] == stamp and got[1] == rest and time.time() - got[2] < MESH_ROW_TTL:
+        return got[3], got[4]
+    views, record = viewpoints.load(MESHES / mid) or {}, load_rest(mid) if rest else None
+    _pooled_files[mid] = (stamp, rest, time.time(), views, record)
+    return views, record
 
 
 def mesh_uploads(photos: list[dict], beta: dict | None, source: str | None) -> list[str]:
@@ -11210,11 +11276,12 @@ def refresh_rows() -> None:
         time.sleep(0.01)    # giving way to requests between meshes
 
 
-def mesh_files_fields(r: dict, fresh: bool = False) -> None:
+def mesh_files_fields(r: dict, fresh: bool = False, stamp: tuple | None = None) -> None:
     """Fill a mesh's row (from the meshes table) with what's read from its files: MESH_ROW_FIELDS, kept (_mesh_rows).
-    One kept past MESH_ROW_TTL is used as it is and read again in the background (refresh_rows()), or with fresh, now."""
+    One kept past MESH_ROW_TTL is used as it is and read again in the background (refresh_rows()), or with fresh, now.
+    stamp: its _mesh_stamp(), if the caller has it."""
     st = settings()
-    key = (_mesh_stamp(r["id"]), st.get("site.textures"), st.get("viewer.preview_faces"), st.get("viewer.splats_no_walk"), st.get("viewer.splat_min_psnr"), r.get("adds_to"), r.get("replaced_by"),
+    key = (_mesh_stamp(r["id"]) if stamp is None else stamp, st.get("site.textures"), st.get("viewer.preview_faces"), st.get("viewer.splats_no_walk"), st.get("viewer.splat_min_psnr"), r.get("adds_to"), r.get("replaced_by"),
            r.get("filename"), r.get("source"), r.get("hidden"), r.get("awaits_approval"))
     got = _mesh_rows.get(r["id"])
     if got and got[0] == key and not fresh:
@@ -22511,18 +22578,34 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
                                                 "shared": shared})
         if not shared:
             leaves.setdefault(l["mesh_id"], set()).add(l["area_path"])
-    urls = {}
+    urls = {r["key"]: r["url"] for r in q("SELECT key, url FROM boulders WHERE url IS NOT NULL")}     # leaf_url()'s
     on = {}
     for c in q("SELECT c.id, c.name, c.grade, c.area_path FROM climbs c WHERE c.area_path IN "
                "(SELECT boulder FROM meshes WHERE boulder IS NOT NULL) ORDER BY c.name"):
         on.setdefault(c.pop("area_path"), []).append(c)
     kinds = boulder_kinds()
+    # every climb's id by its area_path, for pooled_summary() of a boulder's mesh (whose lowest area is its key)
+    known_on = {key: {c["id"] for c in climbs} for key, climbs in on.items()}
+    # the area_path of each climb a row has, for mesh_areas(): its links', a boulder's climbs', and a pool's
+    paths = {l["id"]: l["area_path"] for l in links if l["area_path"] is not None}
+    paths.update((c["id"], key) for key, climbs in on.items() for c in climbs)
+    members = set()
     for key in {r["boulder"] for r in rows if is_pool(r["boulder"])}:     # a pool's: its climbs
         on[key] = [{k: c[k] for k in ("id", "name", "grade")} for c in boulder_climbs(key)]
-    areas, rated, spread = mesh_areas(), mesh_ratings(), spread_areas()
-    pooled_views = {r["id"]: viewpoints.load(MESHES / r["id"]) or {} for r in rows if r["boulder"]}
+        members.update(c["id"] for c in on[key])
+    if members:
+        paths.update((c["id"], c["area_path"]) for c in q(f"SELECT id, area_path FROM climbs WHERE area_path IS NOT NULL AND "
+                                                         f"id IN ({','.join('?' * len(members))})", *members))
+    areas, rated, spread = mesh_areas(paths), mesh_ratings(), spread_areas()
+    stamps = {r["id"]: _mesh_stamp(r["id"]) for r in rows}
+    pooled_views, rests = {}, {}
+    for r in rows:
+        if r["boulder"]:
+            pooled_views[r["id"]], rests[r["id"]] = pooled_files(r["id"], stamps[r["id"]], not is_pool(r["boulder"]))
+    for mid in set(_pooled_files) - set(pooled_views):
+        _pooled_files.pop(mid, None)
     homes = boulder_homes([r for r in rows if not r.get("replaced_by")], pooled_views)
-    least, known_on = settings().get("boulders.placed_percent"), climbs_by_area()
+    least = settings().get("boulders.placed_percent")
     own = scene_own(me["id"]) if me and limited(me) else set()
     users: dict = {}    # accounts looked up for named_uploads()
     sourced = {c["id"]: c["source"] for c in q(f"SELECT id, source FROM climbs WHERE source IN ({','.join('?' * len(SOURCE_WORDS))})",
@@ -22548,7 +22631,7 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
             views = pooled_views[r["id"]]
             r["boulder_climbs"] = [{**c, "view": (views.get("climbs") or {}).get(c["id"]),
                                     "own": (views.get("unplaced") or {}).get(c["id"], 0)} for c in on.get(r["boulder"], [])]
-            r["pooled"] = pooled_summary(r["boulder"], r["boulder_climbs"], kinds, r["id"], homes, least, known_on, r["source"] or "")
+            r["pooled"] = pooled_summary(r["boulder"], r["boulder_climbs"], kinds, r["id"], homes, least, known_on, r["source"] or "", rests)
         # where its climbs came from, other than Mountain Project: the Meshes tab's search matches them (SOURCE_WORDS)
         srcs = {sourced[c["id"]] for c in r["climbs"] + r.get("boulder_climbs", []) if c["id"] in sourced}
         if srcs:
@@ -22558,7 +22641,7 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
         leaf = (pool_leaf(r["boulder"]) if r["boulder"] else
                 next(iter(leaves[r["id"]])) if sum(not c["shared"] for c in r["climbs"]) > 1 and len(leaves[r["id"]]) == 1 else None)
         r["boulder_url"] = leaf_url(leaf, urls) if leaf else None
-        mesh_files_fields(r)
+        mesh_files_fields(r, stamp=stamps[r["id"]])
         r["sources"] = named_uploads(r.get("sources"), editor, users)
         r["areas"], r["area_path"] = areas(r)
         if off := [a for a in r["areas"] if a in spread]:

@@ -322,7 +322,8 @@ class Broker:
         return con
 
     def q(self, sql: str, *args, one: bool = False) -> list[dict] | dict | None:
-        with self.lock, self.db() as con:
+        """Run a statement: its rows. A SELECT runs on a connection kept from an earlier one (dbconn.reading())."""
+        with self.lock, dbconn.reading(self.db_path, sqlite3.Row) if dbconn.READ_SQL.match(sql) else self.db() as con:
             rows = [dict(r) for r in con.execute(sql, args).fetchall()]
         return (rows[0] if rows else None) if one else rows
 

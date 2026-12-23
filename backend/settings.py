@@ -267,13 +267,13 @@ class Settings:
         held = getattr(self._local, "all", None)
         if held is not None:
             return held[key]
-        with self._db() as con:
-            row = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
-        return json.loads(row[0]) if row else DEFAULTS[key]
+        with dbconn.reading(self.db_path) as con:
+            rows = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchall()
+        return json.loads(rows[0][0]) if rows else DEFAULTS[key]
 
     def all(self) -> dict:
-        with self._db() as con:
-            stored = {k: json.loads(v) for k, v in con.execute("SELECT key, value FROM settings")}
+        with dbconn.reading(self.db_path) as con:
+            stored = {k: json.loads(v) for k, v in con.execute("SELECT key, value FROM settings").fetchall()}
         return {k: stored.get(k, v) for k, v in DEFAULTS.items()}
 
     def update(self, changes: dict) -> dict:

@@ -159,6 +159,7 @@ def main() -> None:
     answer_forgets()
     copies_now()
     rows_saved()
+    list_reads()
     print("mesh list OK")
 
 
@@ -207,6 +208,71 @@ def rows_saved() -> None:
         server.is_splat_only, server.splat_only_fields, server.refresh_rows = real
         server._rows_due.clear()
         server._mesh_rows.clear()
+
+
+def list_reads() -> None:
+    """What the list reads of each mesh's files for each making, kept while they're as they were: its folder's subfolders
+    (_mesh_stamp()), a boulder's project's record of its climbs (pooled_record()), a pooled mesh's views and rest
+    record (pooled_files())."""
+    import shutil
+    mid = "l157l157l157"
+    d = server.MESHES / mid
+    (d / "a").mkdir(parents=True)
+    first = server._mesh_stamp(mid)
+    assert [x[0] for x in first[1:]] == ["a"], first
+    (d / "b").mkdir()       # a subfolder added: the folder's time changes, and it's found
+    os.utime(d, ns=(5, 5))
+    assert [x[0] for x in server._mesh_stamp(mid)[1:]] == ["a", "b"]
+    os.utime(d / "b", ns=(7, 7))    # one's own change
+    assert server._mesh_stamp(mid)[-1] == ("b", 7)
+    listed = []
+    real_scandir = server.os.scandir
+    server.os.scandir = lambda path: listed.append(path) or real_scandir(path)
+    try:
+        server._mesh_stamp(mid)
+        assert not listed, "the folder unchanged: its subfolders not looked for again"
+    finally:
+        server.os.scandir = real_scandir
+
+    pdir = server.PROJECTS / "untr1edprj01"
+    pdir.mkdir(parents=True)
+    assert server.pooled_record(pdir) is None, "no record of its climbs"
+    (pdir / server.CLIMBS_FILE).write_text(json.dumps({"climbs": [{"id": "c1", "projects": ["h1"]}, {"id": "c2", "projects": ["h2"]}],
+                                                      "page_problems": 4}))
+    (pdir / "sources.json").write_text(json.dumps({"files": [{"file": "1.jpg", "pooled_from": "h1"}]}))
+    assert server.pooled_record(pdir) == ({"c1"}, 4)
+    reads = []
+    real_loads = server.json.loads
+    server.json.loads = lambda s, *a, **k: reads.append(1) or real_loads(s, *a, **k)
+    try:
+        assert server.pooled_record(pdir) == ({"c1"}, 4) and not reads, "kept while they're as they were"
+        (pdir / "sources.json").write_text(json.dumps({"files": [{"file": "1.jpg", "pooled_from": "h1", "also_in": ["h2"]}]}))
+        assert server.pooled_record(pdir) == ({"c1", "c2"}, 4) and reads, "read again once changed"
+    finally:
+        server.json.loads = real_loads
+
+    stamp = server._mesh_stamp(mid)
+    (d / "views.json").write_text(json.dumps({"climbs": {"c1": {"photos": 3}}}))
+    server.save_rest(mid, {"apart": ["c2"]})
+    stamp = server._mesh_stamp(mid)
+    assert server.pooled_files(mid, stamp, True) == ({"climbs": {"c1": {"photos": 3}}}, {"apart": ["c2"]})
+    assert server.pooled_files(mid, stamp, False) == ({"climbs": {"c1": {"photos": 3}}}, None), "a pool's: no rest record"
+    (d / "views.json").write_text("{}")     # written in place, with no change to the folder: kept, till MESH_ROW_TTL
+    assert server.pooled_files(mid, stamp, False)[0] == {"climbs": {"c1": {"photos": 3}}}
+    was = server.MESH_ROW_TTL
+    server.MESH_ROW_TTL = 0
+    try:
+        assert server.pooled_files(mid, stamp, False)[0] == {}, "read again after MESH_ROW_TTL"
+    finally:
+        server.MESH_ROW_TTL = was
+    os.replace(d / "views.json", d / "v.tmp")
+    os.replace(d / "v.tmp", d / "views.json")
+    os.utime(d, ns=(9, 9))
+    stamp2 = server._mesh_stamp(mid)
+    assert stamp2 != stamp and server.pooled_files(mid, stamp2, False)[0] == {}
+    shutil.rmtree(d)
+    assert server._mesh_stamp(mid) == (), "gone"
+    shutil.rmtree(pdir)
 
 
 def copies_now() -> None:
