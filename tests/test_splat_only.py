@@ -634,6 +634,37 @@ assert shown() == [(1, True), (2, False)]
 assert req(f"/api/meshes/{MID}/pieces", OWNER, {"n": 1, "hidden": False})[0] == 200 and shown() == [(1, False), (2, False)]
 refitted(rec)
 
+# ---- what its owner rubs out of it by hand, spot by spot: balls in its own metres, all of them said at once, as only
+# the site's owner says, for everyone who's shown it (those given its link too); no file of its viewer's
+erased = lambda: owners()["splat_only"]["erased"]  # noqa: E731
+assert erased() == [] and not (server.MESHES / MID / server.ERASED_FILE).exists()
+SPOTS = [[0.5, 2.4, -1.25, 0.2], [1.0, 0.0, 0.0, 0.05]]
+for who in (NOBODY, SAM, EDITOR):
+    assert req(f"/api/meshes/{MID}/erased", who, {"spots": SPOTS})[0] in (401, 403), "the owner's alone to say"
+for body in ({}, {"spots": "all"}, {"spots": [[0, 0, 0]]}, {"spots": [[0, 0, 0, 0.001]]}, {"spots": [[0, 0, 0, 9]]}, {"spots": [[0, 0, "0", 0.2]]},
+             {"spots": [[0, True, 0, 0.2]]}, {"spots": [[0, 0, 1e9, 0.2]]}, {"spots": [[float("nan"), 0, 0, 0.2]]}, {"spots": [[0, 0, 0, float("inf")]]},
+             {"spots": [SPOTS[0], None]}, {"spots": [[0, 0, 0, 0.2]] * (server.ERASED_MOST + 1)}):
+    assert req(f"/api/meshes/{MID}/erased", OWNER, body)[0] == 400, str(body)[:80]
+assert req("/api/meshes/abcdef012345/erased", OWNER, {"spots": SPOTS})[0] == 400 and erased() == []
+assert not (server.MESHES / MID / server.ERASED_FILE).exists(), "nothing kept of what was refused"
+code, got = req(f"/api/meshes/{MID}/erased", OWNER, {"spots": [[0.50004, 2.4, -1.25, 0.2], [1, 0, 0, 0.05]]})
+assert code == 200 and got["erased"] == SPOTS and erased() == SPOTS, got
+assert "2 spots of it rubbed out by its owner, for 0 before" in (server.PROJECTS / PID / "job.log").read_text()
+assert req(f"/meshes/{MID}/{server.ERASED_FILE}?k={owners()['splat_only']['key']}", NOBODY)[0] == 404, "the spots themselves aren't a file of its viewer's"
+assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": True})[0] == 200
+assert req(f"/api/links/m/{MID}", NOBODY)[1]["rows"][0]["splat_only"]["erased"] == SPOTS, "left out for those given its link too"
+assert req(f"/api/meshes/{MID}/erased", NOBODY, {"spots": []})[0] in (401, 403)
+assert req(f"/api/meshes/{MID}/erased", OWNER, {"spots": SPOTS[:1]})[0] == 200
+assert req(f"/api/links/m/{MID}", NOBODY)[1]["rows"][0]["splat_only"]["erased"] == SPOTS[:1], "at once, for them too"
+assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": False})[0] == 200
+# all of it shown again; and a file that isn't as it should be: what of it is
+assert req(f"/api/meshes/{MID}/erased", OWNER, {"spots": []})[0] == 200 and erased() == [] and json.loads((server.MESHES / MID / server.ERASED_FILE).read_text()) == []
+(server.MESHES / MID / server.ERASED_FILE).write_text(json.dumps([SPOTS[0], "junk", [0, 0, 0, 99], SPOTS[1]] + [[0, 0, 0, 1]] * 300))
+assert server.erased_of(MID)[:2] == SPOTS and len(server.erased_of(MID)) == server.ERASED_MOST
+(server.MESHES / MID / server.ERASED_FILE).write_text("{")
+assert server.erased_of(MID) == []
+assert req(f"/api/meshes/{MID}/erased", OWNER, {"spots": SPOTS})[0] == 200 and erased() == SPOTS
+
 # ---- what its log says of who sees a fit: the owner alone, or anyone given its link while it's shared
 for on, says, not_said in ((False, "seen by the owner alone, at", "shared by its link, at"), (True, "shared by its link, at", "seen by the owner alone")):
     assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": on})[0] == 200
@@ -643,6 +674,8 @@ for on, says, not_said in ((False, "seen by the owner alone, at", "shared by its
     said = (server.PROJECTS / PID / "job.log").read_text()[log_before:]
     assert says in said and not_said not in said, said
 assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": False})[0] == 200 and server.by_link_meshes() == {}
+assert erased() == SPOTS, "what was rubbed out stays so through fits made again"
+assert req(f"/api/meshes/{MID}/erased", OWNER, {"spots": []})[0] == 200 and erased() == []
 
 # ---- one with no frames that can be placed: failed, said so to the app, and not tried again at the next start
 status, made = req("/api/projects", OWNER, {"name": "Nothing", "splat": True})

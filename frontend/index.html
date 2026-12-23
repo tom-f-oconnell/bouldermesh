@@ -611,6 +611,12 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
      same place, as a splat alone has no fading to try */
   #splatpieces .piece{display:inline-flex;gap:4px;align-items:center;white-space:nowrap}
   #splatpieces .piece.off .what{color:var(--mute);text-decoration:line-through}
+  /* and what its owner rubs out of it by hand, spot by spot (showErase) */
+  #splatpieces .pieces,#splatpieces .erase{display:contents} #splatpieces .grp{color:var(--mute);white-space:nowrap}
+  #splatpieces .grp[hidden]{display:none}
+  #splatpieces .erase label{display:inline-flex;gap:4px;align-items:center;white-space:nowrap} #splatpieces .erase input[type=range]{width:84px}
+  #erasego[aria-pressed=true]{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
+  #viewer.erasing canvas{cursor:crosshair}
   #sceneload .spin{width:11px;height:11px;flex:none;border-radius:50%;border:2px solid var(--line);border-top-color:var(--acc);animation:spin .8s linear infinite}
   #orient{display:none;position:absolute;left:12px;bottom:12px;max-width:430px;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;line-height:1.45;z-index:2}
   @media (min-width:861px){
@@ -1280,9 +1286,19 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
           <label id="splatpoor" hidden title="This mesh's splat draws the frames held back from its fit poorly (under the admin page's least), so it isn't shown to others: show it to you all the same"><input type="checkbox" data-k="poor"> Poor splat too (<span class="db"></span>)</label>
           <button class="sm sec" id="splattunereset">Reset</button></span>
       </div>
-      <div id="splatpieces" hidden title="What this walk glimpsed beyond its own room (through a doorway, in a mirror), in pieces: how well each was seen doesn't say which is worth showing, so hide the ones that aren't. Hidden for everyone shown this splat (their blobs stay in its file); from outside the room none is drawn">
-        <button class="sm sec" id="splatpiecesfold" aria-expanded="true">Beyond the room ▾</button>
-        <span class="body"></span>
+      <div id="splatpieces" hidden>
+        <button class="sm sec" id="splatpiecesfold" aria-expanded="true" title="What of this splat is left out, for everyone shown it: yours alone to say">Hide parts ▾</button>
+        <span class="body">
+          <span class="grp" id="piecesgrp" title="What this walk glimpsed beyond its own room (through a doorway, in a mirror), in pieces: how well each was seen doesn't say which is worth showing, so hide the ones that aren't. Hidden for everyone shown this splat (their blobs stay in its file); from outside the room none is drawn">Beyond the room:</span>
+          <span class="pieces"></span>
+          <span class="erase">
+            <button class="sm sec" id="erasego" aria-pressed="false" title="Then click what to rub out of this splat: a smear, something hanging in the air, a wall nobody looked at. What's drawn where you click goes, with everything within the ball round it, for everyone shown this splat (its blobs stay in its file). Click again for what was behind it; Esc when done">Erase</button>
+            <label title="How wide a ball each click rubs out"><input type="range" id="erasesize" min="0" max="100" step="1" value="38" aria-label="How wide a ball each click rubs out"> <span id="erasesizesaid"></span></label>
+            <span class="grp" id="erasecount"></span>
+            <button class="sm sec" id="eraseundo" title="Shows what the last click rubbed out again">Undo</button>
+            <button class="sm sec" id="eraseall" title="Shows everything rubbed out of this splat again">Restore all</button>
+          </span>
+        </span>
       </div>
       <div id="vcorner">
       <div id="rate" hidden>
@@ -2724,8 +2740,20 @@ function shownObjects(roots){
 // drawn from behind, so isn't hit from there either: by the way it faces (its own thin axis if it's flat, else where it
 // was seen from), and how far round behind it the view may go. Nor is one of the walk's outskirts (where the file marks
 // them) from outside the walk, as far as it's faded there, nor one right by the view (splatFacing()'s near), nor one of
-// a piece beyond the walk's room that's hidden (where the file tells pieces apart).
+// a piece beyond the walk's room that's hidden (where the file tells pieces apart), nor one its owner rubbed out
+// (erasedSpots(): one a spot's ball comes within ERASE_WIDTHS of its own widths of, as eraseCount() has it for the
+// drawing). at: how much of what the ray's blobs hide between them must be hidden for the hit to be there (a half:
+// the surface that's seen). alone: a blob in front of that which hides this much by itself takes the hit (the
+// eraser's ERASE_ALONE: what hangs before a wall is what's clicked at). reach: how near a blob's middle the ray must
+// pass for the blob to count, in the blob's own widths, squared (3 of them: all that's drawn of it; the eraser's a
+// little under ERASE_WIDTHS, so that the blob it stops at is one its spot rubs out). The hit's local is the spot in
+// the splat's own metres.
 let splatCloud = null;     // {id, n, f: its floats, b: its bytes, facing, marked, pieces: what its file says of its blobs}
+// What its owner rubs out of a splat alone by hand (applyErased(), far below): erasing, while their clicks do; eraseMine,
+// {id, spots, dirty}: the spots of the splat shown as they've changed them here, ahead of its row's (splat_only.erased)
+// until another is shown, so that a list read meanwhile doesn't put back what a change not yet saved took out
+let erasing = false, eraseMine = null;
+function erasedSpots(id){ return (eraseMine?.id === id ? eraseMine.spots : meshesById[id]?.splat_only?.erased) || []; }
 async function readSplatCloud(id, blob, facing, marked, pieces){
   try {
     const buf = await blob.arrayBuffer();
@@ -2734,7 +2762,7 @@ async function readSplatCloud(id, blob, facing, marked, pieces){
     splatCloud = { id, n, f: new Float32Array(buf, 0, n * 8), b: new Uint8Array(buf), facing, marked, pieces: marked && pieces };
   } catch {}      // no double click to turn about a spot, then: the view still works
 }
-function splatUnder(ev){
+function splatUnder(ev, at = .5, reach = 9, alone = 0){
   const c = splatCloud, v = splat?.viewer;
   if (!c || c.id !== shownMesh || !v?.visible) return null;
   const r = renderer.domElement.getBoundingClientRect();
@@ -2744,14 +2772,17 @@ function splatUnder(ev){
   const o = raycaster.ray.origin.clone().applyMatrix4(inv), d = raycaster.ray.direction.clone().transformDirection(inv);
   const { n, f, b } = c, ox = o.x, oy = o.y, oz = o.z, dx = d.x, dy = d.y, dz = d.z, least = .03 / unit;
   const within = c.marked ? 1 - (splat?.facing?.uniforms.outside.value || 0) : 1, near = splat?.facing?.uniforms.near.value;
-  const hid = c.pieces && splat?.facing?.uniforms.hid.value;
+  const hid = c.pieces && splat?.facing?.uniforms.hid.value, gone = erasedSpots(c.id);
   const ts = [], as = [];
   for (let i = 0, k = 0, cb = 24; i < n; i++, k += 8, cb += 32) {
     const x = f[k] - ox, y = f[k + 1] - oy, z = f[k + 2] - oz, t = x * dx + y * dy + z * dz;
     if (t < least) continue;
-    const sx = f[k + 3], sy = f[k + 4], sz = f[k + 5], big = sx > sy ? (sx > sz ? sx : sz) : (sy > sz ? sy : sz);
+    // (no width under a tenth of a millimetre: a fit leaves a flat blob as thin as a hundred millionth of a metre, one in
+    // nine of a room's, and measured in that the ray's distance from its middle is the difference of two numbers of
+    // seventeen figures: such a blob counted in full wherever the ray crossed its plane, however far from the blob)
+    const sx = Math.max(f[k + 3], 1e-4), sy = Math.max(f[k + 4], 1e-4), sz = Math.max(f[k + 5], 1e-4), big = sx > sy ? (sx > sz ? sx : sz) : (sy > sz ? sy : sz);
     const l2 = x * x + y * y + z * z;
-    if (l2 - t * t > 9 * big * big) continue;      // further than three of its widest widths from its middle
+    if (l2 - t * t > reach * big * big) continue;      // further than that many of its widest widths from its middle
     const a8 = b[cb + 3];
     if (hid && (a8 & 3) === 2 && hid[(b[cb] & 3) << 4 | (b[cb + 1] & 3) << 2 | b[cb + 2] & 3]) continue;
     // its own axes: the columns of its turn (w, x, y, z, a byte each)
@@ -2760,6 +2791,15 @@ function splatUnder(ev){
     const a0 = 1 - 2 * (Y * Y + Z * Z), a1 = 2 * (X * Y + W * Z), a2 = 2 * (X * Z - W * Y);
     const b0 = 2 * (X * Y - W * Z), b1 = 1 - 2 * (X * X + Z * Z), b2 = 2 * (Y * Z + W * X);
     const c0 = 2 * (X * Z + W * Y), c1 = 2 * (Y * Z - W * X), c2 = 1 - 2 * (X * X + Y * Y);
+    if (gone.length) {
+      let out = false;
+      for (const s of gone) {
+        const ex = s[0] - f[k], ey = s[1] - f[k + 1], ez = s[2] - f[k + 2], rr = s[3];
+        const e0 = (a0 * ex + a1 * ey + a2 * ez) / (ERASE_WIDTHS * sx + rr), e1 = (b0 * ex + b1 * ey + b2 * ez) / (ERASE_WIDTHS * sy + rr), e2 = (c0 * ex + c1 * ey + c2 * ez) / (ERASE_WIDTHS * sz + rr);
+        if (e0 * e0 + e1 * e1 + e2 * e2 <= 1) { out = true; break; }
+      }
+      if (out) continue;
+    }
     if (c.facing && a8 & 1) {     // seen from one side only: not from behind
       const code = (b[cb] & 3) << 4 | (b[cb + 1] & 3) << 2 | b[cb + 2] & 3, u = ((code >> 3) + .5) / 4 - 1, w = ((code & 7) + .5) / 4 - 1;
       let fx = u, fy = 1 - Math.abs(u) - Math.abs(w), fz = w, edge = -.45;
@@ -2777,19 +2817,25 @@ function splatUnder(ev){
     const ux = (a0 * x + a1 * y + a2 * z) / sx, uy = (b0 * x + b1 * y + b2 * z) / sy, uz = (c0 * x + c1 * y + c2 * z) / sz;
     const wx = (a0 * dx + a1 * dy + a2 * dz) / sx, wy = (b0 * dx + b1 * dy + b2 * dz) / sy, wz = (c0 * dx + c1 * dy + c2 * dz) / sz;
     const uw = ux * wx + uy * wy + uz * wz, ww = wx * wx + wy * wy + wz * wz, m2 = ux * ux + uy * uy + uz * uz - uw * uw / ww;
-    if (m2 > 9) continue;
-    const at = uw / ww;
-    if (at < least) continue;
+    if (m2 > reach) continue;
+    const along = uw / ww;
+    if (along < least) continue;
     const a = a8 / 255 * (c.marked && a8 & 2 ? within : 1) * (near?.y > 0 ? THREE.MathUtils.smoothstep(Math.sqrt(l2), near.x, near.y) : 1) * Math.exp(-m2 / 2);
-    if (a > .02) { ts.push(at); as.push(a); }
+    if (a > .02) { ts.push(along); as.push(a); }
   }
   const order = ts.map((_, j) => j).sort((p, q) => ts[p] - ts[q]);
+  // of all the ray's blobs hide between them, where there's nothing solid behind: a pale patch (a floor seen from outside
+  // the walk, most of its blobs left out) is drawn, and turned about or rubbed out like the rest, down to a tenth hidden
+  let all = 1;
+  for (const a of as) all *= 1 - Math.min(a, .99);
+  if (all > .9) return null;      // air that way
   let through = 1;
   for (const j of order) {
     through *= 1 - Math.min(as[j], .99);
-    if (through < .5) return { point: raycaster.ray.at(ts[j] * unit, new THREE.Vector3()), distance: ts[j] * unit, object: current };
+    if (1 - through >= at * (1 - all) || alone && as[j] >= alone) return { point: raycaster.ray.at(ts[j] * unit, new THREE.Vector3()), distance: ts[j] * unit, object: current,
+      local: new THREE.Vector3(ox + dx * ts[j], oy + dy * ts[j], oz + dz * ts[j]) };
   }
-  return null;      // mostly air that way
+  return null;
 }
 function surfaceUnder(ev, anySide = false, among = null){
   if (!current) return null;
@@ -3108,6 +3154,7 @@ $('#vshare').onclick = () => {
 };
 document.addEventListener('pointerdown', ev => { if (!$('#linkmenu').hidden && !ev.target.closest('#linkmenu')) closeLinkMenu(); });
 renderer.domElement.addEventListener('dblclick', ev => {
+  if (erasing) return;     // each click there rubs a spot out (the second of two isn't counted)
   let hit = surfaceUnder(ev);     // editing faces too: a spot behind a fold of the mesh, looked at through it
   if (!hit) return;
   if (hit.object.userData.terrain && seeThroughOn)      // a mesh behind the ground there: that, and the ground goes see-through
@@ -5700,16 +5747,23 @@ function splatBehind(m, id){
 // What the walk glimpsed beyond its own room (the room through a doorway, a mirror's reflection) is of its outskirts too,
 // and in pieces (splat.py's glimpsed()): a blob of the outskirts with no side says which piece it's of, where its side
 // would be, and the pieces its owner hides (the row's splat_only.pieces, showGlimpsed()) aren't drawn at all (hid).
+// Nor are the blobs its owner rubbed out by hand (applyErased() below): erasedTex has a byte for each blob, by the
+// library's own number for it (its splatIndex, ERASED_W of them a row), over 0 where it's within a spot rubbed out.
 const OUTSIDE_M = [1.2, 2.2], NEAR_M = [[.15, .35], [.3, .8]], OFF_WALK_M = [.4, .9];
 const SPLAT_COV_AT = 'mat3 J;';     // in GaussianSplats3D's vertex shader (0.4.7), once the blob's covariance, Vrk, is known
+const ERASED_W = 4096;
 function splatFacing(m){
   const mat = m?.material;
-  if (!mat?.vertexShader.includes(SPLAT_COV_AT) || !mat.vertexShader.includes(SPLAT_AT)) throw new Error("its walls can't be seen through from behind");
+  if (!mat?.vertexShader.includes(SPLAT_COV_AT) || !mat.vertexShader.includes(SPLAT_AT) || !mat.vertexShader.includes('attribute uint splatIndex;'))
+    throw new Error("its walls can't be seen through from behind");
   Object.assign(mat.uniforms, { eyeLocal: { value: new THREE.Vector3() }, facingOn: { value: 1 }, outside: { value: 0 }, near: { value: new THREE.Vector2() },
-    hid: { value: new Float32Array(64) } });      // 1 for each piece hidden, by its number (16 vec4s)
-  mat.vertexShader = mat.vertexShader.replace('void main', 'uniform vec3 eyeLocal; uniform float facingOn; uniform float outside; uniform vec2 near; uniform vec4 hid[16];\nvoid main')
+    hid: { value: new Float32Array(64) },      // 1 for each piece hidden, by its number (16 vec4s)
+    erasedTex: { value: null }, erasedOn: { value: 0 } });
+  mat.vertexShader = mat.vertexShader.replace('void main', 'uniform vec3 eyeLocal; uniform float facingOn; uniform float outside; uniform vec2 near; uniform vec4 hid[16]; uniform sampler2D erasedTex; uniform float erasedOn;\nvoid main')
     .replace(SPLAT_COV_AT, `
       { uint by = sampledCenterColor.r;      // its colour as stored: red, green, blue and opacity, a byte each from the lowest
+        if (erasedOn > 0.5 && texelFetch(erasedTex, ivec2(int(splatIndex % ${ERASED_W}u), int(splatIndex / ${ERASED_W}u)), 0).r > 0.0) {      // rubbed out by its owner
+          gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
         if (((by >> 24) & 3u) == 2u) {      // of the outskirts with no side: its piece's number where a side's would be
           int piece = int(((by & 3u) << 4) | (((by >> 8) & 3u) << 2) | ((by >> 16) & 3u));
           if (hid[piece >> 2][piece & 3] > 0.5) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; } }
@@ -5756,7 +5810,7 @@ const sceneQuery = m => { const q = [m?.v && `v=${m.v}`, m?.splat_only?.key && `
 // drawn as GaussianSplats3D draws it, whatever the Splat and background settings, with nothing faded or cleared
 async function loadSplat(){
   const id = shownMesh, alone = !!meshesById[id]?.splat_only, want = !!id && splatListed(id) && (alone || splatOn && bgMode === 'scene');
-  if (splat && (!want || splat.id !== id)) { if (splat.viewer) { scene.remove(splat.viewer); splat.viewer.dispose?.(); } splat = splatCloud = null; sceneLoad(''); }
+  if (splat && (!want || splat.id !== id)) { if (splat.viewer) { scene.remove(splat.viewer); splat.viewer.dispose?.(); } splat.erase?.tex.dispose(); splat = splatCloud = null; sceneLoad(''); }
   showSplatTune(); showGlimpsed();
   if (!want || splat) return;
   let done;
@@ -5817,13 +5871,15 @@ function showGlimpsed(){
   const el = $('#splatpieces');
   if (!current) { el.hidden = true; return; }      // not before a mesh is shown, which is also before its id is declared
   const id = shownMesh, m = id && meshesById[id], ps = m?.splat_only?.pieces || [];
-  applyGlimpsed();
-  const on = !!current?.userData.splatAlone && !thumbMode && !cmp && isOwner() && ps.length > 0 && splat?.id === id && !!splat.facing
+  applyGlimpsed(); applyErased();
+  // the owner's, on any splat alone whose blobs can be left out (its pieces, if its walk glimpsed any, and the eraser)
+  const on = !!current?.userData.splatAlone && !thumbMode && !cmp && isOwner() && splat?.id === id && !!splat.facing
     && !document.body.classList.contains('embed');
   el.hidden = !on;
-  if (!on) return;
-  const body = el.querySelector('.body');
-  body.replaceChildren(...ps.map(p => {
+  if (!on) return setErasing(false);
+  $('#piecesgrp').hidden = !ps.length;
+  showErase();
+  el.querySelector('.pieces').replaceChildren(...ps.map(p => {
     const row = document.createElement('span'); row.className = 'piece' + (p.hidden ? ' off' : '');
     row.title = `${p.blobs.toLocaleString()} blobs, ${(p.share * 100).toFixed(1)}% of what's drawn of this splat` + (p.hidden ? ': hidden for everyone' : '');
     const what = document.createElement('span'); what.className = 'what'; what.textContent = `${p.n} · ${(p.share * 100).toFixed(1)}%`;
@@ -5849,7 +5905,8 @@ let glimpsedFolded = false; try { glimpsedFolded = localStorage.getItem('bm_spla
 function foldGlimpsed(){
   $('#splatpieces').classList.toggle('folded', glimpsedFolded);
   $('#splatpiecesfold').setAttribute('aria-expanded', !glimpsedFolded);
-  $('#splatpiecesfold').textContent = `Beyond the room ${glimpsedFolded ? '▸' : '▾'}`;
+  $('#splatpiecesfold').textContent = `Hide parts ${glimpsedFolded ? '▸' : '▾'}`;
+  if (glimpsedFolded) setErasing(false);
   placeSplatTune();
 }
 foldGlimpsed();
@@ -5858,6 +5915,227 @@ $('#splatpiecesfold').addEventListener('click', () => {
   try { localStorage.setItem('bm_splatpieces_fold', glimpsedFolded ? '1' : ''); } catch {}
   foldGlimpsed();
 });
+// ---- what its owner rubs out of a splat alone by hand (the row's splat_only.erased: [[x, y, z, r], ...], balls in the
+// splat's own metres). What's wrong within the walk's own room (a smear across the ceiling, something hanging in the air,
+// a wall nobody looked at) is no piece the fit can tell apart, so with Erase on a click rubs out what's drawn within a
+// ball round what's under the pointer, for everyone shown the splat (POST /api/meshes/<id>/erased; the blobs stay in
+// its file). A click stops at the surface seen, as a double click's does, or at a blob before it that hides a
+// fifth of what's behind by itself (ERASE_ALONE: something hanging in front of a wall is what's clicked at), and the
+// next one goes through what's gone to what was behind. Stopping wherever a share of the ray's blobs was passed, as
+// first built, put the spot in thin air: at 15% of what they hide, over 10 cm ahead of the surface on 18% of 236 rays
+// across the room's views, at 30% on 8%; by a blob hiding a fifth itself, on 3% (Dec 23, 2026).
+// A spot rubs out every blob its ball comes within two of the blob's own widths of (ERASE_WIDTHS: where a blob is
+// still drawn at a seventh of its strength), each of the blob's axes measured in two of its widths and the ball's
+// radius together: a speck middled in the ball, and a smear a metre long that only crosses it. A blob goes whole or
+// not at all, so where blobs are big (a plain wall, a cushion: a dozen blobs within 10 cm) the hole is ragged and a
+// little wider than the ball; on the room's sofa the middles of those taken were 7 cm outside a 10 cm ball at most.
+// By their middles alone, as first built, a click on a big blob rubbed out the specks beside it and left it there
+// (1 blob of that cushion, and nothing seen to change), and the next click stopped at it again (Dec 23, 2026).
+// A fitted surface is no shell but a stack of blobs of its colour, a cushion's 30 cm deep, so a click takes a bite as
+// deep as its ball and what's behind may look the same: over 238 rays of the room's views a 20 cm ball took 89% of what
+// was drawn at the pixel clicked (the median; under a quarter of it on 2%), a 60 cm one all but 0.2%. The ball starts
+// 30 cm wide.
+// Which blobs a spot rubs out is reckoned here, once for each change, and not by the shader for every blob at every
+// frame: the library's own copy of the blobs is read (their middles, widths and turns, in the order it numbers them
+// by: not the file's, as it sorts them into buckets and drops the faintest), each blob's count of the spots that rub
+// it out is kept, and those go to the shader as a texture (splatFacing()'s erasedTex). So 200 spots cost a frame what
+// one does, on a phone too, and a spot looks only at the blobs near it (eraseGrid()).
+const ERASE_ALONE = .2, ERASE_WIDTHS = 2, ERASE_R = [.03, 2], ERASED_MOST = 200;     // as server.py's ERASED_MOST (counted a byte a blob: under 256)
+const ERASE_PICK = .9 * ERASE_WIDTHS ** 2;     // splatUnder()'s reach for a click that rubs out: within the widths its spot takes
+const eraseR = () => +(ERASE_R[0] * Math.pow(ERASE_R[1] / ERASE_R[0], $('#erasesize').value / 100)).toFixed(3);     // the slider, evenly by ratio
+function eraseState(s){     // what's kept of a splat for leaving its rubbed out blobs out: made when first wanted, null if it can't be
+  if (s.erase !== undefined) return s.erase;
+  s.erase = null;
+  try {
+    const n = (s.viewer.splatMesh || s.viewer.viewer?.splatMesh).getSplatCount();
+    const h = Math.max(1, Math.ceil(n / ERASED_W)), cover = new Uint8Array(ERASED_W * h);
+    const tex = new THREE.DataTexture(cover, ERASED_W, h, THREE.RedFormat, THREE.UnsignedByteType);
+    tex.unpackAlignment = 1; tex.needsUpdate = true;
+    s.facing.uniforms.erasedTex.value = tex;
+    s.erase = { n, cover, tex, applied: [], blobs: null };
+  } catch (e) { viewNote(`What was rubbed out of this splat is shown: ${e.message || e}.`); }
+  return s.erase;
+}
+// The library's blobs: {at: their middles, sc: their three widths, ro: their turns (x, y, z, w)}, 40 bytes a blob, and
+// where to look among them for those a spot takes (eraseGrid()). Kept for the owner, who changes the spots; read again
+// at each change for anyone else, for whom they change when the owner changes them somewhere else
+function eraseBlobs(s){
+  const e = s.erase;
+  if (e.blobs) return e.blobs;
+  const at = new Float32Array(e.n * 3), sc = new Float32Array(e.n * 3), ro = new Float32Array(e.n * 4);
+  (s.viewer.splatMesh || s.viewer.viewer?.splatMesh).fillSplatDataArrays(null, sc, ro, at, null, null, false);
+  const blobs = { at, sc, ro, grid: eraseGrid(at, sc, e.n) };
+  if (isOwner()) e.blobs = blobs;
+  return blobs;
+}
+// Blobs by where they are, so that a spot looks at those near it and not at every one: 200 spots took the page 2.7 s of
+// an 844,000 blob room that way, stopped, as a visitor's does when it opens one (0.2 s so). Cells of ERASE_CELL metres
+// over where most blobs are (the furthest hundredth each way count as in its outermost cells), a blob in the cell of
+// its middle (order[start[c]..start[c + 1]]), but for the few whose widths a cell wouldn't hold (wide: looked at for
+// every spot)
+const ERASE_CELL = .25;
+function eraseGrid(at, sc, n){
+  const lo = [0, 0, 0], hi = [0, 0, 0], some = [];
+  for (let a = 0; a < 3; a++) {
+    some.length = 0;
+    for (let i = 0; i < n; i += 97) if (isFinite(at[3 * i + a])) some.push(at[3 * i + a]);
+    some.sort((p, q) => p - q);
+    lo[a] = some[Math.floor(.01 * (some.length - 1))] ?? 0; hi[a] = some[Math.ceil(.99 * (some.length - 1))] ?? 0;
+  }
+  const size = Math.max(ERASE_CELL, ...hi.map((h, a) => (h - lo[a]) / 96)), dims = hi.map((h, a) => Math.max(1, Math.min(96, Math.floor((h - lo[a]) / size) + 1)));
+  const grid = { lo, size, dims, start: null, order: null, wide: null };
+  const cells = dims[0] * dims[1] * dims[2], start = new Uint32Array(cells + 1), of = new Int32Array(n), wide = [];
+  for (let i = 0, k = 0; i < n; i++, k += 3) {
+    const sx = sc[k], sy = sc[k + 1], sz = sc[k + 2];
+    if (!(ERASE_WIDTHS * (sx > sy ? (sx > sz ? sx : sz) : (sy > sz ? sy : sz)) <= size)) { of[i] = -1; wide.push(i); continue; }
+    start[(of[i] = eraseCell(grid, at[k], 0) + dims[0] * (eraseCell(grid, at[k + 1], 1) + dims[1] * eraseCell(grid, at[k + 2], 2))) + 1]++;
+  }
+  for (let c = 0; c < cells; c++) start[c + 1] += start[c];
+  const order = new Uint32Array(n - wide.length), next = start.slice(0, cells);
+  for (let i = 0; i < n; i++) if (of[i] >= 0) order[next[of[i]]++] = i;
+  return Object.assign(grid, { start, order, wide: Uint32Array.from(wide) });
+}
+const eraseCell = (g, v, a) => { const c = Math.floor((v - g.lo[a]) / g.size); return c > 0 ? (c < g.dims[a] ? c : g.dims[a] - 1) : 0; };     // (0 for what's no number)
+function eraseCount(e, blobs, spot, by){     // a spot's blobs counted in (by 1) or out (-1)
+  const { at, sc, ro, grid } = blobs, { cover } = e, [x, y, z, r] = spot, r2 = r * r;
+  const count = i => {
+    const k = 3 * i, dx = x - at[k], dy = y - at[k + 1], dz = z - at[k + 2], d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > r2) {     // not middled within the ball: does the ball come within its widths?
+      const sx = sc[k], sy = sc[k + 1], sz = sc[k + 2], far = ERASE_WIDTHS * (sx > sy ? (sx > sz ? sx : sz) : (sy > sz ? sy : sz)) + r;
+      if (!(d2 <= far * far)) return;
+      const q = 4 * i, ql = Math.hypot(ro[q], ro[q + 1], ro[q + 2], ro[q + 3]) || 1, X = ro[q] / ql, Y = ro[q + 1] / ql, Z = ro[q + 2] / ql, W = ro[q + 3] / ql;     // along its own axes, as splatUnder() has them
+      const ux = ((1 - 2 * (Y * Y + Z * Z)) * dx + 2 * (X * Y + W * Z) * dy + 2 * (X * Z - W * Y) * dz) / (ERASE_WIDTHS * sx + r);
+      const uy = (2 * (X * Y - W * Z) * dx + (1 - 2 * (X * X + Z * Z)) * dy + 2 * (Y * Z + W * X) * dz) / (ERASE_WIDTHS * sy + r);
+      const uz = (2 * (X * Z + W * Y) * dx + 2 * (Y * Z - W * X) * dy + (1 - 2 * (X * X + Y * Y)) * dz) / (ERASE_WIDTHS * sz + r);
+      if (!(ux * ux + uy * uy + uz * uz <= 1)) return;
+    }
+    cover[i] += by;
+  };
+  const { dims, start, order, wide } = grid, reach = r + grid.size;     // a blob in the cells has its widths within one cell's size
+  for (let j = 0; j < wide.length; j++) count(wide[j]);
+  const x0 = eraseCell(grid, x - reach, 0), x1 = eraseCell(grid, x + reach, 0), y0 = eraseCell(grid, y - reach, 1), y1 = eraseCell(grid, y + reach, 1);
+  for (let cz = eraseCell(grid, z - reach, 2), z1 = eraseCell(grid, z + reach, 2); cz <= z1; cz++) for (let cy = y0; cy <= y1; cy++) {
+    const row = dims[0] * (cy + dims[1] * cz);
+    for (let j = start[row + x0], end = start[row + x1 + 1]; j < end; j++) count(order[j]);
+  }
+}
+// The spots of the splat shown, as they are now, given to its shader: only those that changed since they last were are
+// counted again (the first that differs and all after it: one more click is one spot counted in, Undo one counted out)
+function applyErased(){
+  const s = splat, u = s?.facing?.uniforms;
+  if (!u?.erasedOn) return;
+  const spots = erasedSpots(s.id);
+  if (!spots.length && !s.erase) { u.erasedOn.value = 0; return; }
+  const e = eraseState(s);
+  if (!e) return;
+  let keep = 0;
+  while (keep < e.applied.length && keep < spots.length && e.applied[keep].every((v, j) => v === spots[keep][j])) keep++;
+  if (keep === e.applied.length && keep === spots.length) return;
+  let blobs;
+  try { blobs = eraseBlobs(s); } catch (err) { return viewNote(`What was rubbed out of this splat is shown: ${err.message || err}.`); }
+  if (!keep) e.cover.fill(0); else for (const sp of e.applied.slice(keep)) eraseCount(e, blobs, sp, -1);
+  for (const sp of spots.slice(keep)) eraseCount(e, blobs, sp, 1);
+  e.applied = spots.map(sp => [...sp]);
+  e.tex.needsUpdate = true;
+  u.erasedOn.value = spots.length ? 1 : 0;
+  woke();
+}
+// The owner's change to them: shown at once, sent a moment after the last of a run of them, one sending at a time
+let eraseT = null, eraseSending = false;
+function eraseEdit(change){
+  const id = splat?.id;
+  if (!id || id !== shownMesh) return;
+  eraseMine = { id, spots: change(erasedSpots(id).map(sp => [...sp])), dirty: true };
+  applyErased(); showErase(); woke();
+  clearTimeout(eraseT); eraseT = setTimeout(eraseSave, 900);
+}
+async function eraseSave(){
+  clearTimeout(eraseT); eraseT = null;
+  const mine = eraseMine;
+  if (!mine?.dirty) return;
+  if (eraseSending) { eraseT = setTimeout(eraseSave, 300); return; }
+  eraseSending = true; mine.dirty = false;
+  try {
+    const got = await api(`/api/meshes/${mine.id}/erased`, { method: 'POST', json: { spots: mine.spots } });
+    if (meshesById[mine.id]?.splat_only) meshesById[mine.id].splat_only.erased = got.erased;
+  } catch (e) {
+    mine.dirty = eraseMine === mine;     // sent with the next change, or when Erase is next left
+    toast(`What you rubbed out isn't saved yet: ${e.message}`, 8000);
+  } finally { eraseSending = false; }
+}
+// The ball a click would rub out, under a mouse resting on the view, and the last one rubbed out (what Undo shows again)
+let eraseHover = null, eraseLast = null, eraseHoverAt = null, eraseHoverT = null;
+function eraseBall(color, opacity){
+  const b = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), new THREE.MeshBasicMaterial({ color, wireframe: true, transparent: true, opacity, depthTest: false, depthWrite: false }));
+  b.visible = false; b.raycast = () => {}; b.renderOrder = 10;
+  scene.add(b);
+  return b;
+}
+function eraseBallAt(ball, spot){     // spot: [x, y, z, r] in the splat's own metres; none hides it
+  ball.visible = !!spot && erasing && !!splat?.viewer;
+  if (!ball.visible) return;
+  splat.viewer.updateMatrixWorld(true);
+  ball.position.set(spot[0], spot[1], spot[2]).applyMatrix4(splat.viewer.matrixWorld);
+  ball.scale.setScalar(spot[3] * splat.viewer.matrixWorld.getMaxScaleOnAxis());
+}
+function showErase(){
+  const spots = erasedSpots(shownMesh), n = spots.length, wide = 2 * eraseR();
+  // how wide the ball is: fmtLen() says "1 ft" of anything from 6 inches to 18
+  $('#erasesizesaid').textContent = imperial() ? (wide < 3 * FT ? `${Math.round(wide / INCH)} in` : `${(wide / FT).toFixed(1)} ft`) : wide < 1 ? `${Math.round(wide * 100)} cm` : `${wide.toFixed(1)} m`;
+  $('#erasecount').textContent = n ? `${n} rubbed out` : '';
+  $('#eraseundo').disabled = $('#eraseall').disabled = !n;
+  if (erasing || eraseLast) eraseBallAt(eraseLast ||= eraseBall(0x3fb8ff, .35), erasing && n ? spots[n - 1] : null);
+  if (eraseHover && !erasing) eraseHover.visible = false;
+}
+function setErasing(on){
+  on = !!on && !$('#splatpieces').hidden && !glimpsedFolded;
+  if (on === erasing) return;
+  erasing = on;
+  vEl.classList.toggle('erasing', on);
+  $('#erasego').setAttribute('aria-pressed', on);
+  if (on) endTour(); else { clearTimeout(eraseHoverT); eraseHoverAt = null; eraseSave(); }
+  showErase(); woke();
+}
+try { const v = localStorage.getItem('bm_erase_size'); if (v != null && v !== '' && isFinite(+v)) $('#erasesize').value = v; } catch {}
+$('#erasego').onclick = () => setErasing(!erasing);
+$('#eraseundo').onclick = () => eraseEdit(spots => spots.slice(0, -1));
+$('#eraseall').onclick = () => {
+  const n = erasedSpots(shownMesh).length;
+  if (n && confirm(`Show all of what was rubbed out of this splat again (${n} spot${n === 1 ? '' : 's'}), for everyone shown it?`)) eraseEdit(() => []);
+};
+$('#erasesize').addEventListener('input', () => {
+  try { localStorage.setItem('bm_erase_size', $('#erasesize').value); } catch {}
+  showErase();
+  if (erasing && current && splat?.viewer) {     // how big that is: the ball where the pointer last rested, or in the middle of the view
+    const mid = eraseHoverAt || splat.viewer.worldToLocal(controls.target.clone()).toArray();
+    eraseBallAt(eraseHover ||= eraseBall(0xff4fd8, .55), [...mid.slice(0, 3), eraseR()]);
+  }
+  woke();
+});
+renderer.domElement.addEventListener('click', ev => {
+  if (!erasing || ev.detail > 1 || !pressedAt || Math.hypot(ev.clientX - pressedAt[0], ev.clientY - pressedAt[1]) > 5) return;   // not the end of a drag
+  if (!splatCloud || splatCloud.id !== splat?.id) return toast('Its blobs are still being read: try again in a moment.', 3000);
+  const hit = splatUnder(ev, .5, ERASE_PICK, ERASE_ALONE);
+  if (!hit) return toast('Nothing to rub out there: mostly air that way.', 2500);
+  if (erasedSpots(splat.id).length >= ERASED_MOST) return toast(`${ERASED_MOST} spots are the most a splat has: Undo some, or rub out wider ones.`, 6000);
+  eraseEdit(spots => [...spots, [hit.local.x, hit.local.y, hit.local.z, eraseR()].map(v => +v.toFixed(4))]);
+});
+renderer.domElement.addEventListener('pointermove', ev => {
+  if (!erasing || ev.pointerType !== 'mouse') return;
+  clearTimeout(eraseHoverT);
+  if (ev.buttons) { if (eraseHover?.visible) { eraseHover.visible = false; woke(); } return; }     // turning the view
+  const at = { clientX: ev.clientX, clientY: ev.clientY };
+  eraseHoverT = setTimeout(() => {     // once it rests a moment: every blob is looked through for what's under it
+    if (!erasing) return;
+    const hit = splatUnder(at, .5, ERASE_PICK, ERASE_ALONE);
+    eraseHoverAt = hit ? hit.local.toArray() : null;
+    eraseBallAt(eraseHover ||= eraseBall(0xff4fd8, .55), hit && [...eraseHoverAt, eraseR()]);
+    woke();
+  }, 40);
+});
+renderer.domElement.addEventListener('pointerleave', () => { clearTimeout(eraseHoverT); if (eraseHover?.visible) { eraseHover.visible = false; woke(); } });
+addEventListener('keydown', ev => { if (ev.key === 'Escape' && erasing) setErasing(false); });
+addEventListener('pagehide', () => { eraseSave(); });
 document.querySelectorAll('#splatmode button').forEach(b => b.onclick = () => {
   splatOn = b.dataset.splat === '1';
   try { localStorage.setItem('bm_splat', splatOn ? '1' : '0'); } catch {}
@@ -6112,7 +6390,7 @@ async function loadMeshUrl(url, filename, label, id, local = false){
   const passive = () => since !== null && viewChosen > since;
   if (!local) endLocal();
   $('#vold').hidden = true;     // viewMesh() says if it's old
-  endTour(); $('#vwalk').hidden = $('#splatpieces').hidden = true;
+  endTour(); setErasing(false); $('#vwalk').hidden = $('#splatpieces').hidden = true;
   if (document.getElementById('ewalk')) document.getElementById('ewalk').hidden = true;
   flushRating();
   stopDetail();

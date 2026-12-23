@@ -3440,6 +3440,40 @@ tells them apart, and the owner says:
   the mean direction). It put grey holes in the room next door from 30 degrees off the doorway, where it read fine
   before, and changed the mirror little, which only reads right from in front either way.
 
+**Within the room, by hand.** A smear across the ceiling, something hanging in the air, a wall nobody looked at: no
+piece the fit can tell apart. So the owner rubs those out (*Erase*, beside the pieces, in the viewer's *Hide parts*).
+- **A click** rubs out what's drawn within a ball round what's under the pointer: 3 cm to 2 m in radius by a slider,
+  15 cm to start, up to 200 spots a splat. *Undo* shows the last again, *Restore all* everything. A spot is a place
+  and a radius in the splat's own metres (`scene_erased.json`, `POST /api/meshes/<id>/erased` with the whole list), so
+  it holds through fits made again, and it's for everyone shown the splat, those given its link too.
+- **Where a click stops:** at the surface seen, as a double click finds it, or sooner at a blob that hides a fifth of
+  what's behind by itself: what hangs in front of a wall is what's clicked at. The next click goes through what's gone.
+- **Which blobs go:** every blob the ball comes within two of the blob's own widths of. By middles alone, as first
+  built, a click on a cushion rubbed out 1 blob and nothing was seen to change: a plain surface is a dozen big flat
+  blobs, middled anywhere. A blob goes whole or not at all, so where blobs are big the hole is ragged and a little
+  wider than the ball (on the sofa, the middles of those taken were 7 cm outside a 10 cm ball at most).
+- **How much a click changes.** A fitted surface is no shell but a stack of blobs of its colour, a cushion's 30 cm
+  deep. A click takes a bite as deep as its ball, and what's behind may look the same, or be the blur drawn behind the
+  blobs. Over 238 rays of the christmas room's views a 20 cm ball took 89% of what was drawn at the pixel clicked (the
+  median; under a quarter of it on 2%), a 60 cm one all but 0.2%. Where the click stops changed that little.
+- **In the viewer only.** Which blobs are rubbed out is reckoned in the page, once a change, from the library's own
+  copy of the blobs, and given to the shader as a texture with a byte a blob (`erasedTex`): 200 spots cost a frame
+  what one does. The blobs stay in the file, and anyone given the file has them.
+
+**Flat blobs under the pointer.** One in nine of the christmas room's blobs is flat to a hundred millionth of a metre,
+and they're the big ones its walls and cushions are made of. The page finds what's under the pointer by how near a ray
+passes each blob's middle, in the blob's own widths (`splatUnder()`), and in a width that small that's the difference
+of two numbers of seventeen figures: such a blob counted in full wherever the ray crossed its plane, or not at all.
+- **What it cost:** double clicks and zooms to the pointer had landed on those since b34c4a9. Of 154 rays across eight
+  views that land either way, 55 landed over 5 cm from where they do now, 54 of them in front of it (8 of the doorway
+  view's 25 by over 30 cm).
+- **Now** no width counts as under a tenth of a millimetre. Along a ray through the sofa the 15 blobs it counts are
+  97% of what the renderer's own reckoning puts in that pixel (each blob flattened onto the screen), their weights
+  within 0.04 of its.
+- **Pale patches:** a ray also lands where it has passed half of what its blobs hide between them, down to a tenth
+  hidden in all, not only where half is hidden outright. A floor seen from outside the walk, most of its blobs left
+  out, is turned about and rubbed out like the rest: 176 of 200 rays land, 154 without that.
+
 **Behind the blobs.** Where no frame looked there are no blobs: most of a room's ceiling (its 2.6 to 2.8 m held 4% of
 what's drawn, in small well covered blobs: holes, not a layer of junk to cut off), patches of its walls. The page's
 background showed through, white or dark. So a fit also draws all it has from a dozen of its frames' places spread

@@ -11256,8 +11256,9 @@ def splat_only_fields(r: dict) -> None:
     (facing), for the viewer to leave a room's walls out from behind, whether some are marked as its outskirts (far),
     for it to leave those out from outside the walk, whether where its frames were is kept (walk:
     splat.CAMERAS_FILE), for the viewer to follow them and to tell how far outside the walk a view is (splat.fit_walk()),
-    whether it has a backdrop to draw behind its blobs (back: splat.BACK_FILE), and what its walk glimpsed beyond its
-    room, in the pieces its file tells apart, each with whether its owner hides it (pieces: pieces_of())."""
+    whether it has a backdrop to draw behind its blobs (back: splat.BACK_FILE), what its walk glimpsed beyond its
+    room, in the pieces its file tells apart, each with whether its owner hides it (pieces: pieces_of()), and the spots
+    its owner rubbed out of it (erased: erased_of()), whose blobs the viewer leaves out."""
     r.update({k: None for k in MESH_ROW_FIELDS}, uploads=[])
     d = MESHES / r["id"]
     r["texture"] = texture_mode(r["id"], r["source"])
@@ -11268,7 +11269,8 @@ def splat_only_fields(r: dict) -> None:
     r["pano"] = r["scene_has"]["panorama"] and not r["scene_hidden"]["panorama"]
     rec = splat_mod.quality(d)
     r["splat_only"] = {**(rec["subject"] or {}), "psnr": rec["psnr"], "facing": rec["facing"], "far": rec["far"], "view": rec["view"],
-                       "walk": (d / splat_mod.CAMERAS_FILE).is_file(), "back": rec["back"], "pieces": pieces_of(r["id"], rec["pieces"])}
+                       "walk": (d / splat_mod.CAMERAS_FILE).is_file(), "back": rec["back"], "pieces": pieces_of(r["id"], rec["pieces"]),
+                       "erased": erased_of(r["id"])}
     r["v"] = mesh_version(r["id"], r["texture"], r["filename"])
 
 
@@ -17185,6 +17187,56 @@ def hide_piece(mid: str, n: int, hidden: bool) -> list[dict]:
         tmp.write_text(json.dumps(at))
         tmp.replace(d / PIECES_HIDDEN_FILE)
     return pieces_of(mid, pieces)
+
+
+# What's wrong within a splat alone's own room (a smear across its ceiling, a blob hanging in the air, a wall nobody
+# looked at) is no piece its fit can tell apart: its owner rubs those out by hand, spot by spot (the viewer's Erase).
+# In its folder: each spot as a ball, [x, y, z, r] in its own metres, whose blobs the viewer leaves out for everyone
+# shown it. They stay in the splat's file, and the spots stay through fits made again, which put its blobs where they
+# were to within centimetres.
+ERASED_FILE = "scene_erased.json"
+ERASED_MOST = 200           # spots a splat
+ERASED_R = (0.02, 5.0)      # a spot's radius, metres
+_erased_lock = threading.Lock()
+
+
+def _erased_spot(s) -> list[float] | None:
+    """A spot rubbed out as it's kept ([x, y, z, r], rounded to a tenth of a millimetre), or None where s isn't one."""
+    if not (isinstance(s, list) and len(s) == 4 and all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in s)):
+        return None
+    if max(abs(x) for x in s[:3]) > 1e4 or not ERASED_R[0] <= s[3] <= ERASED_R[1]:
+        return None
+    return [round(float(x), 4) for x in s]
+
+
+def erased_of(mid: str) -> list[list[float]]:
+    """The spots its owner rubbed out of a splat alone (ERASED_FILE): [[x, y, z, r], ...] in its own metres, none if
+    there aren't any."""
+    got = _read_json(MESHES / mid / ERASED_FILE)
+    return [s for s in map(_erased_spot, got) if s][:ERASED_MOST] if isinstance(got, list) else []
+
+
+def set_erased(mid: str, spots) -> list[list[float]]:
+    """Say which spots of a splat alone are rubbed out for everyone who's shown it: these, in place of those there
+    were (none: all of it is shown again). Returns erased_of().
+
+    Raises:
+        ValueError: mid isn't a splat alone, or spots isn't a list of at most ERASED_MOST of [x, y, z, r], each a
+            ball of a radius within ERASED_R.
+    """
+    d = MESHES / mid
+    if not is_splat_only((q("SELECT source FROM meshes WHERE id=?", mid, one=True) or {}).get("source")):
+        raise ValueError("only a capture of the scenery alone has spots to rub out")
+    if not isinstance(spots, list) or len(spots) > ERASED_MOST:
+        raise ValueError(f"spots: a list of at most {ERASED_MOST} of [x, y, z, r]")
+    kept = [_erased_spot(s) for s in spots]
+    if not all(kept):
+        raise ValueError(f"each spot is [x, y, z, r] in the splat's own metres, r from {ERASED_R[0]} to {ERASED_R[1]:g}")
+    with _erased_lock:
+        tmp = d / (ERASED_FILE + ".tmp")
+        tmp.write_text(json.dumps(kept))
+        tmp.replace(d / ERASED_FILE)
+    return kept
 
 
 def by_link_meshes() -> dict[str, str]:
@@ -27370,6 +27422,19 @@ class Handler(BaseHTTPRequestHandler):
                 src = (q("SELECT source FROM meshes WHERE id=?", m[1], one=True) or {}).get("source") or ""
                 append_log(src[len(SPLAT_SOURCE):], f"piece {body['n']} of what it glimpsed beyond its room {'hidden' if body['hidden'] else 'shown again'} by its owner")
                 return self.send_json({"pieces": pieces})     # (the kept lists, and its row for those given its link, are made again: forget_lists())
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/erased", p)
+            if m:   # {spots: [[x, y, z, r], ...]}: every spot rubbed out of a capture of the scenery alone, in place of those there were: the site's owner's to say
+                body = self.read_json()
+                if not self.is_owner():
+                    return self.send_json({"error": "only the site's owner may rub parts of it out"}, 403)
+                had = len(erased_of(m[1]))
+                try:
+                    spots = set_erased(m[1], body.get("spots") if isinstance(body, dict) else None)
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                src = (q("SELECT source FROM meshes WHERE id=?", m[1], one=True) or {}).get("source") or ""
+                append_log(src[len(SPLAT_SOURCE):], f"{len(spots)} spot{'s' * (len(spots) != 1)} of it rubbed out by its owner, for {had} before")
+                return self.send_json({"erased": spots})
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/photos-public", p)
             if m:   # {public}: whether anyone may see an upload's photos, kept to its account and editors until they say
                 body = self.read_json()

@@ -2065,6 +2065,7 @@ again with smeared frames counting otherwise, or left out, and lists the latest 
 the scenery alone, from the apps) is in nobody else's lists; its project's card (Jobs > Projects) follows its fit step by step
 (its frames placed, read, then fitted), with the time each has left, as a mesh's steps are; *Share by link* on its card in the Meshes tab lets anyone given its link open it and walk through it,
 on the site or embedded in another page, without its frames or where it was captured, until *Stop sharing by link*. What its walk glimpsed beyond its own room (through a doorway, in a mirror) is listed for its owner in the viewer, *Beyond the room*, each piece with *Look* and *Hide*: hidden is for everyone shown it.
+*Erase*, beside them, is for what's wrong within the room (a smear, something hanging in the air): each click rubs out what's drawn within a ball round what's under the pointer, as wide as its slider says, for everyone shown it, with *Undo* and *Restore all*; the blobs stay in its file.
 Fitting splats is off (`SPLATS=1` turns it on for new meshes, and `python3 cli.py splat <mesh_id>` fits one),
 as it needs CUDA builds of torch and [gsplat](https://github.com/nerfstudio-project/gsplat), and the few photos most meshes are placed from make poor ones: design.md,
 "Scenes around meshes". A splat is learnt from all of a mesh's photos, so it's shown only where the site shows all its textures.
