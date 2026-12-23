@@ -531,6 +531,16 @@ assert shown() == [(1, True), (2, False)]
 assert req(f"/api/meshes/{MID}/pieces", OWNER, {"n": 1, "hidden": False})[0] == 200 and shown() == [(1, False), (2, False)]
 refitted(rec)
 
+# ---- what its log says of who sees a fit: the owner alone, or anyone given its link while it's shared
+for on, says, not_said in ((False, "seen by the owner alone, at", "shared by its link, at"), (True, "shared by its link, at", "seen by the owner alone")):
+    assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": on})[0] == 200
+    log_before = len((server.PROJECTS / PID / "job.log").read_text())
+    fit()
+    (server.PROJECTS / PID / "scenery" / server.SCENERY_ASKED).unlink()
+    said = (server.PROJECTS / PID / "job.log").read_text()[log_before:]
+    assert says in said and not_said not in said, said
+assert req(f"/api/meshes/{MID}/by-link", OWNER, {"on": False})[0] == 200 and server.by_link_meshes() == {}
+
 # ---- one with no frames that can be placed: failed, said so to the app, and not tried again at the next start
 status, made = req("/api/projects", OWNER, {"name": "Nothing", "splat": True})
 BAD = made["id"]

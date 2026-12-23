@@ -17571,7 +17571,8 @@ def _run_splat_only(proj: dict, mid: str | None, failed) -> bool:
             log(f"the fit before this one couldn't be kept ({e})")
         moved = take_made(back, mid, "splat")
         splat_only_mesh(proj, mid)
-        log(f"fitted: {', '.join(moved)}{note_splat_fit(pid, mid, blur)}; seen by the owner alone, at " + (f"{SITE_URL.rstrip('/')}/m/{mid}" if SITE_URL else f"mesh {mid}")
+        log(f"fitted: {', '.join(moved)}{note_splat_fit(pid, mid, blur)}; {'shared by its link' if mid in by_link_meshes() else 'seen by the owner alone'}, at "
+            + (f"{SITE_URL.rstrip('/')}/m/{mid}" if SITE_URL else f"mesh {mid}")
             + (f"; the fit before it is kept {SPLAT_REPLACED_DAYS} days, in its folder's {SPLAT_SET_ASIDE}/{before}" if before else ""))
         (PROJECTS / pid / "scenery" / SCENERY_TRIED).write_text(json.dumps({"mesh": mid, "at": time.time(), "what": f"fitted: {', '.join(moved)}"}))
     finally:
