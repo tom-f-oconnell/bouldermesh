@@ -99,6 +99,9 @@ GPU_INFO_MAX = 4000         # the most kept of what nvidia-smi said of a machine
 DIAG_MAX = 300_000          # the most kept of a machine's diagnostics
 DIAG_PATIENCE = 86400       # an ask for diagnostics lapses after this long unanswered
 SPLAT_GPU_MB = 8000         # fitting a capture's scenery (splat.fit_capture())
+JOB_HOLDS = ("photos", "masks", "mesh", "videos", "more", "scenery", "cache.sqlite", "task.json", "kept", "checkpoint.tar", "scene", "openmvs",
+             "clips")       # what the machines' script lets a job's folder hold (its INPUTS: tests/test_pullwork.py holds the two alike), by
+                            # each file's first folder. A job given anything else dies at once on every machine, so it's refused here
 STATES = ("working", "idle", "held back", "awaiting approval", "offline")
 # whose work a job is, and so which goes first: what the site's owner asked for or started (areas' climbs too), then
 # moderators', then what users added that's been approved, then meshes made again as theirs are old, then what users
@@ -1677,6 +1680,10 @@ class Board:
 
     def _new_job(self, kind: str, files: dict[str, Path], args: dict, label: str, image: str, version: int | None = None,
                  same: dict | None = None, mem_gb: float = 0.0, on: str | None = None, cpu_image: str | None = None) -> Job:
+        refused = sorted(n for n in files if Path(n).is_absolute() or ".." in Path(n).parts or
+                         not Path(n).parts or Path(n).parts[0] not in JOB_HOLDS)
+        if refused:
+            raise ValueError(f"a {kind} job can't be given {refused[0]!r}: the machines' script lets a job hold only {', '.join(JOB_HOLDS)} (pullwork.JOB_HOLDS)")
         jid = secrets.token_hex(6)
         self.files.mkdir(parents=True, exist_ok=True)
         path = self.files / f"{jid}.in.tar"

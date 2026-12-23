@@ -854,6 +854,16 @@ print("remote_job's other jobs OK")
 import meshopts  # noqa: E402
 
 photos_only = {"photos": job / "photos"}
+# a job's files are those the machines' script lets it hold (its INPUTS, by each one's first folder): anything else would
+# die at once on every machine, so the board refuses it (a splat's kept placing, sent by its name alone, did: Dec 23, 2026)
+script_holds = eval(re.search(r"^INPUTS = (\(.*?\))\s*#[^\n]*\nSEND_EVERY", SCRIPT.read_text(), re.S | re.M)[1])   # (a tuple of strings, with comments)
+assert tuple(script_holds) == pullwork.JOB_HOLDS, (script_holds, pullwork.JOB_HOLDS)
+for bad in ("scene-placing.npz", "notes/a.txt", "../photos/a.jpg", "/etc/passwd"):
+    try:
+        board._new_job("splat", {"scenery/a.jpg": photos_only["photos"], bad: photos_only["photos"]}, {}, "bad", image[0])
+        raise SystemExit(f"a job given {bad!r} wasn't refused")
+    except ValueError as e:
+        assert repr(bad) in str(e) and "JOB_HOLDS" in str(e), e
 plain = board._new_job("reconstruct", photos_only, {"internet": True}, "plain", image[0])
 told = board._new_job("reconstruct", photos_only, {"internet": True, "mapper": {"retry_below": 0.6, "more": 2}}, "told", image[0])
 with tarfile.open(plain.input) as t:

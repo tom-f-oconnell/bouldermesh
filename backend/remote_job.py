@@ -11,7 +11,7 @@ gets relevance.json (its report, nothing moved) and cache.sqlite, with what it w
 {diversity, order} too, diversity.json: the viewpoint check (diversity.assess_unique()) of the photos it kept, in order.
 Or fitting a capture's scenery (splat.py fit_capture()): mesh/, photos/ (the capture's photos the mesh placed), masks/,
 scenery/ (its frames) and task.json (splat.capture_task()); out/ gets the splat, its small copy, scene.json and the
-panorama (a capture of the scenery alone: scenery/, task.json and, from a fit before, scene-placing.npz, where its frames
+panorama (a capture of the scenery alone: scenery/, task.json and, from a fit before, kept/scene-placing.npz, where its frames
 were placed then; out/ gets that too when they're placed now). Or packing a mesh's textures tighter (texrepack.py): mesh/ (its mesh.glb and textures) and task.json's {slow};
 out/ gets the new mesh.glb, the textures packed again and texrepack.json. Or making a mesh's copies for viewing
 (glbpack.py): mesh/ (its GLB, the textures whose JPEG copies are wanted, and old copies to look at) and task.json {glb,

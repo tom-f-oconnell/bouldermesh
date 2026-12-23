@@ -905,7 +905,10 @@ CAMERAS_FILE = "scene-cameras.json"     # where a walk's frames were, as fit_wal
 BACK_FILE = "scene-back.webp"           # what's round a walk as a blur: what its viewer draws behind its blobs (backdrop())
 PLACING_FILE = "scene-placing.npz"      # and all that placing them made (walksfm.save()): a later fit of them, given it in its
                                         # job's folder, starts from the same places and points, and is scored by the same frames
-WALK_VERSION = 4        # raised when a capture of the scenery alone would come out otherwise: older ones are fitted again
+PLACING_SENT = f"kept/{PLACING_FILE}"   # where in a job's folder: under kept/, which the machines' script lets a job hold (its
+                                        # INPUTS), as it doesn't the name alone: sent by its name, the first fit given one died
+                                        # at once on every machine (Dec 23, 2026)
+WALK_VERSION = 5        # raised when a capture of the scenery alone would come out otherwise: older ones are fitted again
                         # (3: smeared frames count less, WALK_BLUR; 4: what's beyond its room is in pieces, and it has a backdrop)
 WALK_SIDE = 1600        # its frames are fitted at most this many pixels across
 WALK_STEPS = (7000, 30_000)     # at least and at most: 30 a frame fitted, between them
@@ -953,13 +956,22 @@ OUTSKIRTS = (1.2, 0.9, 0.25)    # a walk that has this share (the second) of its
                         # under this share (the third) of the frames that saw the median blob saw (its corners, and what a
                         # frame or two caught in passing), are marked in the file (write()'s far) for the viewer to leave out
                         # from outside the walk, where they're a litter of dark smears round the room
+LOOSE = (0.3, 2.5)      # and so are (of its outskirts) the blobs loosely held along the lines they were seen by (coverage()): by
+                        # over this many cm a pixel, and over this many times what the median blob not of the outskirts already
+                        # is, so that a walk of few frames, all of whose blobs are loose, keeps most of them. Seen from a narrow
+                        # spread of places (a median 17 degrees for the rest's 42), they're big and could be anywhere along
+                        # those lines: from within the walk a plain wall filled in, from outside the smears round the room. A
+                        # room's were 9% of its blobs and 48% of what's drawn (Dec 23, 2026); its needles and its biggest
+                        # blobs are mostly among them (59% and 84% by what they draw), and the rest of those are its table
+                        # edges and picture frames, so shape is no rule of its own
 ROOM = (0.5, 0.2, 0.1, 3, 0.6, 0.2, 0.5)    # a closed-in walk's own room, on the plan (room()): where its blobs are well covered
                         # (their depth held to under the first, in cm a pixel: coverage(); and over the second opaque: this
                         # many, the fourth, or more of them in a cell this wide, the third, in m) and where its frames were
                         # taken (within the last, in m), with gaps up to twice the fifth closed and what that encloses filled
                         # in, grown by the sixth. A room's blobs are held 10 times tighter than what it glimpsed through a
                         # doorway or in a mirror (a median 0.12 cm a pixel for 1.8 to 3.8, Dec 23, 2026); a blob's own
-                        # coverage is no rule to hide it by, though: that holes plain walls, which few frames looked at
+                        # coverage is no rule to hide it by from within the walk, though: that holes plain walls, which few
+                        # frames looked at (from outside it is one: LOOSE)
 PIECE = (0.25, 0.05, 0.4, 50, 500, 0.0005, 63)      # what's beyond that room, in pieces (glimpsed()): its blobs over the second
                         # opaque, joined where they're within a cell this wide (the first, in m) of each other. A piece counts
                         # when a quarter of it is this far (the third, in m) or more beyond the room's edge: less is the
@@ -996,15 +1008,16 @@ def _ago(seconds: float) -> str:
 def walk_placing(job: Path, views: list[dict], out_dir: Path, log: Log = print) -> tuple[dict, bool]:
     """Where a walk's frames are, for fit_walk(): (what walksfm.place() makes of them, whether it's a fit before's).
 
-    With a PLACING_FILE in the job's folder that's of these very frames (walksfm.load()), that: they aren't placed
-    again. Else they're placed now, and the placing is kept in out_dir as PLACING_FILE, to go back with what's fitted.
+    With a placing in the job's folder (PLACING_SENT; or by its name alone, as a trial by hand has it) that's of these
+    very frames (walksfm.load()), that: they aren't placed again. Else they're placed now, and the placing is kept in
+    out_dir as PLACING_FILE, to go back with what's fitted.
 
     Raises:
         Unplaced: they couldn't be placed by their features.
     """
     import walksfm
-    kept = job / PLACING_FILE
-    if kept.is_file():
+    kept = next((p for p in (job / PLACING_SENT, job / PLACING_FILE) if p.is_file()), None)
+    if kept:
         try:
             placed = walksfm.load(kept, views)
             log(f"splat: its frames are fitted from where they were placed {_ago(time.time() - placed['made'])} ago ({len(placed['placed'])} of "
@@ -1199,6 +1212,15 @@ def coverage(seen, dirs, near, focal: float):
     import numpy as np
     spread = np.sqrt(np.clip(2 * (1 - np.linalg.norm(dirs, axis=1) / np.maximum(seen, 1)), 0, None))
     return np.where(np.asarray(seen) > 0, 100 * np.asarray(near, np.float64) / focal / np.maximum(spread, 1e-3), np.inf)
+
+
+def loosely_held(slack, far, how: tuple = LOOSE):
+    """Which blobs are loosely held (LOOSE): their coverage() over LOOSE's first, and over its second times the median of
+    the blobs that aren't of the outskirts already (far). Numpy arrays; a blob no frame saw (inf) is."""
+    import numpy as np
+    slack, far = np.asarray(slack, np.float64), np.asarray(far, bool)
+    held = slack[~far & np.isfinite(slack)]
+    return slack > max(how[0], how[1] * (float(np.median(held)) if len(held) else 0.0))
 
 
 def room(plan, good, walked, how: tuple = ROOM):
@@ -1497,7 +1519,8 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
 
     What a closed-in walk glimpsed beyond its own room (through a doorway, in a mirror) is found in pieces
     (walk_pieces()): all of it marked as its outskirts, and the bigger pieces told apart in the file (write()'s piece)
-    and listed in the record's "pieces", for its owner to hide the ones not worth showing. And where no frame looked
+    and listed in the record's "pieces", for its owner to hide the ones not worth showing. Its loosely held blobs are of
+    its outskirts as well (loosely_held()): what fills in a plain wall from within is a smear from outside. And where no frame looked
     there are no blobs, so it leaves a blur of what's round the walk for the viewer to draw behind them (backdrop(),
     BACK_FILE; the record's "back").
 
@@ -1695,14 +1718,19 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
         facing, far = facing[order].clone(), far[order].clone()         # of the blobs kept, as the rest is from here on
         # and what it glimpsed beyond its own room, in pieces (glimpsed()): all of it its outskirts, and the pieces big
         # enough told apart in the file, each with where a view of it starts: the frame that saw the most of it
-        piece, pieces = torch.zeros(len(order), dtype=torch.long, device=dev), []
+        piece, pieces, loose = torch.zeros(len(order), dtype=torch.long, device=dev), [], 0
         if closed:
+            # its loosely held blobs are of its outskirts too (LOOSE): the smears round a room seen from outside
+            slack = coverage(seen[order].cpu().numpy(), dirs[order].cpu().numpy(), near[order].cpu().numpy(), float(K[0, 0]))
+            more = torch.from_numpy(loosely_held(slack, far.cpu().numpy())).to(dev) & ~far
+            loose = int(more.sum())
+            far |= more
             label, pieces = walk_pieces(means[order], scales[order], opacity[order], (seen[order], dirs[order], near[order]), cams, vms[train], K, (W, H))
             far |= label > 0
             piece = torch.where(label <= len(pieces), label, torch.zeros_like(label))
             facing[piece > 0] = -1      # where its side would be kept, a piece's blob says which piece
         args = [x[order].cpu().numpy() for x in (means, scales, quats, colors, opacity)] + [facing.cpu().numpy(), far.cpu().numpy()]
-        of_piece = piece.cpu().numpy() if pieces else None
+        of_piece = piece.cpu().numpy() if closed else None     # (where there are outskirts: none of them a piece, too)
         # scored on the frames held back, as the file's blobs draw them from where each was taken (one-sided blobs left
         # out from behind and those right by the view faded, as the viewer has them), each in its own light: the colours drawn are fitted to the frame's as
         # a whole (as the fit learns each of its frames' "looks"), in one go. They aren't lined up first as score_held()
@@ -1749,7 +1777,7 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
               "split": split_n,      # blobs split in two after the settle, where detail was missing (REFILL)
               "small": min(len(order), WALK_SMALL), "size": [W, H], "sources": "capture", "ties": task.get("ties"), "frames": task.get("frames"),
               "splat_only": True, "subject": task.get("subject"), "spell": task.get("spell"), "level": task.get("level"), "blinks": task.get("blinks"),
-              "facing": {"one_sided": int((args[5] >= 0).sum()), "far": int(args[6].sum())}, "view": view_,
+              "facing": {"one_sided": int((args[5] >= 0).sum()), "far": int(args[6].sum()), "loose": loose}, "view": view_,
               # what it glimpsed beyond its room, the pieces the file tells apart ({n, blobs, share: of all that's drawn,
               # middle, box, eye: where a view of it starts}), and its backdrop (backdrop()'s, or None)
               "pieces": pieces, "back": back,
@@ -1774,7 +1802,7 @@ def fit_walk(job: Path, task: dict, out_dir: Path, log: Log = print, steps: int 
     log(f"splat: {record['splats']} blobs kept of {total}" + (f" and the {split_n} split from them since" if split_n else "")
         + f" ({left['unseen']} seen by under {MIN_VIEWS} frames, {left['faint']} faint, {left['by_camera']} by a camera, "
         f"{left['huge']} huge, {left['specks']} specks in the air), {record['facing']['one_sided']} of them only seen from one side, "
-        f"{record['facing']['far']} of its outskirts" + (f", {sum(p['blobs'] for p in pieces)} of those in {len(pieces)} "
+        f"{record['facing']['far']} of its outskirts" + (f", {loose} of those loosely held" if loose else "") + (f", {sum(p['blobs'] for p in pieces)} in {len(pieces)} "
         f"piece{'s' if len(pieces) != 1 else ''} beyond its room ({', '.join(str(p['blobs']) for p in pieces)})" if pieces else "")
         + f"; in {record['seconds']} s")
     return record
@@ -1988,7 +2016,7 @@ def write(path: Path, means, scales, quats, colors, opacity, facing=None, far=No
     of 255 opaque, so that no viewer drops it as invisible (the page's drops those under 5). read_facing() reads it back.
 
     far: for each blob, whether it's of the walk's outskirts (OUTSKIRTS: far from where any frame was taken, or seen by
-    few), in opacity's next bit (so with far given every blob's opacity gives up its two lowest bits, and is at least 8
+    few; LOOSE: or loosely held; and what's beyond its room), in opacity's next bit (so with far given every blob's opacity gives up its two lowest bits, and is at least 8
     of 255). read_far() reads it back.
 
     piece: for each blob 0, or the number (1 to 63) of the piece of what the walk glimpsed beyond its room that it's of

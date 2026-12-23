@@ -17080,6 +17080,7 @@ SCENERY_TRIED = "TRIED"         # and once it's been fitted, or found unfit, for
 SCENERY_ASKED = "ASKED"         # a fit asked for on the admin page, for which mesh, how soon, with how smeared frames count and whether its frames are placed again, until it's done (kept over a restart)
 SPLAT_FITS = DATA / "splat-fits.jsonl"      # each splat fitted from a capture: its mesh, how it scored and how smeared frames counted (note_splat_fit())
 SCENERY_VERSION = 27            # the oldest machines' script that fits it (remote_job.py --task splat): 18 to 26 refused its frames
+SCENERY_KEPT_VERSION = 29       # and that takes a fit before's placing with it, under the job's kept/ (splat.PLACING_SENT)
 SCENERY_WAIT = 1800             # seconds before trying again, when no machine with a GPU could take it
 SCENERY_START = 900             # but a minute, for this long after this server started (scenery_again_in())
 _sceneries: "queue.PriorityQueue[tuple[int, int, str]]" = queue.PriorityQueue()     # (0 if asked for at once, else 1, order, pid)
@@ -17547,12 +17548,13 @@ def _run_splat_only(proj: dict, mid: str | None, failed) -> bool:
     # where the fit before had its frames goes with it, for this one to be of the same places: placing them again is a
     # third of the time, and moves the score as much as the settings do. Not when asked to place them again
     kept = MESHES / mid / splat_mod.PLACING_FILE if mid else None
+    version = SCENERY_VERSION
     if kept and kept.is_file() and not (asked and scenery_place(pid)):
-        files[splat_mod.PLACING_FILE] = kept
+        files[splat_mod.PLACING_SENT], version = kept, SCENERY_KEPT_VERSION
     try:
         with pullwork.priority(asked[1] if asked and asked[1] is not None else contribution_prio(proj)):     # the owner's, waiting to see it
-            _, back = MACHINES.task("splat", files, task, pid, log, version=SCENERY_VERSION,
-                                    same=machine_identity("splat", files, task, SCENERY_VERSION))
+            _, back = MACHINES.task("splat", files, task, pid, log, version=version,
+                                    same=machine_identity("splat", files, task, version))
     except compute.ComputeUnavailable as e:
         log(f"waiting for a machine with a GPU: {e}")
         return True

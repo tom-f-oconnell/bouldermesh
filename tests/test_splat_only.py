@@ -183,12 +183,15 @@ PLACED_AT = [None]      # when the placing the mesh keeps was made
 
 
 def machine(kind, files, args, label, log, **kw):
+    # (a file the machines' script wouldn't let a job hold would die at once on every one of them: the board refuses it)
+    assert all(name.split("/")[0] in server.pullwork.JOB_HOLDS for name in files), sorted(n for n in files if not n.startswith("scenery/"))
+    assert kw["version"] == (server.SCENERY_KEPT_VERSION if splat.PLACING_SENT in files else server.SCENERY_VERSION), kw["version"]
     asked.update(kind=kind, files=sorted(files), label=label, box=args["box"])
     (back / "out").mkdir(parents=True, exist_ok=True)
     (back / "out" / splat.FILE).write_bytes(b"\0" * 320)
     more = dict(RECORD_MORE)
     if "at" in (more.get("placed") or {}):       # as fit_walk() does: placed again only where no placing came with the job
-        given_placing = files.get(splat.PLACING_FILE)
+        given_placing = files.get(splat.PLACING_SENT)
         more["placed"] = {**more["placed"], "reused": given_placing is not None, **({"at": PLACED_AT[0]} if given_placing else {})}
         if given_placing is None:
             PLACED_AT[0] = more["placed"]["at"]
@@ -323,7 +326,7 @@ def fit(**body):
 
 assert "placed again" not in fit()
 placing = server.MESHES / MID / splat.PLACING_FILE
-assert splat.PLACING_FILE not in asked["files"] and "placing" not in asked, "none kept yet: placed for this fit"
+assert splat.PLACING_SENT not in asked["files"] and "placing" not in asked, "none kept yet: placed for this fit"
 assert placing.read_bytes() == b"placed at 1798000000.5" and server.splat_fits()[0]["placing"] == {"at": 1798000000.5, "reused": False}
 assert "its frames placed for it" in (server.PROJECTS / PID / "job.log").read_text()[log_before:]
 assert server.splat_fits()[0]["mean"] == 21.38 and "each" not in server.splat_fits()[0] and "vs" not in server.splat_fits()[0], "the fit before it said nothing of each frame"
@@ -333,7 +336,8 @@ RECORD_MORE["placed"] = {"placed": 8, "at": 1798000999.0}       # what a placing
 RECORD_MORE["quality"] = {"psnr": 21.6, "mean": 21.58, "held": 12, "each": {k: x + (0.1 if n % 2 else 0.3) for n, (k, x) in enumerate(EACH.items())}}
 log_before = len((server.PROJECTS / PID / "job.log").read_text())
 assert "placed again" not in fit(blur={"least": 1.0})
-assert splat.PLACING_FILE in asked["files"] and asked["placing"] == (placing, b"placed at 1798000000.5"), asked
+assert splat.PLACING_SENT in asked["files"] and asked["placing"] == (placing, b"placed at 1798000000.5"), asked
+assert splat.PLACING_FILE not in asked["files"], "by its name alone the machines refuse the job: it goes under kept/"
 assert placing.read_bytes() == b"placed at 1798000000.5", "as it was: nothing came back in its place"
 assert server.splat_fits()[0]["placing"] == {"at": 1798000000.5, "reused": True} and server.splat_fits()[0]["asked"] == {"least": 1.0}
 # scored by the same frames as the fit before, of the same places: how much better it drew them, frame for frame
@@ -357,7 +361,7 @@ server._scenery_busy.clear()
 assert server.sceneries_left() == 1 and server._sceneries.get()[2] == PID and server.scenery_place(PID), "kept over the restart"
 asked.clear()
 assert server.run_scenery(PID) is False
-assert splat.PLACING_FILE not in asked["files"] and "placing" not in asked, asked
+assert splat.PLACING_SENT not in asked["files"] and "placing" not in asked, asked
 assert placing.read_bytes() == b"placed at 1798000999.0" and server.splat_fits()[0]["placing"] == {"at": 1798000999.0, "reused": False}
 assert server.splat_fits()[0]["vs"] == {"mean": 0.0, "se": 0.0, "frames": 12, "same_places": False}, "against the fit before still, but not of the same places"
 (server.PROJECTS / PID / "scenery" / server.SCENERY_ASKED).unlink()

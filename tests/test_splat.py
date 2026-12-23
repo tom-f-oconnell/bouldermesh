@@ -534,6 +534,17 @@ assert told["pieces"] == [piece] and told["back"] is False, told
 assert splat.quality(out)["back"] is True
 (out / "scene.json").write_text(json.dumps({"facing": {"one_sided": 3, "far": 2}, "pieces": None, "back": None}))
 assert splat.quality(out)["pieces"] == [] and splat.quality(out)["back"] is False and splat.quality(out / "nowhere")["pieces"] == []
+# loosely held blobs: those over LOOSE's first in cm a pixel, and over its second times the median of the rest that
+# aren't of the outskirts already; so where every blob is loose (a walk of few frames) most of them are kept
+slack_ = np.array([0.1, 0.1, 0.11, 0.12, 0.12, 0.29, 0.31, 2.0, np.inf, 5.0])
+far_ = np.array([False] * 9 + [True])
+assert splat.loosely_held(slack_, far_).tolist() == [False] * 6 + [True] * 4, "the median 0.12: over 0.3"
+assert splat.loosely_held(slack_ * 4, far_).tolist() == [False] * 6 + [True] * 4, "the median 0.48: over 1.2, of 1.16 and 1.24"
+assert splat.loosely_held(slack_ * 8, far_).tolist() == [False] * 6 + [True] * 4 and splat.loosely_held(slack_ * 8, far_, (0.3, 4.0)).tolist() == [False] * 7 + [True] * 3
+far_[:5] = True      # the median is of those not of the outskirts already
+assert splat.loosely_held(slack_, far_).tolist() == [False] * 7 + [True] * 3, "of 0.29, 0.31, 2.0: over 0.775"
+assert splat.loosely_held(np.array([np.inf, np.inf]), np.array([False, False])).tolist() == [True, True]
+assert splat.loosely_held(np.zeros(0), np.zeros(0, bool)).tolist() == []
 print("a walk's room, the pieces beyond it and their numbers in the file OK")
 
 # specks: small, with next to nothing round them
@@ -569,7 +580,8 @@ walksfm.place = placing
 try:
     first, reused = splat.walk_placing(job, wviews, out, said.append)
     assert not reused and calls == [(job / "scenery", [v["name"] for v in wviews])] and (out / splat.PLACING_FILE).is_file(), (reused, calls)
-    shutil.copy(out / splat.PLACING_FILE, job / splat.PLACING_FILE)       # as the server sends it with the next fit of them
+    (job / splat.PLACING_SENT).parent.mkdir()
+    shutil.copy(out / splat.PLACING_FILE, job / splat.PLACING_SENT)       # as the server sends it with the next fit of them
     out2 = out.parent / "out2"
     again, reused = splat.walk_placing(job, wviews, out2, said.append)
     assert reused and len(calls) == 1 and not out2.exists(), "not placed again, and nothing to send back"
@@ -579,7 +591,7 @@ try:
     fewer, reused = splat.walk_placing(job, wviews[:-1], out2, said.append)     # a frame fewer to fit (left out by a rule since): placed afresh
     assert not reused and len(calls) == 2 and "isn't used (it's of other frames (6 then, 5 now))" in said[-1], said
     assert walksfm.load(out2 / splat.PLACING_FILE, wviews[:-1])["made"] == fewer["made"] == 1798000002.0
-    (job / splat.PLACING_FILE).write_bytes(b"cut short")
+    (job / splat.PLACING_SENT).write_bytes(b"cut short")
     _, reused = splat.walk_placing(job, wviews, out2, said.append)
     assert not reused and len(calls) == 3 and "can't be read" in said[-1], said
 

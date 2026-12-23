@@ -3368,6 +3368,17 @@ view leaves the walk: by how far it is from the nearest frame's place, over 1.2 
 the walk they're all drawn. Only where nine in ten of the blobs are within that 1.2 m, as a room's are: a walk outdoors
 has no outskirts, and is drawn whole from anywhere.
 
+**Loosely held blobs** are of the outskirts too (`splat.LOOSE`, `loosely_held()`). A blob the frames saw from a narrow
+spread of places could be anywhere along those lines, and the fit makes such blobs big: from within the walk they fill
+in a plain wall or a floor, and from outside they're the tan smears round the room and through it. How loosely a blob
+is held is how much it would move for a pixel's error in a frame (`coverage()`: what a pixel spans at the nearest frame
+that saw it, over the spread of the directions it was seen from): the room's blobs a median 0.12 cm, and those over 0.3
+(and over 2.5 times the median, so that a walk of few frames keeps most of its blobs) are left out from outside. In the
+room that's 9% of its blobs, seen from over a median 17 degrees for the rest's 42, and 48% of what's drawn: from above,
+its furniture, rug and tree are left, with gaps where plain floor and wall were (Dec 23, 2026).
+- **Tried and dropped:** leaving out blobs by their shape instead (needles 4 times as long as wide, anything over 15
+  cm). From outside it changed little, and the needles that aren't loosely held are table edges and picture frames.
+
 **Beyond the room, piece by piece.** What a walk glimpsed through a doorway is a room seen from one side, and what it
 saw in a mirror is the room behind the wall: worth looking at from within the walk or a mess, and nothing measured
 says which. Coverage doesn't: the room next door was seen by 22 frames over 7 degrees, the mirror's reflection by 14
@@ -3375,8 +3386,8 @@ over 6, the walk's own room by 57 over 39 (Dec 23, 2026), and a rule that hid th
 tells them apart, and the owner says:
 - **The room** (`splat.room()`) is where blobs are well covered on the plan (their depth held to under half a
   centimetre a pixel: `coverage()`) and where frames were taken, with gaps of up to 1.2 m closed (doorways), what that
-  encloses filled in, and the piece the walk is in kept. A blob's own coverage is no rule to hide it by: that leaves
-  ragged holes in plain walls, which few frames looked at.
+  encloses filled in, and the piece the walk is in kept. A blob's own coverage is no rule to hide it by from within the
+  walk: that leaves ragged holes in plain walls, which few frames looked at.
 - **The pieces** (`glimpsed()`) are what's beyond it, joined where blobs are within 0.25 m of each other. One whose
   blobs are mostly within 0.4 m of the room's edge is the room's own wall, where the edge fell short. All of them are
   outskirts (not drawn from outside the walk); those of 50 blobs and of 500 or 0.05% of what's drawn are numbered in
@@ -3425,6 +3436,10 @@ lens and the points they share: `walksfm.save()`, 4 MB for the room's) comes bac
 the mesh's folder (`scene-placing.npz`, served to nobody) and goes with the next fit's job, which uses it where it's of
 the very frames it's given, as they'd be placed now (`walksfm.load()`, `walksfm.VERSION`), and places them itself
 where it isn't.
+- **It goes under the job's `kept/`** (`splat.PLACING_SENT`). Sent by its name alone, the first fit given one died at
+  once on every machine: their script lets a job's folder hold only what it lists (its `INPUTS`), and the tests' stand-in
+  for a machine didn't ask. The board now refuses a job any file the script wouldn't take (`pullwork.JOB_HOLDS`, held to
+  the script's list by a test), so the next one fails here, in a test, and not on the machines (Dec 23, 2026).
 - **Why:** two placings of the room's walk had its frames a median 0.9 mm apart, one in twenty over a centimetre and
   one 41 cm, and each placed one frame the other didn't. Which frames are held back is counted through those placed
   (every 8th sharp one), so that one frame changed 26 of the 69, and the two fits, alike in everything else, drew the
