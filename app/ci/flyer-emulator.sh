@@ -22,7 +22,8 @@ adb install -r "$APK" || end 1 "it doesn't install"
 adb logcat -c
 adb shell settings put secure immersive_mode_confirmations confirmed     # else Android explains full screen over the app
 adb shell am start -W -n $ID/.MainActivity; sleep 4; picture 1-open
-tap "Flights" || end 1 "the app didn't open"
+for i in $(seq 10); do tap "Flights" && break; sleep 3; done     # an emulator just started can be slow to draw it
+[ "$i" -lt 10 ] || end 1 "the app didn't open"
 sleep 1; tap "(Plan flights|PLAN FLIGHTS)" || end 1 "the flights didn't show"
 sleep 15; picture 2-planner
 pid=$(adb shell pidof $ID); [ -n "$pid" ] || end 1 "the app died opening the planner"
