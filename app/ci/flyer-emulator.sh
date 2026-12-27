@@ -20,6 +20,7 @@ end() {
 }
 adb install -r "$APK" || end 1 "it doesn't install"
 adb logcat -c
+adb shell settings put secure immersive_mode_confirmations confirmed     # else Android explains full screen over the app
 adb shell am start -W -n $ID/.MainActivity; sleep 4; picture 1-open
 tap "Flights" || end 1 "the app didn't open"
 sleep 1; tap "(Plan flights|PLAN FLIGHTS)" || end 1 "the flights didn't show"

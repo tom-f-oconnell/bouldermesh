@@ -117,9 +117,9 @@ class MainActivity : Activity() {
             addView(practice, match, match)
             addView(column(button("Flights") { pick() } to 1f, practiceButton to 1f, button("Distance from rock") { askDistance() } to 1f,
                 button("Find the drone") { find() } to 1f, button("Fly for real…") { askReal() } to 1f),
-                FrameLayout.LayoutParams(dp(130), match).apply { topMargin = dp(56); bottomMargin = dp(48) })
+                FrameLayout.LayoutParams(dp(130), match).apply { topMargin = dp(56); bottomMargin = dp(4) })
             addView(status, FrameLayout.LayoutParams(match, wrap, Gravity.TOP))
-            addView(said, FrameLayout.LayoutParams(match, wrap, Gravity.BOTTOM))
+            addView(said, FrameLayout.LayoutParams(match, wrap, Gravity.BOTTOM).apply { marginStart = dp(134) })
         }
         // Stop: always there, always the biggest
         val right = column(button("STOP", Color.rgb(200, 0, 0), 30) { stopPressed() } to 3f,
