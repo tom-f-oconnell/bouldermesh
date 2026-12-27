@@ -183,7 +183,29 @@ jobs:
           BM_FLYER: "1"
           BM_DJI_KEY: ${{ secrets.DJI_KEY }}
           BM_VERSION_CODE: ${{ github.run_number }}
-        run: ci/gradle-retry.sh --no-daemon :flyer:testDebugUnitTest :flyer:assembleDebug
+          SIGNING_KEYSTORE: ${{ secrets.ANDROID_SIGNING_KEYSTORE }}
+          BM_SIGNING_PASSWORD: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
+        run: |
+          if [ -n "$SIGNING_KEYSTORE" ]; then
+            printf %s "$SIGNING_KEYSTORE" | base64 -d > "$RUNNER_TEMP/signing.p12"
+            export BM_SIGNING_KEYSTORE="$RUNNER_TEMP/signing.p12"
+          fi
+          ci/gradle-retry.sh --no-daemon :flyer:testDebugUnitTest :flyer:assembleDebug
+          rm -f "$RUNNER_TEMP/signing.p12"
+      - name: What's in it (whether it has DJI's key, never the key itself)
+        working-directory: app/flyer/build/outputs/apk/debug
+        env:
+          BM_DJI_KEY: ${{ secrets.DJI_KEY }}
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/aapt2" dump badging flyer-debug.apk | grep -E "^package|dkVersion|native-code"
+          "$tools/apksigner" verify --print-certs flyer-debug.apk | grep -E "DN|SHA-256"
+          "$tools/aapt2" dump xmltree --file AndroidManifest.xml flyer-debug.apk > manifest.txt
+          if [ -z "$BM_DJI_KEY" ]; then echo "::notice::No DJI_KEY secret: this build only says how to get one"
+          elif grep -qF "$BM_DJI_KEY" manifest.txt; then echo "DJI key: in the app, ${#BM_DJI_KEY} characters"
+          else echo "::error::The DJI key didn't reach the app"; exit 1; fi
+          rm manifest.txt
+          unzip -l flyer-debug.apk | grep -E "yolox|lib/arm64-v8a/(libonnxruntime|libdjivideo|libDexHelper)" || true
       - name: Keep the APK
         uses: actions/upload-artifact@v7
         with: { name: "flyer-debug-${{ github.sha }}", path: app/flyer/build/outputs/apk/debug/flyer-debug.apk, retention-days: 30 }

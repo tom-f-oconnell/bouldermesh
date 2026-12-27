@@ -15,6 +15,11 @@ val djiKey: String = (rootProject.file("local.properties").takeIf { it.isFile }
     ?.let { f -> Properties().apply { f.inputStream().use { load(it) } }.getProperty("dji.key") }
     ?: System.getenv("BM_DJI_KEY") ?: "").trim()
 
+// signed with the apps' one key where it's given, so that each build installs over the last (android/build.gradle.kts)
+val signingKeystore = System.getenv("BM_SIGNING_KEYSTORE")?.takeIf { it.isNotBlank() && file(it).isFile }
+val signingPassword = System.getenv("BM_SIGNING_PASSWORD")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("BM_SIGNING_PASSWORD_FILE")?.let { file(it).takeIf { f -> f.isFile }?.readText()?.trim() }
+
 android {
     namespace = "sh.boulderme.flyer"
     compileSdk = 35
@@ -30,6 +35,13 @@ android {
         buildConfigField("boolean", "DJI_KEY_SET", "${djiKey.isNotEmpty()}")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }    // DJI's x86 libraries left out: no emulator has a drone
     }
+    signingConfigs {
+        if (signingKeystore != null && signingPassword != null) create("shared") {
+            storeFile = file(signingKeystore); storePassword = signingPassword
+            keyAlias = "bouldermesh"; keyPassword = signingPassword
+        }
+    }
+    buildTypes.getByName("debug") { signingConfigs.findByName("shared")?.let { signingConfig = it } }
     buildTypes { release { isMinifyEnabled = false } }      // DJI's packed classes don't survive shrinking without its rules
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
