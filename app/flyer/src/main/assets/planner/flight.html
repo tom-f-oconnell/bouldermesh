@@ -83,17 +83,12 @@
 <div id="msg" class="bar" role="status" hidden></div>
 
 <main id="list" hidden>
-  <p>Plan a drone flight from one photo of a rock face: mark what to cover, check the plan, and approve it.
-    Nothing flies from this page: an approved plan is what the flying app follows.</p>
+  <p>Plan a drone flight from one photo of a rock face: mark what to cover, check the plan, and approve it. It all stays on
+    this phone and needs no signal. Nothing flies from this page.</p>
   <div class="card"><h2>Your flights</h2><div id="flights" class="mute">Loading…</div></div>
   <div class="card"><h2>New flight from a photo</h2>
-    <div id="drop"><label>Choose a photo of the wall <input type="file" id="file" accept="image/*"></label>
-      <div class="mute">or drop one here, or paste one</div></div>
+    <div id="drop"><label>Take or choose a photo of the wall <input type="file" id="file" accept="image/*"></label></div>
     <div id="upmsg" role="status" class="mute"></div></div>
-  <div class="card"><h2>New flight from a mesh</h2>
-    <p class="mute">Uses one of the mesh's own photos, with its scale, its climbs' lines and, if you choose a set of beta, its holds.</p>
-    <form id="meshform" class="row"><label for="mesh">Mesh link or id</label> <input type="text" id="mesh" class="grow" autocomplete="off"> <button>Look up</button></form>
-    <div id="meshout" role="status"></div></div>
 </main>
 
 <div id="edit" hidden>
@@ -114,14 +109,10 @@
 import { fmtLen, imperial, FT, unitsIn } from '/static/units.js?v=2';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-let token = null;
-try { token = localStorage.getItem('bm_token'); } catch {}
-const auth = () => (token ? { Authorization: 'Bearer ' + token } : {});
-// what the server answers; an error carries its status and whatever it sent (a 409 sends the kept view)
+// what the planner (planner.py) answers; an error carries its status and whatever it sent (a 409 sends the kept view)
 async function api(u, body, method) {
-  const form = body instanceof FormData;
-  const r = await fetch(u, { method: method || (body ? 'POST' : 'GET'), headers: { ...auth(), ...(body && !form ? { 'Content-Type': 'application/json' } : {}) },
-    ...(body ? { body: form ? body : JSON.stringify(body) } : {}) });
+  const r = await fetch(u, { method: method || (body ? 'POST' : 'GET'), headers: body instanceof Blob ? { 'X-Name': encodeURIComponent((body.name || '').replace(/\.[^.]+$/, '')) } : body ? { 'Content-Type': 'application/json' } : {},
+    ...(body ? { body: body instanceof Blob ? body : JSON.stringify(body) } : {}) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.error || r.statusText || 'It failed'), { status: r.status, data: j });
   return j;
@@ -134,7 +125,7 @@ const fid = (location.pathname.match(/^\/flight\/([0-9a-f]{12})$/) || [])[1];
 
 /* ───────────────────────── the list of flights (/flights) ───────────────────────── */
 async function listPage() {
-  $('#list').hidden = false; $('#up').href = '/'; $('#up').textContent = '← BoulderMesh';
+  $('#list').hidden = false; $('#up').href = '/close'; $('#up').textContent = '← Fly';
   const box = $('#flights');
   let asking = null;      // the flight a delete is being confirmed for
   let flights = [];
@@ -157,15 +148,10 @@ async function listPage() {
       asking = null; draw();
     }
   };
-  try { flights = (await api('/api/flights')).flights || []; draw(); }
-  catch (e) { box.className = 'bad'; box.textContent = e.status === 401 || e.status === 403 ? 'Sign in on the main site as an editor to plan flights.' : e.message; }
-
   const upload = async file => {
     if (!file || !file.type.startsWith('image/')) { $('#upmsg').textContent = 'That isn\'t a picture.'; return; }
-    $('#upmsg').className = 'mute'; $('#upmsg').textContent = 'Sending the photo…';
-    const form = new FormData(); form.append('photo', file, file.name || 'pasted.jpg');
-    if (file.name) form.append('name', file.name.replace(/\.[^.]+$/, ''));
-    try { location.href = '/flight/' + (await api('/api/flights', form)).id; }
+    $('#upmsg').className = 'mute'; $('#upmsg').textContent = 'Reading the photo…';
+    try { location.href = '/flight/' + (await api('/api/flights', file)).id; }
     catch (e) { $('#upmsg').className = 'bad'; $('#upmsg').textContent = 'Couldn\'t make the flight: ' + e.message; }
   };
   $('#file').onchange = ev => upload(ev.target.files[0]);
@@ -174,43 +160,13 @@ async function listPage() {
   for (const n of ['dragleave', 'drop']) drop.addEventListener(n, ev => { ev.preventDefault(); drop.classList.remove('over'); });
   drop.addEventListener('drop', ev => upload(ev.dataTransfer.files[0]));
   addEventListener('paste', ev => { const f = [...(ev.clipboardData?.files || [])].find(x => x.type.startsWith('image/')); if (f) { ev.preventDefault(); upload(f); } });
+  try { flights = (await api('/api/flights')).flights || []; draw(); }
+  catch (e) { box.className = 'bad'; box.textContent = e.message; }
 
-  $('#meshform').onsubmit = async ev => {
-    ev.preventDefault();
-    const mesh = $('#mesh').value.trim(), out = $('#meshout'); if (!mesh) return;
-    const id = (mesh.match(/\/m\/([^/?#]+)/) || [])[1] || mesh;
-    out.className = 'mute'; out.textContent = 'Looking…';
-    try {
-      const m = await api('/api/flights/mesh/' + encodeURIComponent(id));
-      if (!m.photos?.length) { out.textContent = 'That mesh has no photos to plan from.'; return; }
-      out.className = '';
-      out.innerHTML = `<h3>${esc(m.name || 'The mesh')}: choose a photo</h3><div class="photos" role="radiogroup" aria-label="Photo">` + m.photos.map((p, i) =>
-        `<label><input type="radio" name="mphoto" value="${esc(p.name)}" ${i ? '' : 'checked'}><img alt="" data-src="${esc(p.url)}">${esc(p.name)}<br>
-         <span class="mute">${plural(p.lines || 0, 'line')}, ${plural(p.holds || 0, 'hold')}</span></label>`).join('') + '</div>'
-        + (m.sets?.length ? `<div class="row"><label for="mset">Holds from a set of beta</label> <select id="mset"><option value="">None</option>${m.sets.map(s =>
-          `<option value="${esc(s.id)}" data-climb="${esc(s.climb || '')}">${esc(s.name)} (${plural(s.holds || 0, 'hold')})</option>`).join('')}</select></div>` : '')
-        + '<button class="main" id="mgo">Make the flight</button> <span id="mmsg" role="status"></span>';
-      for (const im of out.querySelectorAll('img')) blobUrl(im.dataset.src).then(u => { im.src = u; }).catch(() => { im.src = im.dataset.src; });
-      $('#mgo').onclick = async () => {
-        const opt = $('#mset')?.selectedOptions[0];
-        $('#mgo').disabled = true; $('#mmsg').className = 'mute'; $('#mmsg').textContent = 'Making it…';
-        try {
-          const v = await api('/api/flights', { mesh: id, photo: out.querySelector('[name=mphoto]:checked')?.value, ...(opt?.value ? { set: opt.value, ...(opt.dataset.climb ? { climb: opt.dataset.climb } : {}) } : {}) });
-          location.href = '/flight/' + v.id;
-        } catch (e) { $('#mgo').disabled = false; $('#mmsg').className = 'bad'; $('#mmsg').textContent = e.message; }
-      };
-    } catch (e) { out.className = 'bad'; out.textContent = e.message; }
-  };
 }
-async function blobUrl(u) {
-  const r = await fetch(u, { headers: auth() });
-  if (!r.ok) throw new Error('The photo couldn\'t be fetched');
-  return URL.createObjectURL(await r.blob());
-}
-
 /* ───────────────────────── the editor (/flight/<id>) ───────────────────────── */
 // The settings a plan takes and what they're called here: [key, label, unit, least, most, step]. Units: m (a length, shown
-// in the visitor's units), deg, pct, mm, ms (metres a second), min. Defaults are the server's (the contract's SETTINGS).
+// in the visitor's units), deg, pct, mm, ms (metres a second), min. Defaults are flightplan.py's SETTINGS.
 const DEFAULTS = { drone: 'mini2', face_away_m: 8, line_away_m: 5, hold_away_m: 3, clear_m: 3, relief_m: 1, low_m: 2, high_m: 60, overlap: 80, side: 70,
   line_views: 'few', face_views: 1, margin_m: 1, speed_ms: 1.5, battery_min: 18, hold_mm: 0.5, scenery_out_m: 12, side_m: 15 };
 // The nearest the drone may come to the rock: the settings clear_m and relief_m, in a section of their own (the "safe distance").
@@ -314,6 +270,12 @@ function status() {
   }
   if (!conflict) c.innerHTML = '';
 }
+$('#up').addEventListener('click', async ev => {       // the last change kept before leaving
+  if (!fid || !view || seq === savedSeq || conflict || saveError) return;
+  ev.preventDefault(); const to = ev.currentTarget.href;
+  while (seq !== savedSeq && !conflict && !saveError) { await save(); await new Promise(r => setTimeout(r, 50)); }
+  if (seq === savedSeq) location.href = to;
+});
 addEventListener('beforeunload', ev => { if (fid && view && seq !== savedSeq) { ev.preventDefault(); ev.returnValue = ''; } });
 
 /* the photo's view: zoom and pan */
@@ -708,7 +670,7 @@ function panel() {
   const kind = doc.scale?.kind || '';
   let s = `<section><h2>What to cover</h2>
     <div class="row"><label><input type="checkbox" id="f-face" ${doc.face ? 'checked' : ''}>The whole face</label></div>
-    <div class="row"><small class="grow">${doc.outline ? 'Inside the outline drawn.' : 'All of the photo: no outline is drawn.'}</small>${doc.outline ? '<button id="f-nooutline">Remove outline</button>' : '<button id="f-findface">Find the wall</button>'}</div>
+    <div class="row"><small class="grow">${doc.outline ? 'Inside the outline drawn.' : 'All of the photo: no outline is drawn.'}</small>${doc.outline ? '<button id="f-nooutline">Remove outline</button>' : ''}</div>
     <h3>Lines, covered closer and from more angles</h3>${doc.lines.map((l, i) => item('line', l, i)).join('') || '<div class="mute">None yet. Draw one, or trace one that\'s on the photo.</div>'}
     <h3>Holds, covered very close for fine detail</h3>${doc.holds.map((h, i) => item('hold', h, i)).join('') || '<div class="mute">None yet. Mark one with the hold tool.</div>'}
     ${boulderRows()}
@@ -761,7 +723,7 @@ function panel() {
   s += `<section id="approval"><h2>Approval</h2><p>Nothing flies from this page: the approved plan is what the flying app follows.</p>`
     + (approved ? `<p class="good"><b>Approved</b> ${view.approved?.at ? esc(when(view.approved.at)) : ''}${view.approved?.by ? ' by ' + esc(typeof view.approved.by === 'string' ? view.approved.by : view.approved.by.name || view.approved.by.email || 'an editor') : ''}.</p>
       <p class="mute">Any change makes it a draft again, to be approved again.</p>
-      <div class="row"><button id="f-download" class="main">Download plan.json</button><button id="f-withdraw">Withdraw approval</button></div><div id="apmsg" role="status" class="mute"></div>`
+      <div class="row"><button id="f-fly" class="main">Choose it to fly</button><button id="f-withdraw">Withdraw approval</button></div><div id="apmsg" role="status" class="mute"></div>`
       : `<div class="row"><button id="f-approve" class="main" ${why ? 'disabled' : ''}>Approve this plan…</button><span class="mute" id="apwhy">${esc(why)}</span></div><div id="apmsg" role="status" class="mute"></div>`) + '</section>';
   $('#panel').innerHTML = s;
   if (keep && document.getElementById(keep) && keep !== 'svg') document.getElementById(keep).focus({ preventScroll: true });
@@ -828,7 +790,6 @@ $('#panel').addEventListener('click', async ev => {
   const id = el.id;
   if (el.dataset.rm) return change(() => { const k = el.dataset.rm === 'line' ? 'lines' : 'holds'; doc[k] = doc[k].filter(x => x.id !== el.dataset.id); unfollow(); sel = null; });
   if (id === 'f-nooutline') return change(() => { doc.outline = null; });
-  if (id === 'f-findface') return findFace(true);
   if (id === 'f-scale-place') return setTool('scale');
   if (id === 'f-foot') return setTool('foot');
   if (id === 'f-nofoot') return change(() => { doc.foot = null; });
@@ -839,15 +800,7 @@ $('#panel').addEventListener('click', async ev => {
   if (id === 'f-defaults') return change(() => { doc.settings = {}; });
   if (id === 'f-approve') return approveDialog();
   if (id === 'f-withdraw') { try { take(await api(`/api/flights/${fid}/unapprove`, {})); render(); } catch (e) { $('#apmsg').textContent = e.message; } return; }
-  if (id === 'f-download') {
-    try {
-      const r = await fetch(`/api/flights/${fid}/plan.json`, { headers: auth() });
-      if (!r.ok) throw new Error('The plan couldn\'t be fetched');
-      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(await r.blob()), download: `${(view.name || 'flight').replace(/[^\w.-]+/g, '-')}-plan.json` });
-      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      $('#apmsg').textContent = 'Downloaded.';
-    } catch (e) { $('#apmsg').textContent = e.message; }
-  }
+  if (id === 'f-fly') location.href = `/fly/${fid}`;      // the app takes it from there
 });
 // a place asked for without one yet (a limit "in the photo" before it's tapped) isn't sent as such: it's the rock's until then
 function whole(d) {
@@ -884,7 +837,7 @@ function approveDialog() {
     ${(plan.warnings || []).length ? `<div class="warn"><ul>${plan.warnings.map(w => `<li>${esc(unitsIn(w))}</li>`).join('')}</ul></div>` : ''}
     <h3>Only you can check these</h3><p class="mute">The plan is made from one photo. It knows nothing of what's in the air around the rock.</p>
     ${checks.map((c, i) => `<label><input type="checkbox" class="chk" id="chk${i}"><span>${c}</span></label>`).join('')}
-    <p class="mute">Nothing flies from here: approving marks this plan as one the flying app may follow.</p>
+    <p class="mute">Nothing flies from here: approving marks this plan as one you can choose to fly.</p>
     <div id="dlgmsg" role="alert" class="bad"></div>
     <div class="row"><span class="grow"></span><button id="dlg-no">Not yet</button><button id="dlg-yes" class="main" disabled>Approve</button></div>`;
   const all = () => [...d.querySelectorAll('.chk')].every(c => c.checked);
@@ -997,14 +950,7 @@ function sketch() {
   cv.onkeydown = ev => { const d = { ArrowLeft: [.1, 0], ArrowRight: [-.1, 0], ArrowUp: [0, .1], ArrowDown: [0, -.1] }[ev.key]; if (!d) return; ev.preventDefault(); turn.a += d[0]; turn.e = Math.min(1.55, Math.max(-.2, turn.e + d[1])); sketch(); };
 }
 
-/* what the server finds in the photo */
-async function findFace(asked) {
-  try {
-    const r = await api(`/api/flights/${fid}/find`, { what: 'face' });
-    if (r.outline?.length >= 3) change(() => { doc.outline = r.outline; note = 'The wall\'s outline was found in the photo and drawn. Undo if it\'s wrong, or drag its points.'; });
-    else if (asked) { note = r.note || 'The wall\'s edge couldn\'t be found. Outline it yourself.'; render(); }
-  } catch (e) { if (asked) { note = 'Couldn\'t look: ' + e.message; render(); } }
-}
+/* what's found in the photo */
 async function findLines() {
   try { found = ((await api(`/api/flights/${fid}/find`, { what: 'lines' })).lines || []).filter(l => l.pts?.length >= 2); render(); } catch {}
 }
@@ -1030,14 +976,14 @@ function render() {
 async function editPage() {
   say('Loading…');
   try { view = await api('/api/flights/' + fid); }
-  catch (e) { return say(e.status === 401 || e.status === 403 ? 'Sign in on the main site as an editor to plan flights.' : e.status === 404 ? 'There\'s no such flight.' : e.message); }
+  catch (e) { return say(e.status === 404 ? 'There\'s no such flight.' : e.message); }
   doc = clone(view.doc);
   doc.lines = doc.lines || []; doc.holds = doc.holds || []; doc.settings = doc.settings || {}; doc.top = doc.top || { kind: 'rock' }; doc.bottom = doc.bottom || { kind: 'rock' };
   $('#edit').hidden = false; $('#rename').hidden = false;
   document.documentElement.style.setProperty('--head', $('header').offsetHeight + 'px');
   const img = $('#img'); img.setAttribute('width', W()); img.setAttribute('height', H());
   fit(); render(); say('');
-  blobUrl(`/api/flights/${fid}/photo`).then(u => img.setAttribute('href', u)).catch(e => say(e.message));
+  img.setAttribute('href', `/api/flights/${fid}/photo`);
   new ResizeObserver(() => { document.documentElement.style.setProperty('--head', $('header').offsetHeight + 'px'); if (!fingers.size) { fit(); drawPhoto(); sketch(); } }).observe($('#stage'));
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', sketch);
   $('#rename').onclick = () => {
@@ -1054,11 +1000,11 @@ async function editPage() {
     inp.onkeydown = ev => { ev.stopPropagation(); if (ev.key === 'Enter') end(true); else if (ev.key === 'Escape') end(false); };
     inp.onblur = () => end(true);
   };
-  // a new flight: look once for the wall's edge and for lines drawn on the photo
+  // a new flight: look once for lines drawn on the photo
   let looked = false; try { looked = !!localStorage.getItem('bm_flight_looked_' + fid); } catch {}
   if (!doc.outline && !doc.lines.length && !looked) {
     try { localStorage.setItem('bm_flight_looked_' + fid, '1'); } catch {}
-    findFace(false); findLines();
+    findLines();
   }
 }
 

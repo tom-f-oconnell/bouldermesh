@@ -9,7 +9,6 @@ import android.net.Uri
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.SurfaceTexture
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -33,16 +32,15 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * The whole app, in plain views: sign in, choose an approved flight, connect, and fly it with the video in front of
+ * Flying, in plain views: choose a flight approved in the planner (PlannerActivity), connect, and fly it with the video in front of
  * you, a line saying what the pilot is doing, and Stop always the largest thing on the screen. Stop gives the
  * controller's sticks back at once (the drone hovers); so does moving a stick.
  */
 class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
-    private val work = Executors.newSingleThreadExecutor()       // the server
     private val looking = Executors.newSingleThreadExecutor()    // vision
     private val busyLooking = AtomicBoolean(false)
-    private lateinit var server: Server
+    private lateinit var kept: Flights
     private var drone: Drone? = null
     private var plan: FlightPlan? = null                        // as it's flown: with the distances set on this phone
     private var planned: FlightPlan? = null                     // as it was approved
@@ -72,7 +70,7 @@ class MainActivity : Activity() {
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        server = Server(this)
+        kept = Flights(this)
         LastSeen.open(this)
         val all = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16, 16, 16, 16) }
         video = TextureView(this)
@@ -92,7 +90,7 @@ class MainActivity : Activity() {
         all.addView(row(button("Distance from rock") { askDistance() }, button("Find the drone") { find() }))
         realButton = button("Fly for real…") { askReal() }
         all.addView(realButton)
-        all.addView(row(button("Sign in") { askSignIn() }, button("Approved flights") { list() }))
+        all.addView(button("Plan flights") { openPlanner() })
         all.addView(ScrollView(this).apply { addView(flights) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 2f))
         setContentView(all)
 
@@ -105,13 +103,12 @@ class MainActivity : Activity() {
         if (!BuildConfig.DJI_KEY_SET) {
             say("This build has no DJI app key, so it can't talk to a drone. Register an app for the package sh.boulderme.flyer at " +
                 "developer.dji.com, put its key in app/local.properties as dji.key=… (or BM_DJI_KEY in the environment), and build again. " +
-                "Signing in and fetching flights work without it.")
+                "Planning flights works without it.")
         } else {
             val need = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.READ_PHONE_STATE)
                 .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
             if (need.isEmpty()) connect() else requestPermissions(need.toTypedArray(), 1)
         }
-        showKept()
         ui.post(object : Runnable { override fun run() { refresh(); ui.postDelayed(this, 200) } })
     }
 
@@ -208,7 +205,7 @@ class MainActivity : Activity() {
     /** The one green button: Start (after the checks), Go (once lined up), or Resume, whichever the pilot takes now. */
     private fun go() {
         val d = drone ?: return say("No drone.")
-        if (plan == null) return say("Choose an approved flight first.")
+        if (plan == null) return say("Choose an approved flight first (Plan flights makes them).")
         d.mayNot()?.let { return say("Not flying: $it. Turn the simulator on, or confirm flying for real.") }
         if (loop?.running != true) { loop = null; begin() }
         val l = loop ?: return
@@ -228,7 +225,7 @@ class MainActivity : Activity() {
     private fun askReal() {
         val d = drone ?: return say("No drone.")
         if (d.real) return say("Already confirmed for this session.")
-        val p = plan ?: return say("Choose an approved flight first.")
+        val p = plan ?: return say("Choose an approved flight first (Plan flights makes them).")
         val word = EditText(this).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS; hint = "FLY" }
         val near = p.rules.clear_m
         AlertDialog.Builder(this).setTitle("Fly for real?")
@@ -253,7 +250,7 @@ class MainActivity : Activity() {
 
     /** The chosen plan's distances, changed on this phone (kept until the plan is approved anew): Nearer.kt has what moves. */
     private fun askDistance() {
-        val asked = planned ?: return say("Choose an approved flight first.")
+        val asked = planned ?: return say("Choose an approved flight first (Plan flights makes them).")
         val now = plan ?: asked
         if (loop?.holding == true) return say("Stop first: the distance can't change while the app is flying.")
         fun number(v: Double) = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(v.toString()) }
@@ -284,7 +281,7 @@ class MainActivity : Activity() {
         if (loop?.holding == true || planned !== asked) return say("Not changed: the flight has moved on.")
         try {
             val p = if (clear == null || relief == null) asked else Nearer.of(asked, clear, relief)
-            server.keepDistance(asked, clear, relief)
+            kept.keepDistance(asked, clear, relief)
             loop?.stop("The distance was changed.")
             loop = null; desk = null; plan = p          // a new pilot is made for it, which lines up afresh
             say(distance(p) + if (p === asked) ", as approved." else ", as set on this phone.")
@@ -320,50 +317,50 @@ class MainActivity : Activity() {
             .setNegativeButton("Close", null).show()
     }
 
-    // ---- the server ------------------------------------------------------------------------------------------------
-    private fun askSignIn() {
-        val code = EditText(this).apply { hint = "A code or link from the site's Sign in another device" }
-        AlertDialog.Builder(this).setTitle("Sign in to ${server.server}").setView(code).setPositiveButton("Sign in") { _, _ ->
-            work.execute {
-                try { say("Signed in" + (server.signIn(code.text.toString(), Build.MODEL)?.let { " as $it." } ?: ".")) }
-                catch (e: Exception) { say("Not signed in: ${e.message}") }
-            }
-        }.setNegativeButton("Cancel", null).show()
+    // ---- the flights -----------------------------------------------------------------------------------------------
+    private fun openPlanner() {
+        if (loop?.holding == true) return say("Stop first: the app is flying the drone.")
+        @Suppress("DEPRECATION") startActivityForResult(Intent(this, PlannerActivity::class.java), PLAN)
     }
 
-    private fun list() = work.execute {
-        try {
-            val got = server.approved()
-            ui.post {
-                flights.removeAllViews()
-                if (got.isEmpty()) say("No approved flights: approve one on the site (a flight's page, Approve).")
-                got.forEach { f -> flights.addView(button("${f.name.ifEmpty { f.id }}: ${f.shots ?: "?"} photos, ${f.minutes ?: "?"} min") { fetch(f.id) }) }
-            }
-        } catch (e: Exception) { say("The flights couldn't be listed: ${e.message}"); ui.post { showKept() } }
+    @Deprecated("Activity's own way, as this app has no AndroidX activities")
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        super.onActivityResult(code, result, data)
+        if (code == PLAN && result == RESULT_OK) data?.getStringExtra(PlannerActivity.FLIGHT)?.let { choose(it) }
     }
 
-    private fun fetch(id: String) = work.execute {
-        try { server.download(id); ui.post { choose(id) } } catch (e: Exception) { say("Not fetched: ${e.message}") }
+    override fun onResume() {
+        super.onResume()
+        // the chosen flight may have been changed in the planner since: what's no longer approved isn't flown
+        val was = planned
+        if (was != null && runCatching { kept.plan(was.flight).key }.getOrNull() != was.key) {
+            loop?.stop("The flight was changed.")
+            eyes = null; desk = null; loop = null; plan = null; planned = null
+            say("${was.name} was changed since it was chosen: approve it and choose it again.")
+        }
+        showApproved()
     }
 
-    /** With no signal: the flights already on the phone. */
-    private fun showKept() {
+    private fun showApproved() {
         flights.removeAllViews()
-        server.kept().forEach { id -> flights.addView(button("On this phone: " + (runCatching { server.plan(id).name }.getOrNull() ?: id)) { choose(id) }) }
+        kept.approved().forEach { id ->
+            runCatching { kept.plan(id) }.onSuccess { p -> flights.addView(button("Fly: ${p.name}, ${p.waypoints.size} places") { choose(id) }) }
+        }
+        if (flights.childCount == 0) flights.addView(TextView(this).apply { text = "No approved flights yet. Plan flights makes them, from a photo of the wall." })
     }
 
     private fun choose(id: String) {
         if (loop?.holding == true) return say("Stop first.")
         try {
             loop?.stop("Another flight was chosen.")
-            val asked = server.plan(id)
-            val p = server.distance(asked)?.let { (clear, relief) -> Nearer.of(asked, clear, relief) } ?: asked
+            val asked = kept.plan(id)
+            val p = kept.distance(asked)?.let { (clear, relief) -> Nearer.of(asked, clear, relief) } ?: asked
             eyes = null; desk = null; loop = null; plan = p; planned = asked
             say("Chosen: ${p.name}, ${p.waypoints.size} places. " + distance(p) + if (p.rules != asked.rules) ", as set on this phone." else ".")
-            val jpeg = server.photo(id)
+            val jpeg = kept.photo(id)
             looking.execute {
                 try {
-                    // the photo at about 2000 pixels across, as grey; the server keeps flights' photos upright
+                    // the photo at about 2000 pixels across, as grey; the planner keeps flights' photos upright
                     val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, it) }
                     var sample = 1
                     while (maxOf(size.outWidth, size.outHeight) / (sample * 2) >= 1600) sample *= 2
@@ -381,5 +378,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() { super.onPause(); stop("Stopped: the app was left.") }
-    override fun onDestroy() { super.onDestroy(); drone?.hideVideo(); work.shutdown(); looking.shutdown() }
+    override fun onDestroy() { super.onDestroy(); drone?.hideVideo(); looking.shutdown() }
+
+    private companion object { const val PLAN = 2 }
 }

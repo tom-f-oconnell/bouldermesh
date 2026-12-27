@@ -14,6 +14,7 @@
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <queries><intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent></queries>     <!-- a photo to plan on -->
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-feature android:name="android.hardware.usb.accessory" android:required="true" />
 
@@ -22,6 +23,7 @@
         android:label="BoulderMesh Flyer"
         android:allowBackup="false"
         android:extractNativeLibs="true"
+        android:networkSecurityConfig="@xml/network"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <uses-library android:name="com.android.future.usb.accessory" android:required="false" />
         <!-- the key DJI gives for this package name (flyer/README.md): from local.properties or BM_DJI_KEY, never the repo -->
@@ -37,6 +39,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- flights planned on the phone; a turn of it mustn't lose what's being drawn -->
+        <activity android:name=".PlannerActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode" android:windowSoftInputMode="adjustResize" />
+        <provider android:name=".PhotoProvider" android:authorities="${applicationId}.photos" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/photos" />
+        </provider>
         <!-- DJI's: opened by Android when the controller is plugged in (accessory_filter is in DJI's archive) -->
         <activity android:name="dji.sdk.sdkmanager.DJIAoaControllerActivity" android:exported="true" android:theme="@android:style/Theme.Translucent">
             <intent-filter>

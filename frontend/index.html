@@ -245,7 +245,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   body.readonly .findsize,body.readonly button.find,body.readonly:not(.account) button.mark,body.readonly:not(.account) #vbadd,
   body.readonly .tryskipped,body.readonly .editopt,body.readonly .pause,body.readonly .unpause,body.readonly:not(.ownmesh) #pieces .undo,
   body.readonly:not(.ownmesh) #nearby [data-save],body.readonly:not(.ownmesh) #nearby [data-unedit],
-  body.readonly #up-flight,body.readonly .tabs button[data-tab=jobs],body.notowner .tabs button[data-tab=jobs],body.noupload .tabs button[data-tab=upload],
+  body.readonly .tabs button[data-tab=jobs],body.notowner .tabs button[data-tab=jobs],body.noupload .tabs button[data-tab=upload],
   body.readonly .projs,body.readonly .campacts{display:none!important}
   /* what an editor may not do: the site's owner's alone (OWNER_ONLY in server.py): deleting, areas' jobs, harvesting and meshing
      again, a project's job retried, stopped or meshed next, finding beta or size, and linking */
@@ -976,10 +976,6 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <input type="text" id="pname" placeholder="a name for them (e.g. Big Columbia Boulder, west face)" aria-label="A name for them" style="width:100%;margin-top:6px">
         <div class="row" style="margin-top:8px"><span class="upfile"><button id="up-go" type="button">Choose photos or videos…</button><input type="file" id="up-files" multiple accept="image/jpeg,image/png,video/*,.zip,application/zip" hidden></span>
           <span class="meta grow" id="up-note" role="status"></span></div>
-      </section>
-      <section id="up-flight">
-        <h2>Photograph it with a drone</h2>
-        <p class="meta" style="margin:0"><a href="/flights">Plan a drone flight</a> over a rock face from one photo of it: the whole face, along a climb's line, and close round its holds.</p>
       </section>
       <section id="up-mesh">
         <details id="up-mesh-box"><summary>Upload a finished mesh instead</summary>

@@ -99,8 +99,6 @@ import dbconn  # noqa: E402
 import feedback as feedback_mod  # noqa: E402
 import marks as marks_mod  # noqa: E402
 import sitehealth as sitehealth_mod  # noqa: E402
-import flightmesh  # noqa: E402
-import flights as flights_mod  # noqa: E402
 import frames  # noqa: E402
 import gyms as gyms_mod  # noqa: E402
 import gymwall  # noqa: E402
@@ -6190,84 +6188,6 @@ def mesh_gym(mid: str, editor: bool = False) -> dict | None:
             **({"crop": crop} if fams and (crop := board_crop(mid, float(rec.get("metres_per_unit") or 0))) else {}),
             **({"grid": grid} if fams and (grid := board_grid_of(mid)) else {}),
             "bad_reasons": holdtypes.BAD_REASONS if editor else None}
-
-
-# ---------------------------------------------------------------------------------------------- drone flights
-# Flights planned over a rock face from a photo of it (flights.py keeps them, flightplan.py plans them; /flights is their
-# page): editors' alone, as they say where someone stood, and nothing here flies one.
-FLIGHTS = DATA / "flights"
-FLIGHT_PHOTOS = 60      # of a mesh's photos offered to start one from, at most
-
-
-def flight_mesh(asked) -> tuple[str, Path, dict]:
-    """The mesh a flight is to be started from, by its id or link: its id, its photos' folder and its size.
-
-    Raises:
-        ValueError: there's no such mesh, or it lacks what a flight needs of it.
-    """
-    m = re.search(r"(?:^|/m/)([0-9a-f]{12})(?![0-9a-f])", str(asked or "").strip())
-    row = q("SELECT id, name, source, lat, lng FROM meshes WHERE id=?", m[1], one=True) if m else None
-    if not row or not (MESHES / m[1]).is_dir():
-        raise ValueError("there's no such mesh: give its link (…/m/…)")
-    if not (row["source"] or "").startswith("project:") or not (MESHES / m[1] / "cameras.json").exists():
-        raise ValueError("that mesh kept no record of where its photos were taken from, so a flight can't be started from it")
-    return m[1], PROJECTS / row["source"].split(":", 1)[1] / "photos", dict(row)
-
-
-def flight_mesh_view(asked, may_use) -> dict:
-    """What a flight can be started from of a mesh: {name, photos: [{name, url, lines, holds}], sets, lines}, the best
-    photos first. may_use(project, photo): whether whoever asks may see a photo whole."""
-    mid, folder, row = flight_mesh(asked)
-    pid, sets, lines = folder.parent.name, beta_mod.load_sets(MESHES / mid), mesh_lines(mid)["lines"]
-    photos = [x for x in flightmesh.photos(MESHES / mid, folder, lines, sets) if may_use(pid, x["name"])][:FLIGHT_PHOTOS]
-    return {"mesh": mid, "name": row["name"], "photos": [{**{k: x[k] for k in ("name", "lines", "holds")}, "url": f"/photos/{pid}/{x['name']}?thumb=1"} for x in photos],
-            "sets": [{"id": s["id"], "name": s.get("name"), "climb": s.get("climb"), "holds": len(s.get("holds") or [])} for s in sets if s.get("holds")],
-            "lines": [{"climb": x["climb"], "name": x["name"]} for x in lines]}
-
-
-def flight_from_mesh(body: dict, may_use) -> dict:
-    """A new flight on one of a mesh's own photos ({mesh, photo?, climb?, set?}), with its camera, the wall's size and
-    how it stands, its climbs' lines, and a set of beta's holds filled in.
-
-    Raises:
-        ValueError: as flight_mesh() and flightmesh.start(), or the photo isn't one of its.
-    """
-    mid, folder, row = flight_mesh(body.get("mesh"))
-    size = (scale_mod.load(MESHES / mid) or {}).get("metres_per_unit")
-    if not size:
-        raise ValueError("that mesh's size isn't known, and a flight can't be planned without it: find its size first")
-    lines = [x for x in mesh_lines(mid)["lines"] if not body.get("climb") or x["climb"] == body["climb"]]
-    holds = replica_holds(mid, str(body["set"]), None)[0] if body.get("set") else []
-    name = body.get("photo")
-    if not name:
-        best = next((x for x in flightmesh.photos(MESHES / mid, folder, lines, [{"holds": holds}] if holds else []) if may_use(folder.parent.name, x["name"])), None)
-        if not best:
-            raise ValueError("none of that mesh's photos can be used here")
-        name = best["name"]
-    name = safe_name(str(name))
-    if not (folder / name).is_file() or not may_use(folder.parent.name, name):
-        raise ValueError("that isn't one of the mesh's photos")
-    faces = heading_mod.best(heading_mod.load(MESHES / mid))
-    place = (row["lat"], row["lng"]) if row["lat"] is not None and row["lng"] is not None else None
-    part, notes = flightmesh.start(MESHES / mid, folder, name, lines, holds, size, faces["deg"] if faces else None, place)
-    got = flights_mod.create(FLIGHTS, (folder / name).read_bytes(), str(body.get("name") or row["name"] or ""), part, {"mesh": mid, "photo": name})
-    return {**got, "notes": notes}
-
-
-def flight_find(fid: str, body: dict) -> dict:
-    """What's found in a flight's photo (topoline.py): the wall's outline ("face"), the lines drawn on it ("lines"), or
-    the one under a tap ("trace", at)."""
-    import textmask
-    import topoline
-    flights_mod.load(FLIGHTS, fid)
-    photo, what = FLIGHTS / fid / flights_mod.PHOTO, body.get("what")
-    if what == "face":
-        return topoline.face(photo, textmask.models_dir())
-    if what == "lines":
-        return {"lines": topoline.lines(photo)}
-    if what == "trace":
-        return topoline.trace(photo, body.get("at"))
-    raise ValueError("what to find is face, lines or trace")
 
 
 # ---------------------------------------------------------------------------------------------- replicas
@@ -26537,75 +26457,6 @@ class Handler(BaseHTTPRequestHandler):
         if not any(x in str(args[0] if args else "") for x in ("/api/projects", "/api/campaigns")):
             super().log_message(fmt, *args)
 
-    # -- drone flights (editors') -------------------------------------------
-    def flight_photo_ok(self, pid: str, name: str) -> bool:
-        """Whether a mesh's photo may be seen whole by whoever asks, as /photos/ has it."""
-        kept = photo_kept(pid, name)
-        if kept and not may_see(kept, self.who()):
-            return False
-        return self.is_owner() or policy.source_access(settings().get("site.sources"), photo_entry(pid, name)) == "show"
-
-    def flights_get(self, p: str) -> None:
-        if not self.is_editor() and not self.is_owner():
-            return self.send_json({"error": "drone flights are for editors: sign in"}, 401)
-        try:
-            if p == "/api/flights":
-                return self.send_json({"flights": flights_mod.listed(FLIGHTS)})
-            m = re.fullmatch(r"/api/flights/mesh/([0-9a-f]{12})", p)
-            if m:
-                if self.unseen(m[1]):
-                    return self.send_json({"error": "not found"}, 404)
-                return self.send_json(flight_mesh_view(m[1], self.flight_photo_ok))
-            m = re.fullmatch(r"/api/flights/([0-9a-f]{12})(/photo|/plan\.json)?", p)
-            if not m:
-                return self.send_json({"error": "not found"}, 404)
-            if m[2] == "/photo":
-                return self.send_file(FLIGHTS / m[1] / flights_mod.PHOTO, cache="private, max-age=3600")
-            if m[2]:
-                got = flights_mod.approved_plan(FLIGHTS, m[1])
-                return self.send_json(got) if got else self.send_json({"error": "this flight isn't approved as it is now"}, 404)
-            return self.send_json(flights_mod.view(flights_mod.load(FLIGHTS, m[1])))
-        except KeyError:
-            return self.send_json({"error": "not found"}, 404)
-        except ValueError as e:
-            return self.send_json({"error": str(e)}, 400)
-
-    def flights_post(self, p: str, me: dict) -> None:
-        if not self.is_editor() and not self.is_owner():
-            return self.send_json({"error": "drone flights are for editors"}, 403)
-        try:
-            if p == "/api/flights":
-                if (self.headers.get("Content-Type") or "").startswith("multipart/form-data"):
-                    fields, files = self.read_multipart()
-                    if len(files) != 1:
-                        raise ValueError("send one photo")
-                    return self.send_json(flights_mod.create(FLIGHTS, files[0][1], fields.get("name") or ""), 201)
-                body = self.read_json()
-                if self.unseen(flight_mesh(body.get("mesh"))[0]):
-                    raise ValueError("there's no such mesh: give its link (…/m/…)")
-                return self.send_json(flight_from_mesh(body, self.flight_photo_ok), 201)
-            m = re.fullmatch(r"/api/flights/([0-9a-f]{12})(?:/(rename|find|approve|unapprove))?", p)
-            if not m:
-                return self.send_json({"error": "not found"}, 404)
-            fid, body = m[1], self.read_json()
-            if not isinstance(body, dict):
-                raise ValueError("that isn't an object")
-            if m[2] == "find":
-                return self.send_json(flight_find(fid, body))
-            if m[2] == "rename":
-                return self.send_json(flights_mod.rename(FLIGHTS, fid, body.get("name")))
-            if m[2] == "approve":
-                return self.send_json(flights_mod.approve(FLIGHTS, fid, body.get("key"), who_name(me)))
-            if m[2] == "unapprove":
-                return self.send_json(flights_mod.unapprove(FLIGHTS, fid))
-            return self.send_json(flights_mod.change(FLIGHTS, fid, body.get("doc"), body.get("rev")))
-        except KeyError:
-            return self.send_json({"error": "not found"}, 404)
-        except flights_mod.Changed as e:
-            return self.send_json({"error": str(e), "view": e.view}, 409)
-        except ValueError as e:
-            return self.send_json({"error": str(e)}, 400)
-
     # -- GET ---------------------------------------------------------------
     def do_HEAD(self):
         """A GET's answer without its body, as uptime checks and some caches ask for."""
@@ -26642,10 +26493,6 @@ class Handler(BaseHTTPRequestHandler):
             if re.fullmatch(r"/in/gym/[0-9a-f]{8}/replicas(/[0-9a-f]{8})?", p):
                 self.frameable = "same"
                 return self.send_file(FRONTEND / "replica.html")
-            if re.fullmatch(r"/flights|/flight/[0-9a-f]{12}", p):   # drone flights: their data only for editors (/api/flights)
-                return self.send_file(FRONTEND / "flight.html")
-            if p == "/api/flights" or p.startswith("/api/flights/"):
-                return self.flights_get(p)
             if re.fullmatch(r"/describe/[0-9a-f]+", p):   # a climb's holds described by hand: its data only for editors
                 return self.send_file(FRONTEND / "describe.html")
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/described", p)
@@ -27662,8 +27509,6 @@ class Handler(BaseHTTPRequestHandler):
         if not self.own_mesh(p):
             return self.send_json({"error": "that mesh isn't of your own upload alone: an editor may"}, 403)
         try:
-            if p == "/api/flights" or p.startswith("/api/flights/"):
-                return self.flights_post(p, me)
             # ---- projects
             if p == "/api/projects":
                 body = self.read_json()
@@ -28767,15 +28612,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self.own_mesh(p):
             return self.send_json({"error": "that mesh isn't of your own upload alone: an editor may"}, 403)
-        m = re.fullmatch(r"/api/flights/([0-9a-f]{12})", p)
-        if m:   # a drone flight, its photo and its approval
-            if not self.is_editor() and not self.is_owner():
-                return self.send_json({"error": "drone flights are for editors"}, 403)
-            try:
-                flights_mod.delete(FLIGHTS, m[1])
-            except KeyError:
-                return self.send_json({"error": "not found"}, 404)
-            return self.send_json({"ok": True})
         m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/lines/([0-9a-f]+)", p)
         if m:   # a climb's hand-drawn line gone: its videos' line is its line again
             if not (MESHES / m[1]).is_dir():

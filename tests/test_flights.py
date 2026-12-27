@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Drone flights over a rock face: the plan (flightplan.py) on made-up photos of walls whose size is known, and flights as
-the server keeps them (/api/flights…): made from a photo, changed, approved, changed again. Nothing is flown."""
+the flying app's planner keeps them (app/flyer's planner.py): made from a photo, changed, approved, changed again. Nothing is flown."""
 from __future__ import annotations
 
 import io
@@ -12,18 +12,13 @@ import random
 import re
 import sys
 import tempfile
-import threading
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT / "tests"))
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="bouldermesh-flights-"))
-os.environ["DATA_DIR"], os.environ["TERRAIN_OFFLINE"] = str(tmp), "1"
-os.environ["EDIT_TOKEN"] = "secret"
-os.environ.pop("READ_ONLY", None)
 
 import flightgeom as fg  # noqa: E402
 import flightplan as fp  # noqa: E402
@@ -340,21 +335,27 @@ huge = made(outline=square, scale={"kind": "away", "m": 500}, settings={"high_m"
 assert huge["problems"] and not huge["passes"], "far too much is said to be, quickly"
 print("refusals OK")
 
-# ---- the server ----------------------------------------------------------------------------------------------------
+# ---- the planner in the app (app/flyer): the same pages and answers it gives on the phone -----------------------------
+from http.cookies import SimpleCookie  # noqa: E402
+
 from PIL import Image  # noqa: E402
 
-import server  # noqa: E402
+sys.path.insert(0, str(ROOT / "app/flyer/src/main/python"))
+import planner  # noqa: E402
 
-server.init_db()
-httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
-threading.Thread(target=httpd.serve_forever, daemon=True).start()
-server._started.set()
-BASE = f"http://127.0.0.1:{httpd.server_address[1]}"
+FOLDER = tmp / "flights"
+OPEN = planner.start(str(FOLDER), "<p>the page</p>", "// units")
+BASE = OPEN.split("/flights")[0]
 
 
-def ask(method: str, path: str, body=None, token: str | None = "secret", raw=None, ctype: str = "application/json"):
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a):
+        return None
+
+
+def ask(method: str, path: str, body=None, raw=None, cookie: str | None = None, headers: dict | None = None):
     data = raw if raw is not None else json.dumps(body).encode() if body is not None else None
-    r = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": ctype, **({"Authorization": f"Bearer {token}"} if token else {})})
+    r = urllib.request.Request(BASE + path, data=data, method=method, headers={"Cookie": COOKIE if cookie is None else cookie, **(headers or {})})
     try:
         with urllib.request.urlopen(r, timeout=30) as f:
             code, got, kind = f.status, f.read(), f.headers.get("Content-Type") or ""
@@ -363,11 +364,16 @@ def ask(method: str, path: str, body=None, token: str | None = "secret", raw=Non
     return code, json.loads(got) if "json" in kind else got
 
 
-def send(jpeg: bytes, name: str = "Test wall", token: str | None = "secret"):
-    body = (f'--b\r\nContent-Disposition: form-data; name="name"\r\n\r\n{name}\r\n--b\r\nContent-Disposition: form-data; name="photo"; filename="a.jpg"\r\n'
-            'Content-Type: image/jpeg\r\n\r\n').encode() + jpeg + b"\r\n--b--\r\n"
-    return ask("POST", "/api/flights", token=token, raw=body, ctype="multipart/form-data; boundary=b")
+def send(jpeg: bytes, cookie: str | None = None):
+    return ask("POST", "/api/flights", raw=jpeg, cookie=cookie, headers={"X-Name": "Test%20wall%20%C3%A9"})
 
+
+try:
+    urllib.request.build_opener(Stay).open(OPEN)
+    raise AssertionError("it goes on to the page without the key in its address")
+except urllib.error.HTTPError as e:
+    assert e.code == 302 and e.headers["Location"] == "/flights"
+    COOKIE = "; ".join(f"{k}={v.value}" for k, v in SimpleCookie(e.headers["Set-Cookie"]).items())
 
 exif = Image.Exif()
 exif[0x0112] = 6                                    # stored on its side: shown it's 600 x 800
@@ -376,100 +382,54 @@ gps = exif.get_ifd(0x8825)
 gps[1], gps[2], gps[3], gps[4], gps[16], gps[17] = "N", (34.0, 0.0, 36.0), "W", (116.0, 9.0, 0.0), "T", 90.0
 buf = io.BytesIO()
 Image.new("RGB", (800, 600), (150, 120, 90)).save(buf, "JPEG", exif=exif)
-for path in ("/api/flights", "/api/flights/0123456789ab"):
-    assert ask("GET", path, token=None)[0] == 401
-assert send(buf.getvalue(), token=None)[0] == 401
-assert send(b"not a photo")[0] == 400 and not list((tmp / "flights").glob("*")), "nothing's left of what's refused"
+for path in ("/flights", "/static/units.js", "/api/flights", "/api/flights/0123456789ab"):
+    assert ask("GET", path, cookie="planner=")[0] == 403, "another app on the phone, or a web page"
+assert send(buf.getvalue(), cookie="planner=")[0] == 403
+assert send(b"not a photo")[0] == 400 and not list(FOLDER.glob("*")), "nothing's left of what's refused"
 code, v = send(buf.getvalue())
-assert code == 201 and (v["w"], v["h"]) == (600, 800) and v["status"] == "draft", v
+assert code == 201 and (v["w"], v["h"]) == (600, 800) and v["status"] == "draft" and v["name"] == "Test wall é", v
 assert abs(v["doc"]["camera"]["hfov"] - 53.0) < 1 and v["doc"]["place"] == {"lat": 34.01, "lng": -116.15, "bearing": 90.0}, v["doc"]
 fid, url = v["id"], f"/api/flights/{v['id']}"
 code, jpeg = ask("GET", url + "/photo")
 assert code == 200 and not Image.open(io.BytesIO(jpeg)).getexif(), "the kept photo says nothing of where it was"
-assert ask("GET", url + "/photo", token=None)[0] == 401
-assert ask("GET", "/flights", token=None)[0] == ask("GET", f"/flight/{fid}", token=None)[0] == 200
+assert ask("GET", "/flights") == ask("GET", f"/flight/{fid}") == (200, b"<p>the page</p>") and ask("GET", "/static/units.js")[0] == 200
 code, got = ask("POST", url + "/approve", {"key": v["plan"]["key"]})
 assert code == 400 and "how big" in got["error"], "not without its size"
 
+PLAN = FOLDER / fid / "plan.json"       # what Kotlin (Flights.kt) flies: there only while the flight is approved as it is now
 doc = {**v["doc"], "scale": {"kind": "away", "m": 15}, "outline": square, "lines": [line]}
 code, v2 = ask("POST", url, {"doc": doc, "rev": 1})
 assert code == 200 and v2["rev"] == 2 and not v2["plan"]["problems"], v2
 code, got = ask("POST", url, {"doc": doc, "rev": 1})
 assert code == 409 and got["view"]["rev"] == 2, "someone else saved meanwhile"
 assert ask("POST", url, {"doc": {"lines": 3}, "rev": 2})[0] == 400
-assert ask("GET", url + "/plan.json")[0] == 404, "nothing to fly until it's approved"
+assert not PLAN.exists(), "nothing to fly until it's approved"
 code, got = ask("POST", url + "/approve", {"key": v["plan"]["key"]})
-assert code == 409, "only the plan that was looked at"
+assert code == 409 and not PLAN.exists(), "only the plan that was looked at"
 code, yes = ask("POST", url + "/approve", {"key": v2["plan"]["key"]})
-assert code == 200 and yes["status"] == "approved" and yes["approved"]["by"], yes.get("approved")
-code, plan = ask("GET", url + "/plan.json")
-assert code == 200 and len(plan["waypoints"]) == plan["waypoints"][-1]["n"] + 1 == v2["plan"]["stats"]["shots"]
+assert code == 200 and yes["status"] == "approved", yes.get("approved")
+plan = json.loads(PLAN.read_text())
+assert len(plan["waypoints"]) == plan["waypoints"][-1]["n"] + 1 == v2["plan"]["stats"]["shots"] and plan["key"] == v2["plan"]["key"]
 at = plan["start"]      # the photographer looked east: the drone starts east of them, facing east
 assert at["heading"] == 90 and at["lng"] > -116.15 and abs(at["lat"] - 34.01) < 1e-6, at
 assert abs((at["lng"] + 116.15) * 111320 * math.cos(math.radians(34.01)) - (15 - at["y"])) < 0.05
 
+assert ask("POST", url, {"doc": doc, "rev": 1})[0] == 409 and PLAN.exists(), "a change refused leaves it approved"
 changed = {**doc, "top": {"kind": "height", "m": 5}}
 code, v3 = ask("POST", url, {"doc": changed, "rev": 2})
-assert v3["status"] == "draft" and ask("GET", url + "/plan.json")[0] == 404, "a change makes it a draft"
+assert v3["status"] == "draft" and not PLAN.exists(), "a change makes it a draft"
 code, v4 = ask("POST", url, {"doc": doc, "rev": 3})
-assert v4["status"] == "approved", "undone, it's the plan that was approved"
+assert v4["status"] == "approved" and PLAN.exists(), "undone, it's the plan that was approved"
 assert ask("GET", "/api/flights")[1]["flights"][0]["status"] == "approved"
-assert ask("POST", url + "/unapprove", {})[1]["status"] == "draft"
-assert ask("POST", url + "/rename", {"name": " <b>East face</b> "})[1]["name"] == "<b>East face</b>"
-assert ask("POST", url + "/find", {"what": "face"})[1]["outline"] is None, "with no model to be had, it says so"
+assert ask("POST", url + "/rename", {"name": " <b>East face</b> "})[1]["name"] == "<b>East face</b>" and PLAN.exists()
+PLAN.unlink()
+planner.start(str(FOLDER), "", "")
+assert json.loads(PLAN.read_text())["waypoints"] == plan["waypoints"], "opened again, the app has every approved plan"
+assert ask("POST", url + "/unapprove", {})[1]["status"] == "draft" and not PLAN.exists()
 assert ask("POST", url + "/find", {"what": "lines"})[1] == {"lines": []}
 assert ask("POST", url + "/find", {"what": "gold"})[0] == 400
-assert ask("POST", "/api/flights", {"mesh": "https://boulderme.sh/m/0123456789ab"})[0] == 400
-
-# ---- a flight from a mesh's own photo: its camera, size, a climb's drawn line and a set of beta's holds
-import numpy as np  # noqa: E402
-
-import beta  # noqa: E402
-from capture_fixture import quat  # noqa: E402
-
-mid, pid = "aaaa00000001", "bbbb00000001"
-d, photos = server.MESHES / mid, server.PROJECTS / pid / "photos"
-d.mkdir(parents=True)
-photos.mkdir(parents=True)
-k = 0.5         # metres a unit: a wall 20 units wide and 16 high on z = 0, facing +z, and the ground before it
-grid = [(x, y, 0.0) for x in range(-10, 11) for y in range(17)] + [(x, 0.0, z) for x in range(-10, 11) for z in range(1, 31)]
-cell = lambda o, n, i, j: (o + i * n + j, o + (i + 1) * n + j, o + (i + 1) * n + j + 1, o + i * n + j + 1)     # noqa: E731
-quads = [cell(0, 17, i, j) for i in range(20) for j in range(16)] + [cell(357, 30, i, j) for i in range(20) for j in range(29)]
-(d / "mesh.ply").write_text("ply\nformat ascii 1.0\n" + f"element vertex {len(grid)}\nproperty float x\nproperty float y\nproperty float z\n"
-                            f"element face {2 * len(quads)}\nproperty list uchar int vertex_indices\nend_header\n"
-                            + "".join(f"{x} {y} {z}\n" for x, y, z in grid) + "".join(f"3 {a} {b} {c}\n3 {a} {c} {e}\n" for a, b, c, e in quads))
-turn = np.diag([1.0, -1.0, -1.0])       # upright, looking along -z from 24 units off and 4 up
-cam = {"name": "a.jpg", "q": quat(turn), "t": [float(x) for x in -turn @ np.array([0.0, 4.0, 24.0])],
-       "lens": {"model": 0, "width": 800, "height": 600, "params": [700.0, 400.0, 300.0]}}
-(d / "cameras.json").write_text(json.dumps([cam]))
-Image.new("RGB", (800, 600), (120, 110, 100)).save(photos / "a.jpg")
-(d / "scale.json").write_text(json.dumps({"status": "done", "metres_per_unit": k}))
-server.q("INSERT INTO projects(id,name,created,kind,status,mesh_id) VALUES(?,?,?,?,?,?)", pid, "p", 1.0, "user", "done", mid, write=True)
-server.q("INSERT INTO meshes(id,name,filename,source,created,lat,lng) VALUES(?,?,?,?,?,?,?)", mid, "Flat Rock", "mesh.ply", f"project:{pid}", 1.0, 34.0, -116.0, write=True)
-server.q("INSERT INTO climbs(id,source,source_id,name,grade,area_path) VALUES('cc','test','cc','Straight Up','V2','[]')", write=True)
-server.q("INSERT INTO mesh_links(mesh_id,climb_id,note,created) VALUES(?,'cc',NULL,1)", mid, write=True)
-server.draw_line(mid, "cc", [[1.0, 1.0, 0.0], [1.0, 5.0, 0.0], [2.0, 9.0, 0.0]], "Tom")
-import time  # noqa: E402
-server.make_lines(mid)
-beta.save_sets(d, [{"id": "s1", "name": "Mine", "climb": "cc", "holds": [{"id": 1, "p": [1.0, 5.0, 0.0], "role": "hand", "r_m": 0.1}]}])
-code, got = ask("GET", f"/api/flights/mesh/{mid}")
-assert code == 200 and [x["name"] for x in got["photos"]] == ["a.jpg"] and got["sets"] == [{"id": "s1", "name": "Mine", "climb": "cc", "holds": 1}], got
-code, got = ask("POST", "/api/flights", {"mesh": f"https://boulderme.sh/m/{mid}", "photo": "a.jpg", "set": "s1"})
-assert code == 201 and got["from"] == {"mesh": mid, "photo": "a.jpg"} and not got["plan"]["problems"], got
-assert abs(got["doc"]["scale"]["m"] - 12) < 0.05 and abs(got["doc"]["camera"]["eye_m"] - 2) < 0.05, got["doc"]
-wall = fp.wall_of(got["doc"], got["w"] / got["h"])
-assert math.dist(wall.at(got["doc"]["holds"][0]["at"]), (0.5, 2.5)) < 0.05, "the hold, 1 unit right and 5 up, at half a metre a unit"
-assert len(got["doc"]["lines"]) == 1 and math.dist(wall.at(got["doc"]["lines"][0]["pts"][-1]), (1.0, 4.5)) < 0.05
-assert {p["kind"] for p in got["plan"]["passes"]} == {"face", "line", "hold"}
-assert ask("POST", "/api/flights", {"mesh": mid, "photo": "../a.jpg"})[0] in (201, 400) and ask("POST", "/api/flights", {"mesh": mid, "photo": "b.jpg"})[0] == 400
-for one in ask("GET", "/api/flights")[1]["flights"]:
-    if one["id"] != fid:
-        assert ask("DELETE", f"/api/flights/{one['id']}")[0] == 200
-print("a flight from a mesh OK")
-
-assert ask("DELETE", url, token=None)[0] == 401 and ask("DELETE", url)[0] == 200
-assert ask("GET", url)[0] == 404 and ask("DELETE", url)[0] == 404 and not list((tmp / "flights").glob("*"))
-print("the server's flights OK")
-httpd.shutdown()
+assert ask("DELETE", url, cookie="planner=")[0] == 403 and ask("DELETE", url)[0] == 200
+assert ask("GET", url)[0] == 404 and ask("DELETE", url)[0] == 404 and not list(FOLDER.glob("*"))
+print("the app's planner OK")
 print("ALL FLIGHT TESTS PASSED")
 os._exit(0)
