@@ -55,6 +55,9 @@ dependencies {
         exclude(module = "library-anti-distortion")     // as DJI's own sample app leaves out
     }
     compileOnly("com.dji:dji-sdk-provided:4.18")        // "its provided part": the classes to compile against, which the SDK unpacks on the phone
+    // what DJI's own screens are laid out with, which its pom doesn't say
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.constraintlayout:constraintlayout:2.2.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")    // finds the climber (People.kt; MIT)
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
