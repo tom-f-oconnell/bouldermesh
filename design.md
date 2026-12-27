@@ -121,7 +121,10 @@ identical runs, so anything from one or two seeds is only suggestive.
   - [Holds (`backend/flightholds.py`)](#holds-backendflightholdspy)
   - [Scenery (`backend/flightscenery.py`)](#scenery-backendflightscenerypy)
   - [From a mesh's own photo (`backend/flightmesh.py`)](#from-a-meshs-own-photo-backendflightmeshpy)
-  - [What a flying app still needs](#what-a-flying-app-still-needs)
+  - [Sides, and how near](#sides-and-how-near)
+  - [Round a boulder (`backend/flightaround.py`)](#round-a-boulder-backendflightaroundpy)
+  - [Following a climber (`backend/flightfollow.py`)](#following-a-climber-backendflightfollowpy)
+  - [The flying app (`app/flyer`, `core/fly`)](#the-flying-app-appflyer-corefly)
 
 </details>
 <!-- /contents -->
@@ -6405,8 +6408,61 @@ that photo sees. Lines are cut where the rock hides them. On a made-up leaning, 
 within 6 to 11 cm of the mesh's, in all four orientations. Untested on a real mesh: uneven ground, corners, and faces that
 aren't planes.
 
-### What a flying app still needs
+### Sides, and how near
 
-DJI's Mobile SDK v4 flies a Mini 2 from a phone by virtual sticks, with no waypoints of its own. So the app has to line the
-drone up with the wall by matching its video to the photo, hold its distance from the rock by vision, as GPS can't, tell
-where the rock ends, stop on any stick input or lost link, and be tried in DJI's simulator and then far off open rock first.
+A flight's sides are set like its top and bottom: the outline's edge, on while there's rock (by `side_m` at most), a
+place in the photo, or metres from its middle. Shots past what the photo shows say which way ("up", "left", "right"); a
+corner is "up". Columns are flown seen-first, then outwards to each side, so that the first picture without rock ends
+that side. A column that goes on above the photo is always flown upwards. `clear_m`, from 0.5 m, is how near anything may
+come, and with `relief_m` is the file's `rules.nearest_plane_m`: no distance from the rock is written in the app.
+
+### Round a boulder (`backend/flightaround.py`)
+
+The photo shows one side, so the rest is taken as a convex footprint: the outline's width by a depth the user gives (or
+as deep as it's wide), or a mesh's own, filled to the highest point the photo shows. Nothing comes within
+`relief_m + clear_m` of it unless it's that far above its top (`rules.around_top_m`). Straight legs cut a ring's
+corners, so the ring is put out until every leg is clear, not only its ends, and `flightplan.py` puts places to go by
+wherever a leg between passes, or to and from the start, would come too near.
+
+### Following a climber (`backend/flightfollow.py`)
+
+A rail: for each half metre of the line, the one place at the asked turn, angle above and distance. Where the flying
+heights, the rock or the gimbal are in the way, the angle above gives way first, then the turn towards square on, then
+the distance grows, each smoothly, so the rail has no jumps. It's never nearer than `away_m` (4 m at the least, whatever
+`clear_m` is) and never more than 60 degrees above, so never right over the climber. With no line, the drone keeps to the
+part of the wall the outline shows.
+
+### The flying app (`app/flyer`, `core/fly`)
+
+**An app of its own.** DJI's Mobile SDK v4 (4.18) is 59 MB, closed, packed, built for Android 13 (target 33) where the
+capture app is at 35, and asks for its own permissions; every phone with the capture app would get all that as an update,
+for the few who have a drone. Apart, neither can break the other. What's worth sharing is shared: the pilot, the vision
+and signing in are the shared core's or use its code, and flights are planned and approved on the site either way. The
+SDK's own terms aren't the AGPL's: whoever but the author passes on a build of the flyer needs a permission the
+[licence](README.md#licence) doesn't give yet, as it does for SAM 3D Body.
+
+**The pilot** (`Pilot.kt`) is a state machine with no clock of its own, stepped 20 times a second with the drone's
+telemetry and what vision saw; it answers with stick speeds, whether it holds control at all, a photo to take and a
+sentence. It adds up the drone's own speeds, corrected by vision's poses (three that agree before the first is
+believed), and carries how unsure that is. Control is only taken on a button press; a touched stick hands it back until
+resume, which lines up again first. It hovers on video older than a second, a lost link, poor GPS with no pose, a doubt
+over a quarter of the distance it must keep, or a climber unseen for 2 s. It keeps a margin of twice its doubt, and gusts,
+inside every limit, so a waypoint planned right at a limit is photographed from further out.
+
+**Vision** (`Eyes*.kt`) matches each frame to the plan's photo by SIFT, every point taken to lie on the flat wall; too
+near for that, to earlier frames that were placed, their doubt adding up. Distance to the rock also comes from parallax.
+Rock is told from sky and plants by colour and smoothness, crudely. People are found by YOLOX-Nano. Ultralytics' YOLOs
+weren't used, though AGPL as this is: they'd stand in the way of the commercial licence.
+
+**Whose sticks.** `Loop.kt` alone decides: the pilot's only while it claims control, never while a stick is touched, and
+never unless DJI's simulator is running or flying for real was confirmed since the app was opened. Every axis and sign
+is in `Sticks.kt`: in velocity mode DJI's "roll" is speed ahead and "pitch" speed to the right.
+
+**Tried so far (Dec 27, 2026), all of it made up.** In `Sim.kt`'s world (gusts, lag, drifting speeds, lost video, rock 0.4 m
+nearer than planned), 40 flights of each of four plans kept every limit. In deliberately rough weather 4 of 40 crossed
+one, by 0.12 m at most. 12 random boulder plans from `flightplan.py`, flown twice each, kept their distance from the
+planned rock; in one the simulated rock, further out than the plan's `relief_m` allowed for, was 4 cm nearer than
+`clear_m`. Poses were within 1 cm on a synthetic flat wall. On photos of climbers the detector finds most of them.
+**Not tried:** a drone, DJI's simulator, real video. Known to be weak: rock that repeats itself (bands, blocks)
+gave confident poses 3 m out in a test; dry grass and buildings count as rock; the video's field of view is assumed.
+Try it in DJI's simulator, then far out from an open wall, before anything near rock or a climber.

@@ -6,7 +6,7 @@
 <title>Drone flights · BoulderMesh</title>
 <style>
   :root { --bg: #f6f5f2; --card: #fff; --fg: #222; --mute: #5f5f5f; --line: #d5d3cd; --focus: #1f5fc9; --good: #17773a; --warn: #8f5600; --bad: #b3261e;
-          --face: #2f6bff; --route: #ff8a00; --hold: #f53dff; --scenery: #12a36b; --stage: #26272a; }      /* a pass's colour by its kind */
+          --face: #2f6bff; --route: #ff8a00; --hold: #f53dff; --scenery: #12a36b; --around: #00a8c6; --follow: #8a5cff; --stage: #26272a; }      /* a pass's colour by its kind */
   @media (prefers-color-scheme: dark) { :root { --bg: #17181a; --card: #222427; --fg: #e8e8e8; --mute: #a3a3a3; --line: #3d3f44; --focus: #7fb0ff;
           --good: #5fd07f; --warn: #f0a63a; --bad: #ff7b7b; --stage: #0e0f10; } }
   * { box-sizing: border-box; }
@@ -53,9 +53,11 @@
   .row > .grow, .row > input[type=text] { flex: 1; min-width: 0; } .row label { display: flex; align-items: center; }
   .f { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin: 5px 0; }
   .f > span:first-child { flex: 1; } .f .u { color: var(--mute); width: 2.6em; font-size: 12px; }
+  .alert { border-left: 4px solid var(--bad); padding: 4px 8px; margin: 6px 0; color: var(--bad); } .alert b { display: block; }
+  .big { font-size: 15px; font-weight: 600; } #safe input[type=number] { font-weight: 600; }
   .sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; flex: none; }
   details > summary { cursor: pointer; color: var(--focus); margin: 6px 0; }
-  .stats { display: grid; grid-template-columns: 1fr auto; gap: 1px 12px; margin: 4px 0; } .stats b { text-align: right; font-weight: 600; }
+  .stats { display: grid; grid-template-columns: minmax(55%, 1fr) auto; gap: 1px 12px; margin: 4px 0; } .stats b { text-align: right; font-weight: 600; }
   #sketch { width: 100%; height: 230px; display: block; border: 1px solid var(--line); border-radius: 6px; touch-action: none; cursor: grab; background: var(--bg); }
   .bar { padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--card); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .bar.warnbar { border-left: 4px solid var(--warn); }
@@ -82,7 +84,7 @@
 
 <main id="list" hidden>
   <p>Plan a drone flight from one photo of a rock face: mark what to cover, check the plan, and approve it.
-    <b>Nothing flies from here yet.</b> An approved plan is the file a flying app would follow.</p>
+    Nothing flies from this page: an approved plan is what the flying app follows.</p>
   <div class="card"><h2>Your flights</h2><div id="flights" class="mute">Loading…</div></div>
   <div class="card"><h2>New flight from a photo</h2>
     <div id="drop"><label>Choose a photo of the wall <input type="file" id="file" accept="image/*"></label>
@@ -210,24 +212,34 @@ async function blobUrl(u) {
 // The settings a plan takes and what they're called here: [key, label, unit, least, most, step]. Units: m (a length, shown
 // in the visitor's units), deg, pct, mm, ms (metres a second), min. Defaults are the server's (the contract's SETTINGS).
 const DEFAULTS = { drone: 'mini2', face_away_m: 8, line_away_m: 5, hold_away_m: 3, clear_m: 3, relief_m: 1, low_m: 2, high_m: 60, overlap: 80, side: 70,
-  line_views: 'few', face_views: 1, margin_m: 1, speed_ms: 1.5, battery_min: 18, hold_mm: 0.5, scenery_out_m: 12 };
-const BASIC = [['face_away_m', 'Distance from the rock, whole face', 'm', 2, 60, .5], ['line_away_m', 'Distance from the rock, along lines', 'm', 2, 40, .5],
+  line_views: 'few', face_views: 1, margin_m: 1, speed_ms: 1.5, battery_min: 18, hold_mm: 0.5, scenery_out_m: 12, side_m: 15 };
+// The nearest the drone may come to the rock: the settings clear_m and relief_m, in a section of their own (the "safe distance").
+const CLEAR = ['clear_m', 'Never nearer the rock than', 'm', .5, 20, .5], RELIEF = ['relief_m', 'The rock may stand out from flat by', 'm', 0, 10, .5];
+const NEAR_M = 2;            // below this from the rock, a plain warning: the drone can't see ahead of it and its GPS is off by a metre or more
+const PERSON_M = 4;          // never nearer a climber than this, whatever the rock's distance is set to
+// mm of rock a pixel of the DJI Mini 2's camera covers from a metre away, square on, as flightgeom.mm_per_px() has it: a lens like
+// 24 mm on full frame (43.2666 mm corner to corner), and a 4000 by 3000 picture (5000 corner to corner). 0.3606.
+const MM_AT_1M = 2000 * (43.2666 / 2 / 24) * (4000 / 5000) / 4000;
+const SIDE = { left: { kind: 'photo' }, right: { kind: 'photo' } };      // a side's limit where the doc says none
+const FOLLOW = { line: null, turn: 30, up: 10, away_m: 6 }, BOULDER = { depth_m: null, over: true, footprint: null };
+const BASIC = [['face_away_m', 'Distance from the rock, whole face', 'm', 2, 60, .5], ['line_away_m', 'Distance from the rock, along lines', 'm', 1, 30, .5],
   ['hold_mm', 'Detail wanted on holds, a pixel', 'mm', .2, 5, .1], ['overlap', 'Overlap between rows of photos', 'pct', 50, 95, 5],
   ['side', 'Overlap between photos side by side', 'pct', 40, 95, 5], ['speed_ms', 'Flying speed', 'ms', .3, 8, .1]];
 const CAMERA = [['pitch', 'Camera tilted up by', 'deg', -60, 80, 1], ['roll', 'Camera turned clockwise by', 'deg', -45, 45, 1],
   ['turn', 'Wall turned: right side further off by', 'deg', -70, 70, 1], ['lean', 'Wall overhangs by (below 0: a slab)', 'deg', -60, 60, 1],
   ['hfov', 'Photo\'s field of view, side to side', 'deg', 10, 140, 1], ['eye_m', 'Camera\'s height above the ground', 'm', 0, 10, .1]];
-const LIMITS = [['clear_m', 'Never nearer the rock than', 'm', 1.5, 30, .5], ['relief_m', 'Rock may stand out from flat by', 'm', 0, 10, .5],
-  ['low_m', 'Lowest flying height', 'm', .5, 30, .5], ['high_m', 'Highest flying height', 'm', 2, 120, 1], ['margin_m', 'Margin around what\'s covered', 'm', 0, 10, .5],
-  ['hold_away_m', 'Distance from the rock, at holds', 'm', 1.5, 20, .5], ['scenery_out_m', 'Surroundings: how far out', 'm', 3, 80, 1],
+const LIMITS = [['low_m', 'Lowest flying height', 'm', .5, 30, .5], ['high_m', 'Highest flying height', 'm', 2, 120, 1], ['margin_m', 'Margin around what\'s covered', 'm', 0, 10, .5],
+  ['hold_away_m', 'Distance from the rock, at holds', 'm', .5, 20, .5], ['scenery_out_m', 'Surroundings: how far out', 'm', 3, 80, 1],
   ['battery_min', 'Minutes flown on one battery', 'min', 5, 31, 1]];
-const KIND = { face: ['var(--face)', 'Whole face'], line: ['var(--route)', 'Lines'], hold: ['var(--hold)', 'Holds'], scenery: ['var(--scenery)', 'Surroundings'] };
+const KIND = { face: ['var(--face)', 'Whole face'], line: ['var(--route)', 'Lines'], hold: ['var(--hold)', 'Holds'], scenery: ['var(--scenery)', 'Surroundings'],
+  around: ['var(--around)', 'Round the boulder'] };
 const LINE_COLOURS = ['#ffd400', '#00e5ff', '#ff7ad9', '#7dff6b', '#ffa64d', '#b9a3ff'];
 const TOOLS = [['select', 'Select'], ['line', 'Draw line'], ['outline', 'Outline wall'], ['trace', 'Trace a drawn line'], ['hold', 'Mark a hold']];
 const HINTS = { select: 'Drag a point to move it. Click a line to add a point. Drag empty space to move the photo.',
   line: 'Click point by point, or drag to draw freehand. Double-click, Enter or Done finishes.', outline: 'Click around the wall\'s edge, or drag around it. Double-click, Enter or Done closes it.',
   trace: 'Tap a line that\'s already drawn on the photo.', hold: 'Tap a hold to mark it.', scale: 'Tap the two ends of something whose length you know.',
-  foot: 'Tap where the wall meets the ground.', top: 'Tap the highest place to cover.', bottom: 'Tap the lowest place to cover.' };
+  foot: 'Tap where the wall meets the ground.', top: 'Tap the highest place to cover.', bottom: 'Tap the lowest place to cover.',
+  left: 'Tap where the covering should stop on the left.', right: 'Tap where the covering should stop on the right.' };
 const U = () => imperial();
 const unitName = u => ({ m: U() ? 'ft' : 'm', deg: '°', pct: '%', mm: 'mm', ms: U() ? 'mph' : 'm/s', min: 'min' })[u];
 const factor = u => u === 'm' ? (U() ? FT : 1) : u === 'ms' ? (U() ? .44704 : 1) : 1;      // metres (or m/s) in one of the shown unit
@@ -241,6 +253,8 @@ let vb = { x: 0, y: 0, k: 1 };          // the photo pixel at the stage's top le
 const W = () => view.w, H = () => view.h;
 const S = k => ({ ...DEFAULTS, ...(doc.settings || {}) })[k];
 const clone = o => JSON.parse(JSON.stringify(o));
+const side = w => doc[w] || SIDE[w];
+const mmAt = m => +(MM_AT_1M * m).toFixed(2);      // mm a pixel from this many metres
 const newId = (list, p) => { for (let i = 1; ; i++) if (!list.some(x => x.id === p + i)) return p + i; };
 
 /* history: whole docs, one step for each finished change */
@@ -364,6 +378,13 @@ function drawOver() {
   if (doc.foot) mark(doc.foot, 'foot', 'Foot of the wall');
   if (doc.top?.kind === 'point' && doc.top.at) mark(doc.top.at, 'top', 'Top');
   if (doc.bottom?.kind === 'point' && doc.bottom.at) mark(doc.bottom.at, 'bottom', 'Bottom');
+  for (const w of ['left', 'right']) if (doc[w]?.kind === 'point' && doc[w].at) {      // a side's bound: an upright line through its place, dragged by any part of it
+    const x = doc[w].at[0] * W(), a = edit ? `class="pt" data-k="${w}" data-id="" data-i="0"` : 'pointer-events="none"';
+    s += `<line x1="${x}" y1="0" x2="${x}" y2="${H()}" stroke="#000" stroke-width="${4.5 * k}" pointer-events="none"/>
+          <line id="bound-${w}" x1="${x}" y1="0" x2="${x}" y2="${H()}" stroke="${isSel(w, '', 0) ? '#fff' : '#ff5a4d'}" stroke-width="${2.2 * k}" stroke-dasharray="${10 * k} ${6 * k}" pointer-events="none"/>
+          <line ${a} x1="${x}" y1="0" x2="${x}" y2="${H()}" stroke="transparent" stroke-width="${18 * k}" style="cursor:ew-resize"/>`;
+    mark(doc[w].at, w, w === 'left' ? 'Left bound' : 'Right bound');
+  }
   if (pending?.pts.length) {
     const pts = pending.pts.map(P).join(' ');
     s += `<polyline points="${pts}" fill="none" stroke="#000" stroke-width="${6 * k}" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
@@ -378,10 +399,44 @@ function drawPlan() {
   if (plan && showShots) {
     const lim = (pts, text) => { if (pts?.length > 1) s += `<polyline points="${pts.map(P).join(' ')}" fill="none" stroke="#000" stroke-width="${4 * k}"/><polyline points="${pts.map(P).join(' ')}" fill="none" stroke="#ff5a4d" stroke-width="${2 * k}" stroke-dasharray="${10 * k} ${6 * k}"/>` + label(pts[0], text, 16); };
     lim(plan.limits?.top_line, 'Flying stops here (top)'); lim(plan.limits?.bottom_line, 'Flying stops here (bottom)');
+    lim(plan.limits?.left_line, 'Flying stops here (left)'); lim(plan.limits?.right_line, 'Flying stops here (right)');
+    s += followOnPhoto(plan, k);
     for (const p of plan.passes || []) for (const sh of p.shots) if (sh.photo)
       s += `<circle cx="${sh.photo[0] * W()}" cy="${sh.photo[1] * H()}" r="${3.2 * k}" fill="${KIND[p.kind]?.[0] || '#fff'}" stroke="#fff" stroke-width="${.9 * k}"/>`;
   }
   $('#plan').innerHTML = `<g pointer-events="none" opacity="${planOld ? .45 : 1}">${s}</g>`;
+}
+// A place on the wall (s along it, h up it, metres) as a place in the photo, from the photo's places of the wall's four corners
+// (plan.wall.photo_box: top left, top right, bottom right, bottom left). null where the corners aren't all in front of the camera.
+function onPhoto(plan) {
+  const w = plan.wall, b = w?.photo_box;
+  if (!b || b.length !== 4 || b.some(p => !p) || !(w.s1 > w.s0) || !(w.top > w.bottom)) return null;
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = b, dx1 = x1 - x2, dx2 = x3 - x2, dy1 = y1 - y2, dy2 = y3 - y2, sx = x0 - x1 + x2 - x3, sy = y0 - y1 + y2 - y3;
+  const det = dx1 * dy2 - dx2 * dy1; if (Math.abs(det) < 1e-12) return null;
+  const g = (sx * dy2 - dx2 * sy) / det, h = (dx1 * sy - sx * dy1) / det;      // Heckbert's square-to-quad
+  const a = x1 - x0 + g * x1, bb = x3 - x0 + h * x3, d = y1 - y0 + g * y1, e = y3 - y0 + h * y3;
+  return (s, hh) => { const u = (s - w.s0) / (w.s1 - w.s0), v = (w.top - hh) / (w.top - w.bottom), q = g * u + h * v + 1; return q > 1e-6 ? [(a * u + bb * v + x0) / q, (d * u + e * v + y0) / q] : null; };
+}
+const followText = f => `${fmtLen(f.away_m, 1)} away, ${Math.abs(f.turn)}° to ${f.turn < 0 ? 'their left' : 'their right'}, ${Math.abs(f.up)}° ${f.up < 0 ? 'below' : 'above'}`;
+// The climber's way that's followed, on the photo: the line's own points, or (no line) the part of the wall where the climber may be
+function followOnPhoto(plan, k) {
+  const f = plan.follow; if (!f) return '';
+  const to = onPhoto(plan), lean = (plan.wall?.lean || 0) * Math.PI / 180, c = 'var(--follow)';
+  let pts = null, s = '';
+  if (f.rail?.length && to) pts = f.rail.map(r => r.climber && to(r.climber[0], r.climber[2] / (Math.cos(lean) || 1))).filter(Boolean);
+  if (!(pts?.length > 1)) pts = doc.lines.find(l => l.id === f.line)?.pts || null;
+  if (pts?.length > 1) {
+    const top = pts.reduce((a, b) => b[1] < a[1] ? b : a), [x, y] = [top[0] * W(), top[1] * H()];
+    s += `<polyline id="follow-way" points="${pts.map(P).join(' ')}" fill="none" stroke="${c}" stroke-opacity=".55" stroke-width="${13 * k}" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="${x}" cy="${y - 20 * k}" r="${5 * k}" fill="${c}" stroke="#fff" stroke-width="${1.5 * k}"/>
+          <path d="M${x},${y - 15 * k}v${13 * k}M${x - 7 * k},${y - 9 * k}h${14 * k}M${x - 6 * k},${y + 8 * k}l${6 * k},${-10 * k}l${6 * k},${10 * k}" fill="none" stroke="#fff" stroke-width="${4.5 * k}" stroke-linecap="round"/>
+          <path d="M${x},${y - 15 * k}v${13 * k}M${x - 7 * k},${y - 9 * k}h${14 * k}M${x - 6 * k},${y + 8 * k}l${6 * k},${-10 * k}l${6 * k},${10 * k}" fill="none" stroke="${c}" stroke-width="${2.5 * k}" stroke-linecap="round"/>`
+      + label([top[0], top[1]], 'Climber followed: ' + followText(f), -34);
+  } else if (f.sheet && to) {
+    const q = [[f.sheet.s0, f.sheet.h1], [f.sheet.s1, f.sheet.h1], [f.sheet.s1, f.sheet.h0], [f.sheet.s0, f.sheet.h0]].map(p => to(...p));
+    if (q.every(Boolean)) s += `<polygon id="follow-way" points="${q.map(P).join(' ')}" fill="${c}" fill-opacity=".18" stroke="${c}" stroke-width="${2.5 * k}" stroke-dasharray="${3 * k} ${5 * k}"/>` + label(q[0], 'A climber anywhere here is followed: ' + followText(f), 18);
+  }
+  return s;
 }
 function drawPhoto() { setView(); drawPlan(); drawOver(); }
 
@@ -416,15 +471,18 @@ function removeSel() {
   if (!sel) return;
   const s = sel; sel = null;
   change(() => {
-    if (s.k === 'line') { const l = doc.lines.find(x => x.id === s.id); if (l) { l.pts.splice(s.i, 1); if (l.pts.length < 2) doc.lines = doc.lines.filter(x => x !== l); } }
+    if (s.k === 'line') { const l = doc.lines.find(x => x.id === s.id); if (l) { l.pts.splice(s.i, 1); if (l.pts.length < 2) { doc.lines = doc.lines.filter(x => x !== l); unfollow(); } } }
     else if (s.k === 'outline' && doc.outline) { doc.outline.splice(s.i, 1); if (doc.outline.length < 3) doc.outline = null; }
     else if (s.k === 'hold') doc.holds = doc.holds.filter(h => h.id !== s.id);
     else if (s.k === 'foot') doc.foot = null;
     else if (s.k === 'scale') doc.scale = null;
     else if (s.k === 'top' || s.k === 'bottom') doc[s.k] = { kind: 'rock' };
+    else if (s.k === 'left' || s.k === 'right') doc[s.k] = { kind: 'photo' };
   });
 }
-function clearAll() { sel = null; pending = null; change(() => { doc.lines = []; doc.holds = []; doc.outline = null; note = 'Cleared the lines, holds and outline. Undo brings them back.'; }); }
+// a climber followed up a line that's gone is followed wherever they are
+function unfollow() { if (doc.follow?.line && !doc.lines.some(l => l.id === doc.follow.line)) doc.follow = { ...doc.follow, line: null }; }
+function clearAll() { sel = null; pending = null; change(() => { doc.lines = []; doc.holds = []; doc.outline = null; unfollow(); note = 'Cleared the lines, holds and outline. Undo brings them back.'; }); }
 const ptsOf = s => s.k === 'line' ? doc.lines.find(l => l.id === s.id)?.pts : s.k === 'outline' ? doc.outline : s.k === 'scale' ? doc.scale?.pts : null;
 function moveSel(p) {
   const s = sel; if (!s) return;
@@ -456,6 +514,7 @@ function place(p) {      // a tap with one of the tools that put a single thing 
   }
   if (tool === 'foot') { tool = 'select'; return change(() => { doc.foot = p; }); }
   if (tool === 'top' || tool === 'bottom') { const t = tool; tool = 'select'; return change(() => { doc[t] = { kind: 'point', at: p, margin_m: doc[t]?.margin_m ?? 2 }; }); }
+  if (tool === 'left' || tool === 'right') { const t = tool; tool = 'select'; return change(() => { doc[t] = { kind: 'point', at: p, margin_m: doc[t]?.margin_m ?? 1 }; }); }
 }
 
 /* pointers: one finger or the mouse draws, drags or pans; two fingers pinch */
@@ -591,6 +650,53 @@ function limitRows(w) {
     + (l.kind === 'point' ? `<div class="row"><span class="grow mute">${l.at ? 'Placed. Drag it to move it.' : 'Not placed yet.'}</span><button id="f-${w}-place" aria-pressed="${tool === w}">${l.at ? 'Place again' : 'Place it'}</button></div>`
       + num(`f-${w}-margin`, top ? 'And this much above it' : 'And this much below it', l.margin_m ?? 0, 'm', 0, 30, .5) : '');
 }
+function sideRows(w) {
+  const l = side(w), left = w === 'left', opt = (v, t) => `<option value="${v}" ${l.kind === v ? 'selected' : ''}>${t}</option>`;
+  return `<h3 id="h-${w}">${left ? 'Left to' : 'Right to'}</h3>
+    <div class="row"><select id="f-${w}-kind" aria-labelledby="h-${w}" class="grow">${opt('photo', doc.outline ? 'The outline\'s edge' : 'The photo\'s edge')}
+      ${opt('rock', 'On past the photo, while there\'s rock')}${opt('point', 'A bound placed in the photo')}${opt('distance', 'A distance from the photo\'s middle')}</select></div>`
+    + (l.kind === 'rock' ? num(`f-${w}-side`, 'At most this far past the photo', S('side_m'), 'm', 0, 60, 1)
+      + `<small>Past the photo nothing is known of the rock: the drone goes on only while its camera still shows rock. The same most for both sides.</small>` : '')
+    + (l.kind === 'point' ? `<div class="row"><span class="grow mute">${l.at ? 'Placed: the upright line on the photo. Drag it to move it.' : 'Not placed yet.'}</span><button id="f-${w}-place" aria-pressed="${tool === w}">${l.at ? 'Place again' : 'Place it'}</button></div>`
+      + num(`f-${w}-margin`, left ? 'And this much further left' : 'And this much further right', l.margin_m ?? 0, 'm', 0, 30, .5) : '')
+    + (l.kind === 'distance' ? num(`f-${w}-m`, left ? 'Left of the photo\'s middle by' : 'Right of the photo\'s middle by', l.m, 'm', 0, 200, .5) : '');
+}
+function safeSection() {
+  const clear = S('clear_m'), relief = S('relief_m'), near = clear < NEAR_M;
+  return `<section id="safe" class="${near ? 'need' : ''}"><h2>Safe distance from the rock ${near ? '<span class="tag bad">Very close</span>' : ''}</h2>
+    <p class="mute">The drone never comes nearer the rock than this, whatever else is asked of it.</p>
+    ${num('s-clear_m', CLEAR[1], clear, ...CLEAR.slice(2), 'data-set="clear_m"')}
+    ${num('s-relief_m', RELIEF[1], relief, ...RELIEF.slice(2), 'data-set="relief_m"')}
+    <div class="stats"><span>Finest detail, at that nearest distance</span><b id="safe-mm" class="big">${mmAt(clear)} mm a pixel</b>
+      <span>Kept from the wall's flat plane</span><b id="safe-plane">${fmtLen(clear + relief, 1)}</b></div>
+    <small>With the DJI Mini 2's camera a pixel covers 1 mm from ${fmtLen(1 / MM_AT_1M, 1)}, and 0.5 mm from ${fmtLen(.5 / MM_AT_1M, 1)}.
+      Holds are photographed from ${fmtLen(Math.max(clear, S('hold_away_m')), 1)} at the nearest (Advanced has that distance).</small>
+    <div id="safe-warn" class="alert" role="alert" ${near ? '' : 'hidden'}><b>Under ${fmtLen(NEAR_M, 1)} is very close.</b>
+      The Mini 2 can't see what's ahead of it, and its GPS can be off by a metre or more. Only fly this with the app's camera holding the distance, and a hand on the sticks.</div></section>`;
+}
+function boulderRows() {
+  const b = doc.boulder;
+  return `<h3>A boulder</h3><div class="row"><label><input type="checkbox" id="f-boulder" ${b ? 'checked' : ''}>Fly all the way round it</label></div>`
+    + (b ? `<div class="row"><select id="f-boulder-depth" aria-label="How deep the boulder is" class="grow"><option value="" ${b.depth_m == null ? 'selected' : ''}>As deep as it's wide</option>
+        <option value="m" ${b.depth_m != null ? 'selected' : ''}>A depth I give</option></select></div>
+      ${b.depth_m != null ? num('f-boulder-m', 'Front to back', b.depth_m, 'm', .5, 60, .5) : ''}
+      <div class="row"><label><input type="checkbox" id="f-boulder-over" ${b.over !== false ? 'checked' : ''}>And over the top, looking down</label></div>
+      ${b.footprint ? '<small>Its shape on the ground is the mesh\'s own.</small> ' : ''}
+      <div id="boulder-note" class="warn"><b>The far side isn't in the photo.</b> Its shape there is a guess from the ${b.depth_m != null ? 'depth you give' : 'width'}, and nothing is known of what stands behind it:
+        walk round it before you approve.</div>` : '');
+}
+function followSection() {
+  const f = doc.follow;
+  return `<section id="followsec"><h2>Follow a climber</h2>
+    <div class="row"><label><input type="checkbox" id="f-follow" ${f ? 'checked' : ''}>Keep a climber in the picture as they climb</label></div>`
+    + (f ? `<label class="f"><span>Up which line</span><select id="f-follow-line"><option value="">None: wherever they are on the face</option>${doc.lines.map(l =>
+        `<option value="${esc(l.id)}" ${f.line === l.id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
+      ${num('f-follow-turn', 'To the climber\'s right by (below 0: their left)', f.turn ?? FOLLOW.turn, 'deg', -80, 80, 5)}
+      ${num('f-follow-up', 'Above the climber by (below 0: beneath)', f.up ?? FOLLOW.up, 'deg', -30, 70, 5)}
+      ${num('f-follow-away', 'Distance from the climber', f.away_m ?? FOLLOW.away_m, 'm', PERSON_M, 30, .5)}
+      <small>Right and left as someone facing the wall has them. Never nearer a person than ${fmtLen(PERSON_M, 1)}, however near the rock may be flown.
+        <b>The climber must agree to it.</b></small>` : '<small class="mute">From a side and a distance you choose. Shown on the photo and in the sketch.</small>') + '</section>';
+}
 function panel() {
   const plan = view.plan, st = plan?.stats || {}, need = !doc.scale || (doc.scale.kind === 'length' && !(doc.scale.m > 0));
   const keep = document.activeElement?.id, approved = view.status === 'approved' && seq === savedSeq;
@@ -605,6 +711,7 @@ function panel() {
     <div class="row"><small class="grow">${doc.outline ? 'Inside the outline drawn.' : 'All of the photo: no outline is drawn.'}</small>${doc.outline ? '<button id="f-nooutline">Remove outline</button>' : '<button id="f-findface">Find the wall</button>'}</div>
     <h3>Lines, covered closer and from more angles</h3>${doc.lines.map((l, i) => item('line', l, i)).join('') || '<div class="mute">None yet. Draw one, or trace one that\'s on the photo.</div>'}
     <h3>Holds, covered very close for fine detail</h3>${doc.holds.map((h, i) => item('hold', h, i)).join('') || '<div class="mute">None yet. Mark one with the hold tool.</div>'}
+    ${boulderRows()}
     <h3>Around the rock</h3><div class="row"><label><input type="checkbox" id="f-scenery" ${doc.scenery ? 'checked' : ''}>The surroundings, for the scenery</label></div></section>`;
   s += `<section id="size" class="${need ? 'need' : ''}"><h2>Size of the wall ${need ? '<span class="tag warn">Needed first</span>' : ''}</h2>
     <p class="mute">A photo shows directions, not distances. Say one of these, or the plan is only a preview.</p>
@@ -616,7 +723,9 @@ function panel() {
     <h3>Where the wall meets the ground</h3>
     <div class="row"><span class="grow mute">${doc.foot ? 'Placed. Drag it to move it.' : 'Not placed: taken as level with your feet.'}</span>
       <button id="f-foot" aria-pressed="${tool === 'foot'}">${doc.foot ? 'Place again' : 'Place it'}</button>${doc.foot ? '<button id="f-nofoot">Remove</button>' : ''}</div></section>`;
-  s += `<section><h2>How far up and down</h2>${limitRows('top')}${limitRows('bottom')}</section>`;
+  s += safeSection();
+  s += `<section id="extent"><h2>How far up, down and to the sides</h2>${limitRows('top')}${limitRows('bottom')}${sideRows('left')}${sideRows('right')}</section>`;
+  s += followSection();
   s += `<section><h2>Flight settings</h2><div class="mute">Drone: DJI Mini 2</div>
     ${BASIC.map(([k, l, u, a, b, d]) => num('s-' + k, l, S(k), u, a, b, d, `data-set="${k}"`)).join('')}
     <label class="f"><span>Angles around each line</span><select id="s-line_views" data-set="line_views">${[['few', 'A few (5)'], ['more', 'More (9)'], ['most', 'Most (15)']].map(([v, t]) => `<option value="${v}" ${S('line_views') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
@@ -628,7 +737,7 @@ function panel() {
   // the plan
   const stat = (l, v) => v == null || v === '' ? '' : `<span>${l}</span><b>${v}</b>`;
   const mm = v => v == null ? null : `${+(+v).toFixed(2)} mm a pixel`;
-  const beyond = (plan?.passes || []).reduce((n, p) => n + p.shots.filter(x => x.beyond).length, 0);
+  const past = pastPhoto(plan), fol = plan?.follow, around = (plan?.passes || []).filter(p => p.kind === 'around');
   s += `<section id="plansec" aria-live="polite"><h2>The plan ${planOld || saving ? '<small>(updating…)</small>' : ''}</h2>`
     + (!plan ? '<div class="mute">No plan yet.</div>' : `
     ${(plan.problems || []).length ? `<div class="bad"><b>To fix before it can be approved</b><ul>${plan.problems.map(p => `<li>${esc(unitsIn(p))}</li>`).join('')}</ul></div>` : ''}
@@ -636,14 +745,20 @@ function panel() {
     <div class="stats">${stat('Photos', st.shots)}${stat('Flying time', st.shots ? mins(st.minutes) : null)}${stat('Batteries', st.batteries || null)}${stat('Distance flown', fmtLen(st.length_m))}
       ${stat('Highest', fmtLen(st.highest_m, 1))}${stat('Lowest', fmtLen(st.lowest_m, 1))}${stat('Nearest to the rock', fmtLen(st.nearest_m, 1))}
       ${stat('Detail on the face', mm(st.face_mm))}${stat('Detail along lines', mm(st.line_mm))}${stat('Detail on holds', mm(st.hold_mm))}
-      ${stat('Face seen in 3 photos or more', st.covered != null && doc.face ? Math.round(st.covered * 100) + '%' : null)}${stat('Above what the photo shows', beyond ? plural(beyond, 'photo') : null)}</div>
+      ${stat('Face seen in 3 photos or more', st.covered != null && doc.face ? Math.round(st.covered * 100) + '%' : null)}${stat('Above what the photo shows', past.up ? plural(past.up, 'photo') : null)}
+      ${stat('Left of what the photo shows', past.left ? plural(past.left, 'photo') : null)}${stat('Right of what the photo shows', past.right ? plural(past.right, 'photo') : null)}
+      ${stat('Round the boulder, out of the photo', around.length ? plural(around.reduce((n, p) => n + p.shots.length, 0), 'photo') : null)}</div>
+    ${fol ? `<div id="follow-says"><span class="sw" style="background:var(--follow)"></span><b>Following a climber</b> ${esc(fol.line ? 'up ' + (fol.name || 'a line') : 'anywhere on the face')}: ${esc(followText(fol))}${
+      fol.length_m ? `, for ${fmtLen(fol.length_m, 1)} of climbing` : ''}.</div>` : ''}
     <div class="row"><label><input type="checkbox" id="f-shots" ${showShots ? 'checked' : ''}>Show on the photo where each shot looks</label></div>
-    <div>${Object.entries(KIND).filter(([k]) => (plan.passes || []).some(p => p.kind === k)).map(([k, [c, t]]) => `<span style="white-space:nowrap;margin-right:10px"><span class="sw" style="background:${c}"></span>${t}</span>`).join('')}</div>
-    <canvas id="sketch" tabindex="0" role="img" aria-label="A sketch of the flight in 3D: the wall, where you stood, and the path with its shots. Drag or use the arrow keys to turn it."></canvas>
-    <small>Drag to turn. The grey figure is where the photo was taken from.</small>`) + '</section>';
+    <div>${Object.entries(KIND).filter(([k]) => (plan.passes || []).some(p => p.kind === k)).map(([k, [c, t]]) => `<span style="white-space:nowrap;margin-right:10px"><span class="sw" style="background:${c}"></span>${t}</span>`).join('')}${
+      fol ? '<span style="white-space:nowrap;margin-right:10px"><span class="sw" style="background:var(--follow)"></span>Following a climber</span>' : ''}${
+      past.up + past.left + past.right ? '<span style="white-space:nowrap"><span class="sw" style="background:none;border:1.5px solid var(--fg)"></span>Past the photo</span>' : ''}</div>
+    <canvas id="sketch" tabindex="0" role="img" aria-label="A sketch of the flight in 3D: the wall, where you stood, the path with its shots${around.length ? ', the way round the boulder' : ''}${fol ? ', and the drone\'s way beside the climber' : ''}. Drag or use the arrow keys to turn it."></canvas>
+    <small>Drag to turn. The grey figure is where the photo was taken from.${around.length ? ' The boulder\'s back is a guess: the photo doesn\'t show it.' : ''}</small>`) + '</section>';
   // approval
-  const why = !plan ? 'There\'s no plan yet.' : plan.problems?.length ? 'Fix the problems above first.' : conflict || saveError ? 'It isn\'t saved.' : seq !== savedSeq || saving ? 'Saving…' : !st.shots ? 'There\'s nothing to fly.' : '';
-  s += `<section id="approval"><h2>Approval</h2><p><b>Nothing flies from here yet.</b> The approved plan is the file a flying app would follow.</p>`
+  const why = !plan ? 'There\'s no plan yet.' : plan.problems?.length ? 'Fix the problems above first.' : conflict || saveError ? 'It isn\'t saved.' : seq !== savedSeq || saving ? 'Saving…' : !st.shots && !fol ? 'There\'s nothing to fly.' : '';
+  s += `<section id="approval"><h2>Approval</h2><p>Nothing flies from this page: the approved plan is what the flying app follows.</p>`
     + (approved ? `<p class="good"><b>Approved</b> ${view.approved?.at ? esc(when(view.approved.at)) : ''}${view.approved?.by ? ' by ' + esc(typeof view.approved.by === 'string' ? view.approved.by : view.approved.by.name || view.approved.by.email || 'an editor') : ''}.</p>
       <p class="mute">Any change makes it a draft again, to be approved again.</p>
       <div class="row"><button id="f-download" class="main">Download plan.json</button><button id="f-withdraw">Withdraw approval</button></div><div id="apmsg" role="status" class="mute"></div>`
@@ -652,7 +767,20 @@ function panel() {
   if (keep && document.getElementById(keep) && keep !== 'svg') document.getElementById(keep).focus({ preventScroll: true });
   sketch();
 }
+// how many shots are of rock past what the photo shows, by which way ("beyond": true, from older plans, is up)
+function pastPhoto(plan) {
+  const n = { up: 0, left: 0, right: 0 };
+  for (const p of plan?.passes || []) for (const x of p.shots) if (x.beyond) n[x.beyond === true ? 'up' : x.beyond] = (n[x.beyond === true ? 'up' : x.beyond] || 0) + 1;
+  return n;
+}
 let advOpen = false;
+// the detail the nearest distance gives, as it's typed
+$('#panel').addEventListener('input', ev => {
+  if (ev.target.id !== 's-clear_m' && ev.target.id !== 's-relief_m') return;
+  const c = typed($('#s-clear_m').value, 'm'), r = typed($('#s-relief_m').value, 'm');
+  if (!(c > 0) || !isFinite(r)) return;
+  $('#safe-mm').textContent = `${mmAt(c)} mm a pixel`; $('#safe-plane').textContent = fmtLen(c + Math.max(r, 0), 1); $('#safe-warn').hidden = c >= NEAR_M;
+});
 $('#panel').addEventListener('toggle', ev => { if (ev.target.id === 'adv') advOpen = ev.target.open; }, true);
 $('#panel').addEventListener('change', ev => {
   const el = ev.target, id = el.id, v = el.type === 'number' ? typed(el.value, el.dataset.u) : el.value;
@@ -674,11 +802,31 @@ $('#panel').addEventListener('change', ev => {
     if (id === `f-${w}-m`) return change(() => { doc[w].m = +within().toFixed(4); });
     if (id === `f-${w}-margin`) return change(() => { doc[w].margin_m = +within().toFixed(4); });
   }
+  for (const w of ['left', 'right']) {
+    if (id === `f-${w}-kind`) {
+      if (v === 'point') { pending = null; tool = w; }
+      change(() => { doc[w] = v === 'point' ? { kind: 'point', at: null, margin_m: 1 } : v === 'distance' ? { kind: 'distance', m: 8 } : { kind: v === 'rock' ? 'rock' : 'photo' }; });
+      if (v === 'point') setTool(w);
+      return;
+    }
+    if (id === `f-${w}-side`) return change(() => { doc.settings = { ...(doc.settings || {}), side_m: +within().toFixed(4) }; });
+    if (id === `f-${w}-m`) return change(() => { doc[w] = { ...doc[w], m: +within().toFixed(4) }; });
+    if (id === `f-${w}-margin`) return change(() => { doc[w] = { ...doc[w], margin_m: +within().toFixed(4) }; });
+  }
+  if (id === 'f-boulder') return change(() => { doc.boulder = el.checked ? { ...BOULDER } : null; });
+  if (id === 'f-boulder-depth') return change(() => { doc.boulder = { ...doc.boulder, depth_m: v ? 4 : null }; });
+  if (id === 'f-boulder-m') return change(() => { doc.boulder = { ...doc.boulder, depth_m: +within().toFixed(4) }; });
+  if (id === 'f-boulder-over') return change(() => { doc.boulder = { ...doc.boulder, over: el.checked }; });
+  if (id === 'f-follow') return change(() => { doc.follow = el.checked ? { ...FOLLOW, line: doc.lines.length === 1 ? doc.lines[0].id : null } : null; });
+  if (id === 'f-follow-line') return change(() => { doc.follow = { ...doc.follow, line: v || null }; });
+  if (id === 'f-follow-turn') return change(() => { doc.follow = { ...doc.follow, turn: +within().toFixed(2) }; });
+  if (id === 'f-follow-up') return change(() => { doc.follow = { ...doc.follow, up: +within().toFixed(2) }; });
+  if (id === 'f-follow-away') return change(() => { doc.follow = { ...doc.follow, away_m: Math.max(PERSON_M, +within().toFixed(4)) }; });
 });
 $('#panel').addEventListener('click', async ev => {
   const el = ev.target.closest('button'); if (!el) return;
   const id = el.id;
-  if (el.dataset.rm) return change(() => { const k = el.dataset.rm === 'line' ? 'lines' : 'holds'; doc[k] = doc[k].filter(x => x.id !== el.dataset.id); sel = null; });
+  if (el.dataset.rm) return change(() => { const k = el.dataset.rm === 'line' ? 'lines' : 'holds'; doc[k] = doc[k].filter(x => x.id !== el.dataset.id); unfollow(); sel = null; });
   if (id === 'f-nooutline') return change(() => { doc.outline = null; });
   if (id === 'f-findface') return findFace(true);
   if (id === 'f-scale-place') return setTool('scale');
@@ -686,6 +834,8 @@ $('#panel').addEventListener('click', async ev => {
   if (id === 'f-nofoot') return change(() => { doc.foot = null; });
   if (id === 'f-top-place') return setTool('top');
   if (id === 'f-bottom-place') return setTool('bottom');
+  if (id === 'f-left-place') return setTool('left');
+  if (id === 'f-right-place') return setTool('right');
   if (id === 'f-defaults') return change(() => { doc.settings = {}; });
   if (id === 'f-approve') return approveDialog();
   if (id === 'f-withdraw') { try { take(await api(`/api/flights/${fid}/unapprove`, {})); render(); } catch (e) { $('#apmsg').textContent = e.message; } return; }
@@ -703,25 +853,38 @@ $('#panel').addEventListener('click', async ev => {
 function whole(d) {
   d = clone(d);
   for (const w of ['top', 'bottom']) if (d[w]?.kind === 'point' && !d[w].at) d[w] = { kind: 'rock' };
+  for (const w of ['left', 'right']) if (d[w]?.kind === 'point' && !d[w].at) d[w] = { kind: 'photo' };
   if (d.scale?.kind === 'length' && (d.scale.pts?.length !== 2 || !(d.scale.m > 0))) d.scale = null;
   return d;
 }
-function tidy() { for (const w of ['top', 'bottom']) if (doc[w]?.kind === 'point' && !doc[w].at && tool !== w) doc[w] = { kind: 'rock' }; if (doc.scale?.kind === 'length' && doc.scale.pts?.length !== 2 && tool !== 'scale') doc.scale = null; }
+function tidy() { for (const w of ['top', 'bottom']) if (doc[w]?.kind === 'point' && !doc[w].at && tool !== w) doc[w] = { kind: 'rock' };
+  for (const w of ['left', 'right']) if (doc[w]?.kind === 'point' && !doc[w].at && tool !== w) doc[w] = { kind: 'photo' }; if (doc.scale?.kind === 'length' && doc.scale.pts?.length !== 2 && tool !== 'scale') doc.scale = null; }
 
 /* approving */
 function approveDialog() {
-  const d = $('#dlg'), plan = view.plan, st = plan.stats, beyond = plan.passes.reduce((n, p) => n + p.shots.filter(x => x.beyond).length, 0);
+  const d = $('#dlg'), plan = view.plan, st = plan.stats || {}, past = pastPhoto(plan), beyond = past.up, fol = plan.follow;
+  const round = plan.passes.some(p => p.kind === 'around'), sides = past.left + past.right, near = S('clear_m') < NEAR_M && plan.passes.some(p => p.kind !== 'scenery' && p.shots.length);
   const checks = ['Drones are allowed to fly there, and I may fly one there.', 'No people, ropes, trees or wires are in the way of the path.',
     'Someone will keep the drone in sight the whole time.', 'That person is ready to take over the controls at any moment.'];
+  // what this plan asks for besides: each is said, and each has a check of its own
+  const more = [];
+  if (round) { more.push('<p class="warn" id="dlg-round"><b>It flies round the back of the boulder</b>, out of sight from where the photo was taken, and where the photo shows nothing of the rock or of what stands behind it.</p>');
+    checks.push('I\'ve walked all the way round the boulder: nothing is in the way behind it, and the drone will be seen there too.'); }
+  if (sides) more.push(`<p class="warn" id="dlg-sides">${plural(sides, 'photo is', 'photos are')} taken past the photo's ${past.left && past.right ? 'left and right edges' : past.left ? 'left edge' : 'right edge'}, where nothing is known about the rock: the drone goes on there only while its camera still shows rock.</p>`);
+  if (fol) { more.push(`<p class="warn" id="dlg-follow"><b>It flies near a person:</b> ${esc(followText(fol))} of a climber${fol.name ? ' on ' + esc(fol.name) : ''}, as they climb. They must agree to it.</p>`);
+    checks.push(`The climber knows a drone will fly ${fmtLen(fol.away_m, 1)} from them, and has agreed to it.`); }
+  if (near) { more.push(`<p class="bad" id="dlg-near"><b>It flies very close to the rock:</b> as near as ${fmtLen(S('clear_m'), 1)} (${fmtLen(S('clear_m') + S('relief_m'), 1)} from the wall's flat plane). The Mini 2 can't see ahead of it, and its GPS can be off by a metre or more.</p>`);
+    checks.push('The app\'s camera will be holding the distance, with a hand on the sticks the whole time.'); }
   d.innerHTML = `<h2 id="dlgh">Approve this flight plan?</h2>
     <div class="stats">${[['Photos', st.shots], ['Flying time', mins(st.minutes)], ['Batteries', st.batteries], ['Highest it flies', fmtLen(st.highest_m, 1)], ['Nearest it comes to the rock', fmtLen(st.nearest_m, 1)]]
       .map(([l, v]) => `<span>${l}</span><b>${esc(v ?? '')}</b>`).join('')}</div>
-    <p>${plan.passes.map(p => `${esc(p.name)} (${p.shots.length})`).join(', ')}.</p>
+    ${plan.passes.length ? `<p>${plan.passes.map(p => `${esc(p.name)} (${p.shots.length})`).join(', ')}.</p>` : ''}
+    ${more.join('')}
     ${beyond || plan.wall?.open_top ? `<p class="warn">${beyond ? plural(beyond, 'photo is', 'photos are') : 'Some of it is'} taken above what your photo shows, where nothing is known about the rock.</p>` : ''}
     ${(plan.warnings || []).length ? `<div class="warn"><ul>${plan.warnings.map(w => `<li>${esc(unitsIn(w))}</li>`).join('')}</ul></div>` : ''}
     <h3>Only you can check these</h3><p class="mute">The plan is made from one photo. It knows nothing of what's in the air around the rock.</p>
     ${checks.map((c, i) => `<label><input type="checkbox" class="chk" id="chk${i}"><span>${c}</span></label>`).join('')}
-    <p class="mute">Nothing flies from here: approving marks this plan as the one a flying app may follow.</p>
+    <p class="mute">Nothing flies from here: approving marks this plan as one the flying app may follow.</p>
     <div id="dlgmsg" role="alert" class="bad"></div>
     <div class="row"><span class="grow"></span><button id="dlg-no">Not yet</button><button id="dlg-yes" class="main" disabled>Approve</button></div>`;
   const all = () => [...d.querySelectorAll('.chk')].every(c => c.checked);
@@ -751,6 +914,12 @@ function sketch() {
   const w = plan.wall, lean = (w.lean || 0) * Math.PI / 180, on = (s, h) => [s, h * Math.sin(lean), h * Math.cos(lean)];
   const quad = [on(w.s0, w.bottom), on(w.s1, w.bottom), on(w.s1, w.top), on(w.s0, w.top)];
   const shots = (plan.passes || []).flatMap(p => p.shots.map(x => [x.x, x.y, x.z]));
+  const rail = plan.follow?.rail || [], sheet = plan.follow?.sheet, round = (plan.passes || []).filter(p => p.kind === 'around');
+  // the boulder's shape on the ground: the plan's own if it says one, or else a box as deep as asked behind the wall's plane
+  let foot = plan.around || plan.footprint || plan.wall.footprint || doc.boulder?.footprint || null;
+  if (round.length && !(foot?.length > 2)) { const deep = doc.boulder?.depth_m ?? (w.s1 - w.s0); foot = [[w.s0, 0], [w.s1, 0], [w.s1, -deep], [w.s0, -deep]]; }
+  if (!round.length) foot = null;
+  const high = round.length ? Math.max(w.top, ...round.flatMap(p => p.shots.map(x => x.target?.[2] ?? 0))) : 0;
   let you = null;
   const ph = plan.stats?.photographer_m, st = plan.start, eye = doc.camera?.eye_m ?? 1.6;
   if (plan.photographer) you = [plan.photographer.x, plan.photographer.y, plan.photographer.z ?? eye];
@@ -758,7 +927,7 @@ function sketch() {
     const t = (doc.camera?.turn || 0) * Math.PI / 180, c = Math.cos(t), sn = Math.sin(t);
     you = [st.x - (c * ph[0] + sn * ph[1]), st.y - (sn * ph[0] - c * ph[1]), eye];
   }
-  const all = [...quad, ...shots, ...(you ? [you, [you[0], you[1], 0]] : [])];
+  const all = [...quad, ...shots, ...(you ? [you, [you[0], you[1], 0]] : []), ...rail.flatMap(r => [[r.x, r.y, r.z], ...(r.climber ? [r.climber] : [])]), ...(foot || []).map(p => [p[0], p[1], high])];
   const lo = [0, 1, 2].map(i => Math.min(...all.map(p => p[i]))), hi = [0, 1, 2].map(i => Math.max(...all.map(p => p[i])));
   const mid = lo.map((v, i) => (v + hi[i]) / 2), R = Math.hypot(...hi.map((v, i) => v - lo[i])) / 2 || 1, k = Math.min(cw, ch) / 2 / R * .95;
   const ca = Math.cos(turn.a), sa = Math.sin(turn.a), ce = Math.cos(turn.e), se = Math.sin(turn.e);
@@ -769,6 +938,13 @@ function sketch() {
   g.fillStyle = col('line'); g.globalAlpha = .45; path([[lo[0], Math.min(lo[1], 0), 0], [hi[0], Math.min(lo[1], 0), 0], [hi[0], gy, 0], [lo[0], gy, 0]], true); g.fill(); g.globalAlpha = 1;
   g.fillStyle = col('mute'); g.globalAlpha = .35; path(quad, true); g.fill(); g.globalAlpha = 1; g.strokeStyle = col('fg'); g.lineWidth = 1.5; path(quad, true); g.stroke();
   if (plan.wall.open_top) { g.setLineDash([4, 4]); path([on(w.s0, w.top), on(w.s0, w.top + (w.top - w.bottom) * .15)]); g.stroke(); path([on(w.s1, w.top), on(w.s1, w.top + (w.top - w.bottom) * .15)]); g.stroke(); g.setLineDash([]); }
+  if (foot) {      // the boulder: its sides and top faint, the edges the photo can't show dashed
+    const up = foot.map(p => [p[0], p[1], high]), down = foot.map(p => [p[0], p[1], 0]);
+    g.fillStyle = col('mute'); g.globalAlpha = .14; path(up, true); g.fill(); g.globalAlpha = 1;
+    g.strokeStyle = col('fg'); g.lineWidth = 1; g.setLineDash([4, 4]); path(up, true); g.stroke(); path(down, true); g.stroke();
+    for (let i = 0; i < foot.length; i++) { path([down[i], up[i]]); g.stroke(); }
+    g.setLineDash([]);
+  }
   g.font = '11px system-ui, sans-serif'; g.fillStyle = col('fg');
   const tl = pr(on(w.s0, w.top)); g.fillText(`${fmtLen(w.s1 - w.s0, 1)} wide, ${fmtLen(w.top - w.bottom, 1)} high`, Math.max(4, Math.min(tl[0], cw - 150)), Math.max(12, tl[1] - 5));
   if (you) {
@@ -778,13 +954,39 @@ function sketch() {
   }
   let last = null;
   for (const p of plan.passes || []) {
-    const c = css.getPropertyValue({ face: '--face', line: '--route', hold: '--hold', scenery: '--scenery' }[p.kind] || '--fg').trim(), pts = p.shots.map(x => [x.x, x.y, x.z]);
+    const c = css.getPropertyValue({ face: '--face', line: '--route', hold: '--hold', scenery: '--scenery', around: '--around' }[p.kind] || '--fg').trim(), pts = p.shots.map(x => [x.x, x.y, x.z]);
     if (!pts.length) continue;
     if (last) { g.strokeStyle = col('mute'); g.setLineDash([2, 3]); g.lineWidth = 1; path([last, pts[0]]); g.stroke(); g.setLineDash([]); }
     g.strokeStyle = c; g.lineWidth = 1.2; g.globalAlpha = .8; path(pts); g.stroke(); g.globalAlpha = 1; g.fillStyle = c;
     const r = pts.length > 400 ? 1.2 : 2;
-    for (const q of pts) { const s2 = pr(q); g.beginPath(); g.arc(s2[0], s2[1], r, 0, 7); g.fill(); }
+    p.shots.forEach((x, i) => {      // a shot of rock past the photo's edge is a ring, the others dots
+      const s2 = pr(pts[i]); g.beginPath(); g.arc(s2[0], s2[1], x.beyond ? r + 1.3 : r, 0, 7);
+      if (x.beyond) { g.fillStyle = col('bg'); g.fill(); g.lineWidth = 1.2; g.globalAlpha = 1; g.stroke(); g.fillStyle = c; } else g.fill();
+    });
+    if (p.kind === 'around' && pts.length < 400) {      // which way each looks: a short stroke towards its target
+      g.globalAlpha = .55; g.lineWidth = 1;
+      p.shots.forEach((x, i) => { if (!x.target) return; const a = pts[i], d = Math.hypot(x.target[0] - a[0], x.target[1] - a[1], x.target[2] - a[2]) || 1, f = Math.min(1, 1.2 / d);
+        path([a, [a[0] + (x.target[0] - a[0]) * f, a[1] + (x.target[1] - a[1]) * f, a[2] + (x.target[2] - a[2]) * f]]); g.stroke(); });
+      g.globalAlpha = 1;
+    }
     last = pts[pts.length - 1];
+  }
+  const fc = col('follow');
+  if (rail.length) {      // following a climber: their way up the rock, the drone's rail beside it, and the line of sight at a few places
+    const way = rail.filter(r => r.climber).map(r => r.climber), at = rail.map(r => [r.x, r.y, r.z]);
+    g.strokeStyle = fc; g.lineWidth = 3; g.globalAlpha = .45; path(way); g.stroke(); g.globalAlpha = 1;
+    g.lineWidth = 2; path(at); g.stroke();
+    g.lineWidth = 1; g.setLineDash([3, 3]);
+    for (const i of [...new Set([0, Math.floor(rail.length / 2), rail.length - 1])]) if (rail[i].climber) { path([at[i], rail[i].climber]); g.stroke(); }
+    g.setLineDash([]); g.fillStyle = fc;
+    const a = pr(at[0]), b = pr(at[at.length - 1]), c = way.length ? pr(way[way.length - 1]) : null;
+    for (const q of [a, b]) { g.beginPath(); g.arc(q[0], q[1], 3, 0, 7); g.fill(); }
+    if (c) { g.beginPath(); g.arc(c[0], c[1] - 4, 3.5, 0, 7); g.fill(); }
+    g.fillStyle = col('fg'); g.fillText('Drone', a[0] + 6, a[1] + 11); if (c) g.fillText('Climber', c[0] + 6, c[1] - 6);
+  } else if (sheet) {
+    const q = [on(sheet.s0, sheet.h0), on(sheet.s1, sheet.h0), on(sheet.s1, sheet.h1), on(sheet.s0, sheet.h1)];
+    g.fillStyle = fc; g.globalAlpha = .25; path(q, true); g.fill(); g.globalAlpha = 1; g.strokeStyle = fc; g.lineWidth = 1.5; g.setLineDash([3, 3]); path(q, true); g.stroke(); g.setLineDash([]);
+    const c = pr(on((sheet.s0 + sheet.s1) / 2, sheet.h1)); g.fillStyle = col('fg'); g.fillText('A climber anywhere here', c[0] - 50, c[1] - 5);
   }
   if (cv.dataset.on) return;
   cv.dataset.on = 1;

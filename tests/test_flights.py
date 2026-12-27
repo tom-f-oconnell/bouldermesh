@@ -126,17 +126,20 @@ print("lines OK")
 # ---- the limits hold for any wall, whatever is asked, on the way between places too
 n = 0
 for i in range(150):
-    st = {"face_away_m": rng.uniform(2, 15), "line_away_m": rng.uniform(1.5, 8), "hold_away_m": rng.uniform(1.5, 5), "clear_m": rng.uniform(1.5, 5),
+    st = {"face_away_m": rng.uniform(2, 15), "line_away_m": rng.uniform(1, 8), "hold_away_m": rng.uniform(0.5, 5), "clear_m": rng.uniform(0.5, 5),
           "relief_m": rng.uniform(0, 3), "low_m": rng.uniform(1, 4), "high_m": rng.uniform(5, 40), "line_views": rng.choice(["few", "most"]),
           "face_views": rng.choice([1, 3])}
     doc = {"scale": {"kind": "away", "m": rng.uniform(6, 25)}, "outline": rng.choice([square, open_]), "lines": [line], "scenery": True, "settings": st,
            "holds": [{"at": [0.45, 0.5], "out_m": rng.uniform(-0.5, 1)}, {"at": [0.55, 0.6]}],
-           "camera": {"hfov": 67, "pitch": rng.uniform(0, 20), "turn": rng.uniform(-30, 30), "lean": rng.uniform(-30, 30)}}
+           "camera": {"hfov": 67, "pitch": rng.uniform(0, 20), "turn": rng.uniform(-30, 30), "lean": rng.uniform(-30, 30)},
+           "left": rng.choice([None, {"kind": "rock"}, {"kind": "distance", "m": rng.uniform(1, 12)}]),
+           "right": rng.choice([None, {"kind": "rock"}, {"kind": "point", "at": [rng.uniform(0.6, 1), 0.5]}])}
     doc = fp.clean(doc)
     got = fp.plan(doc, ASPECT, "photo")
     wall = fp.wall_of(doc, ASPECT)
     for w in got["warnings"] + got["problems"]:      # the page turns "3 m" to feet, a length at a time (units.js)
         assert not re.search(r"\d (to|and) [\d.]+ m\b", w), w
+    assert any("hand on the sticks" in w for w in got["warnings"]) == (st["clear_m"] < 2), "said plainly, just when it may come that near"
     path = [(q["x"], q["y"], q["z"]) for q in ([got["start"]] if got["start"] else []) + shots(got)]
     for a, b in zip(path, path[1:]):
         for k in (0, 0.5, 1):
@@ -154,13 +157,184 @@ many = made(face=False, holds=[{"id": f"h{i}", "at": [0.2 + 0.15 * i, 0.3 + 0.12
 assert len(many["passes"]) > 2 and sum("The phone app's close-ups" in w for w in many["warnings"]) == 1, "said once, not for every hold"
 print("holds OK")
 
+# ---- to the left and right: the outline's sides, on while there's rock, a place in the photo, metres from its middle
+wall = fp.wall_of(fp.clean({"scale": {"kind": "away", "m": 15}, "camera": {"hfov": 67}}), ASPECT)
+said = fp.clean({})
+assert said["left"] == said["right"] == {"kind": "photo"} and said["boulder"] is None and said["follow"] is None and said["settings"]["side_m"] == 15
+assert not any(q.get("beyond") for q in shots(one)) and one["limits"]["left_line"] is None and not one["wall"]["open_left"]
+o0, o1, mid = wall.at((0.2, 0.5))[0], wall.at((0.8, 0.5))[0], wall.at((0.5, 0.5))[0]
+assert abs(min(q["at"][0] for q in shots(one)) - o0) < 2e-3 and abs(max(q["at"][0] for q in shots(one)) - o1) < 2e-3, "as before"
+on = made(outline=square, left={"kind": "rock"}, right={"kind": "rock"}, settings={"side_m": 10})
+ats = [q["at"][0] for q in shots(on)]
+assert abs(min(ats) - (o0 - 10)) < 2e-3 and abs(max(ats) - (o1 + 10)) < 2e-3 and on["wall"]["open_left"] and on["wall"]["open_right"]
+for q in shots(on):
+    assert q.get("beyond") == ("left" if q["at"][0] < o0 - 2e-3 else "right" if q["at"][0] > o1 + 2e-3 else None), "past the outline's side, only while there's rock"
+ways = [q.get("beyond") for q in shots(on)]
+first = {w: ways.index(w) for w in ("left", "right")}
+assert None not in ways[first["left"]:] and "left" not in ways[first["right"]:], "what the photo shows first, then all to the left, then all to the right"
+lefts, rights = ([q["at"][0] for q in shots(on) if q.get("beyond") == w] for w in ("left", "right"))
+assert lefts == sorted(lefts, reverse=True) and rights == sorted(rights), "each outwards, so that no rock at one means none at any after it"
+assert any("followed on to the left and to the right, up to 10 m past the outline" in w for w in on["warnings"]), on["warnings"]
+assert len(shots(made(outline=square, left={"kind": "rock"}, settings={"side_m": 0}))) == len(shots(one)), "no further than side_m"
+spot = made(outline=square, left={"kind": "point", "at": [0.4, 0.5], "margin_m": 1}, right={"kind": "distance", "m": 2})
+ats = [q["at"][0] for q in shots(spot)]
+assert abs(min(ats) - (wall.at((0.4, 0.5))[0] - 1)) < 2e-3 and abs(max(ats) - (mid + 2)) < 2e-3, "inside the outline: less of it"
+assert spot["limits"]["left_line"] and spot["limits"]["right_line"] and not any(q.get("beyond") for q in shots(spot))
+wide = made(left={"kind": "distance", "m": 25}, right={"kind": "point", "at": [0.9, 0.5], "margin_m": 30}, top={"kind": "height", "m": 6})
+for q in shots(wide):       # past the photo's sides: marked by which side of it they're off
+    assert q.get("beyond") == ("left" if q["photo"][0] < 0 else "right" if q["photo"][0] > 1 else None), q
+assert abs(min(q["at"][0] for q in shots(wide)) - (mid - 25)) < 2e-3 and any("to the left of and to the right of what the photo shows" in w for w in wide["warnings"])
+assert "left side you set is to the right" in made(left={"kind": "distance", "m": 0}, right={"kind": "point", "at": [0.2, 0.5], "margin_m": 0})["problems"][0]
+# above and to a side at once is "up"; and a column that goes on above the photo is flown upwards, so those come last in it
+both = made(outline=open_, left={"kind": "rock"}, right={"kind": "rock"}, settings={"high_m": 30, "side_m": 8})
+corner = [q for q in shots(both) if q["photo"][1] < 0 and not o0 - 2e-3 <= q["at"][0] <= o1 + 2e-3]
+assert corner and all(q["beyond"] == "up" for q in corner) and {q.get("beyond") for q in shots(both)} == {None, "up", "left", "right"}
+column = []
+for q in shots(both) + [None]:
+    if q is None or column and abs(q["x"] - column[-1]["x"]) > 1e-6:
+        zs, ups = [c["z"] for c in column], [c.get("beyond") == "up" for c in column]
+        assert zs == sorted(zs) and ups == sorted(ups) and any(ups), "upwards, the ones above the photo last"
+        column = []
+    column.append(q)
+for bad in ({"left": {"kind": "sky"}}, {"right": {"kind": "point"}}, {"left": {"kind": "distance", "m": "far"}}, {"left": 3}, {"boulder": 3},
+            {"boulder": {"footprint": [[0, 0], [1, 1]]}}, {"boulder": {"depth_m": "deep"}}, {"follow": {"line": 3}}, {"follow": {"turn": "round"}}):
+    fails(fp.clean, bad)
+print("left and right OK")
+
+# ---- how near: its own setting, lower than before, and said plainly under 2 m
+near = fp.clean({"settings": {"clear_m": 0.1, "hold_away_m": 0.1, "line_away_m": 0.1}})["settings"]
+assert (near["clear_m"], near["hold_away_m"], near["line_away_m"]) == (0.5, 0.5, 1.0) and fp.clean({})["settings"]["clear_m"] == 3
+close = made(outline=square, lines=[line], settings={"clear_m": 1, "relief_m": 0.5, "line_away_m": 1, "face_away_m": 2})
+assert abs(close["stats"]["nearest_m"] - 1) < 0.01 and [w for w in close["warnings"] if "within 1 m of the rock" in w and "nearer than 2 m is only" in w]
+assert not any("hand on the sticks" in w for w in one["warnings"]) and not any("hand on the sticks" in w for w in made(settings={"clear_m": 2})["warnings"])
+assert fp.clean({"follow": {"away_m": 1}})["follow"] == {"line": None, "turn": 30.0, "up": 10.0, "away_m": 4.0}, "a person: no nearer than 4 m, whatever's set for rock"
+print("how near OK")
+
+# ---- a boulder: round it instead of up and down its face, and no leg through it, to and from the start neither
+import flightaround  # noqa: E402
+import flightfollow  # noqa: E402
+
+
+def clear_of(got: dict, shape, top: float, st: dict, least: float) -> int:
+    """Every leg of a plan, to and from the start for each battery too, checked along it against a boulder's footprint."""
+    flown, n = shots(got), 0
+    for f in got["flights"]:
+        path = [got["start"], *flown[f["from"]:f["to"] + 1], got["start"]]
+        for a, b in zip(path, path[1:]):
+            for k in range(41):
+                p = [a[c] + (b[c] - a[c]) * k / 40 for c in "xyz"]
+                assert st["low_m"] - 0.01 <= p[2] <= st["high_m"] + 0.01, p
+                assert flightaround.outside(shape, p[:2]) >= least - 0.02 or p[2] >= top + st["clear_m"] - 0.02, (a, b, p)
+            n += 1
+    return n
+
+
+legs = refused = 0
+for i in range(12):
+    st = {"clear_m": rng.uniform(0.5, 4), "relief_m": rng.uniform(0, 1.5), "face_away_m": rng.uniform(2, 8), "battery_min": rng.choice([4, 18]),
+          "high_m": rng.uniform(15, 40), "low_m": rng.uniform(1, 2.5)}
+    foot = rng.choice([None, [[-3, -1], [2, -5], [4, -2], [3, 0.5], [-2, 0.8]]])
+    doc = fp.clean({"scale": {"kind": "away", "m": rng.uniform(8, 20)}, "outline": square, "lines": [line], "scenery": i % 2 == 0, "settings": st,
+                    "holds": [{"at": [0.45, 0.5]}], "boulder": {"depth_m": rng.choice([None, 2, 6]), "over": i % 3 > 0, "footprint": foot},
+                    "camera": {"hfov": 67, "lean": rng.uniform(-10, 10)}, "place": {"lat": 34, "lng": -116, "bearing": 10},
+                    "follow": rng.choice([None, {"line": "l"}])})
+    got, st = fp.plan(doc, ASPECT, "photo"), doc["settings"]
+    if doc["follow"] and "nearer the boulder's sides" in str(got["problems"]):       # its rail is kept from the boulder too, or refused
+        refused, doc["follow"] = refused + 1, None
+        got = fp.plan(doc, ASPECT, "photo")
+    w = fp.wall_of(doc, ASPECT)
+    assert all(flightaround.outside(flightaround.footprint(w, fp.Face(doc, w).outline, doc["boulder"], st)[0], (q["x"], q["y"])) >= st["clear_m"] + st["relief_m"] - 0.02
+               for q in (got["follow"] or {}).get("rail") or [])
+    assert not got["problems"] and got["passes"][0]["kind"] == "around" and "face" not in {p["kind"] for p in got["passes"]}, got["problems"]
+    w = fp.wall_of(doc, ASPECT)
+    shape, _, top, _ = flightaround.footprint(w, fp.Face(doc, w).outline, doc["boulder"], st)
+    assert sorted(map(tuple, got["wall"]["around"])) == sorted((round(x, 3), round(y, 3)) for x, y in flightaround.hull(shape))
+    legs += clear_of(got, shape, top, st, st["clear_m"] + st["relief_m"])
+    assert got["flights"][0]["from"] == 0 and got["flights"][-1]["to"] == len(shots(got)) - 1 == got["stats"]["shots"] - 1
+    assert max(f["minutes"] for f in got["flights"]) <= st["battery_min"] + 0.01 and got["stats"]["covered"] is not None
+    assert any(q["y"] < min(y for _, y in shape) for q in shots(got, "around")), "round its back too"
+    assert all(q.get("photo") is not None or q.get("via") or q["target"][1] < 0 for q in shots(got, "around"))
+    file = fp.to_fly({"id": "f", "name": "n", "w": 800, "h": 600}, doc, got, {"at": 1, "by": "x", "key": got["key"]}, ASPECT)
+    assert file["rules"]["around"] == got["wall"]["around"] and len(file["waypoints"]) == got["stats"]["shots"] and "lat" in file["waypoints"][0]
+    assert abs(file["rules"]["around_top_m"] - top) < 0.002
+    assert (file["follow"] is None) == (doc["follow"] is None)
+print(f"round a boulder: {legs:,} legs clear of it, {refused} climbers' rails too near it refused OK")
+
+# ---- following a climber, with a flight's photos or alone
+alone = made(face=False, lines=[{**line, "on": False}], follow={"line": "l", "turn": -20, "up": 15, "away_m": 7})
+assert not alone["problems"] and not alone["passes"] and alone["stats"]["shots"] == 0 and alone["start"], alone["problems"]
+rail = alone["follow"]["rail"]
+assert alone["follow"]["line"] == "l" and len(rail) > 5 and rail[0]["climber"][2] < rail[-1]["climber"][2], "from the line's bottom to its top"
+assert all(wall.off((q["x"], q["y"], q["z"])) >= 4 - 0.01 for q in rail)
+sheet = made(follow={"line": None})["follow"]
+assert sheet["rail"] is None and sheet["sheet"]["s0"] < sheet["sheet"]["s1"]
+assert "isn't one of this flight's lines" in made(follow={"line": "gone"})["problems"][0]
+file = fp.to_fly({"id": "f", "name": "n", "w": 800, "h": 600}, fp.clean({"scale": {"kind": "away", "m": 15}, "camera": {"hfov": 67}, "face": False,
+                 "lines": [line], "follow": {"line": "l"}}), made(face=False, lines=[{**line, "on": False}], follow={"line": "l"}), {}, ASPECT)
+assert file["waypoints"] == [] and file["batteries"] == [] and file["follow"]["rail"] and file["rules"]["box"]["x1"] > file["rules"]["box"]["x0"] + 4
+print("following OK")
+
+# ---- the file a flying app reads, version 2
+doc = fp.clean({"scale": {"kind": "away", "m": 15}, "camera": {"hfov": 67, "pitch": 5}, "outline": open_, "left": {"kind": "rock"}, "lines": [line],
+                "settings": {"high_m": 20, "clear_m": 1.5, "relief_m": 0.5}})
+got = fp.plan(doc, ASPECT, "photo")
+file = fp.to_fly({"id": "abc", "name": "East", "w": 800, "h": 600}, doc, got, {"at": 1, "by": "Tom", "key": got["key"]}, ASPECT)
+assert fp.VERSION == 2 and file["version"] == 2 and file["format"] == "bouldermesh-flight" and file["camera"] == {"f35": 24.0, "width": 4000, "height": 3000}
+assert set(file) >= {"flight", "name", "key", "approved", "drone", "units", "frame", "camera", "photo", "wall", "face", "photographer", "start", "rules",
+                     "batteries", "waypoints", "follow"}
+assert file["photo"] == {"w": 800, "h": 600, "hfov": 67.0, "pitch": 5.0, "roll": 0.0} and file["follow"] is None
+assert set(file["wall"]) == {"origin", "along", "up", "normal", "lean", "turn", "away"} and len(file["face"]) > 3 and len(file["face"][0]) == 2
+rules = file["rules"]
+assert (rules["nearest_plane_m"], rules["clear_m"], rules["relief_m"], rules["around"]) == (2.0, 1.5, 0.5, None)
+places = [file["start"], *file["waypoints"]]
+assert abs(rules["box"]["x0"] - (min(p["x"] for p in places) - 2)) < 0.002 and abs(rules["box"]["y1"] - (max(p["y"] for p in places) + 2)) < 0.002
+marks = {p.get("only_while_rock") for p in file["waypoints"]}
+assert marks == {None, "up", "left"}, marks
+assert [p.get("only_while_rock") for p in file["waypoints"]] == [q.get("beyond") if p["kind"] == "face" or q.get("beyond") == "up" else None
+                                                                   for p in got["passes"] for q in p["shots"]]
+assert json.loads(json.dumps(file)) == file
+print("the file to fly OK")
+
+# ---- what another part gets wrong is a sentence, never a crash, and never a plan to approve
+real = flightaround.passes, flightfollow.follow
+
+
+def refuses(*a):
+    raise ValueError("no way round the boulder keeps its legs clear of it")
+
+
+def through(wall, outline, boulder, s, drone):      # a ring 1 m off a boulder that nothing may come within 4 m of
+    ring = [{"x": x, "y": y, "z": 3.0, "turn": 0.0, "tilt": 0.0, "target": [0.0, -1.0, 1.0]} for x, y in ((-2, 1), (2, 1), (2, -3), (-2, -3))]
+    return [{"kind": "around", "name": "Round it", "of": None, "shots": ring}], [], [[-1, 0], [1, 0], [1, -2], [-1, -2]]
+
+
+def far_round(wall, outline, boulder, s, drone):    # places far enough off, but straight through it from one to the next
+    ring = [{"x": x, "y": y, "z": 3.0, "turn": 0.0, "tilt": 0.0, "target": [0.0, -1.0, 1.0]} for x, y in ((0, 6), (0, -8), (7, -1), (-7, -1))]
+    return [{"kind": "around", "name": "Round it", "of": None, "shots": ring}], ["A stand-in."], [[-1, 0], [1, 0], [1, -2], [-1, -2]]
+
+
+flightaround.passes = flightfollow.follow = refuses
+got = made(outline=square, boulder={})
+assert got["problems"] == ["No way round the boulder keeps its legs clear of it."] and not got["passes"]
+assert made(follow={"line": None})["problems"] and not made(follow={"line": None})["follow"]
+flightaround.passes, flightfollow.follow = through, lambda *a: ({"line": None, "rail": [{"x": 0.0, "y": 1.0, "z": 3.0, "turn": 0.0, "tilt": 0.0, "climber": [0, 0, 3]}]}, [])
+got = made(outline=square, boulder={})
+assert "way round the boulder comes out nearer it" in got["problems"][0] and not got["passes"], got["problems"]
+assert "following the climber as asked would take the drone nearer the rock" in made(follow={"line": None})["problems"][0].lower()
+flightaround.passes, flightfollow.follow = far_round, real[1]
+got = made(outline=square, boulder={})
+assert not got["problems"] and "A stand-in." in got["warnings"] and sum(1 for q in shots(got) if q.get("via")) >= 3, "places to go by, round its corners"
+clear_of(got, [(-1, 0), (1, 0), (1, -2), (-1, -2)], 99, fp.clean({})["settings"], 4)
+flightaround.passes = real[0]
+print("other parts' mistakes OK")
+
 # ---- what's refused, and what stops an approval
 assert made(scale=None)["problems"], "no size, no approval"
 assert not fp.plan(fp.clean({}), ASPECT, "p")["key"] == fp.plan(fp.clean({"face": False}), ASPECT, "p")["key"]
 for bad in ([], {"outline": [[0, 0], [1, 1]]}, {"lines": [{"pts": [[0, float("nan")], [1, 1]]}]}, {"top": {"kind": "sky"}}, {"scale": {"kind": "away"}},
             {"settings": {"drone": "mavic"}}, {"settings": {"clear_m": True}}, {"camera": {"pitch": "up"}}, {"lines": "x"}, {"holds": [1]}):
     fails(fp.clean, bad)
-assert fp.clean({"settings": {"clear_m": 0.1, "high_m": 900}})["settings"]["clear_m"] == 1.5
+assert fp.clean({"settings": {"clear_m": 0.1, "high_m": 900}})["settings"]["clear_m"] == 0.5
 assert fp.clean({"settings": {"high_m": 900}})["settings"]["high_m"] == 120
 huge = made(outline=square, scale={"kind": "away", "m": 500}, settings={"high_m": 120, "face_away_m": 2})
 assert huge["problems"] and not huge["passes"], "far too much is said to be, quickly"

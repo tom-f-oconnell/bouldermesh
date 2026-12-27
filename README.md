@@ -2319,8 +2319,8 @@ works, what was measured and what isn't handled.
 ## Drone flights
 
 `/flights` (editors; linked from the Upload tab) plans a drone's flight over a rock face from one photo of it, for
-photogrammetry of rock too high to photograph from the ground. **Nothing flies from the site**: an approved plan is a
-file of waypoints for a flying app, which isn't written yet.
+photogrammetry of rock too high to photograph from the ground. An approved plan is flown by an Android app of its own,
+[BoulderMesh Flyer](app/flyer/README.md), on a DJI Mini 2. **That app has never flown a drone yet**, nor DJI's simulator.
 
 - **Start** from any photo, or from a mesh's link: then its own photo's camera, the wall's size and tilt, its climbs'
   lines and a set of beta's holds are filled in. On a photo of your own, the wall's outline and any coloured line
@@ -2329,16 +2329,21 @@ file of waypoints for a flying app, which isn't written yet.
   can be approved without it.
 - **What to cover**: the whole face; climbs' lines, drawn on the photo, from 5, 9 or 15 directions; holds, closest; and
   the surroundings, for the splat of the scene. All drawing can be undone, redone and cleared.
-- **How far up and down**: all the way, to a height, or to a place in the photo and a margin past it. Where the rock
-  goes on above the photo, *all the way* carries on to the highest the drone may fly (60 m unless changed, 120 at
-  most), marked to be flown only while the drone's own picture still shows rock.
+- **How far up, down, left and right**: all the way, to a height or distance, or to a place in the photo and a margin
+  past it. Where the rock goes on past the photo, *all the way* carries on to the highest the drone may fly (60 m unless
+  changed, 120 at most) or up to 15 m to a side (60 at most), marked to be flown only while the drone's own picture
+  still shows rock.
+- **A boulder** can be flown all the way round, and over its top. The photo doesn't show its back: say how deep it is, and
+  walk round it first.
+- **Follow a climber** up a line, or anywhere on the face, from an angle and distance you set (4 m at the least).
 - **Approve** the plan as shown. Any change makes it a draft again.
 
-The plan keeps at least 3 m from the rock, counted from 1 m in front of the flat plane the wall is taken as (both can be
-changed, to 1.5 m at the least). It knows nothing of trees, ropes, wires or ledges, and says so. A DJI Mini 2 has nothing that senses them.
+**How near the rock.** The plan keeps at least 3 m from it, counted from 1 m in front of the flat plane the wall is taken
+as. Both can be changed, the first to 0.5 m at the least, with a warning under 2 m. It knows nothing of trees, ropes,
+wires or ledges, and says so. A DJI Mini 2 has nothing that senses them.
 
-**Holds for printing are out of a Mini 2's reach** at those distances: about 1.4 mm a pixel, where models with 1 mm
-triangles need it 1.1 m from the hold. Each plan says what its holds get; the phone app's close-ups are the way to that.
+**Detail.** A Mini 2's pixel covers 1 mm of rock from 2.8 m away. A model with 1 mm triangles needs about 1.1 m; at the
+usual distances holds get about 1.4 mm a pixel. Each plan says what its holds get.
 
 [design.md](design.md#drone-flights-backendflightplanpy) has how it's worked out, and what's untested.
 
@@ -3244,6 +3249,8 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/flightplan.py          drone flights over a rock face: the document a flight is made of, and the plan it gives
     backend/flightgeom.py          the camera, the wall and what a drone sees, which flights are planned in
     backend/flightholds.py, flightscenery.py  a flight's close passes on holds, and its photos of what's around the rock
+    backend/flightaround.py        the way all round a boulder, and over it
+    backend/flightfollow.py        where the drone keeps to while following a climber
     backend/flightmesh.py          starting a flight from a mesh's own photo
     backend/flights.py             flights kept, and their approval; frontend/flight.html is their page (/flights)
     backend/topoline.py            the wall's outline and lines drawn on it, found in a photo
@@ -3535,6 +3542,8 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
     python3 tests/test_flights.py     # offline: drone flights' plans on made-up walls: coverage, limits, distances; kept, changed and approved by the server
     python3 tests/test_flightholds.py # offline: a flight's close passes on holds: directions, distances, what's said of their detail
     python3 tests/test_flightscenery.py  # offline: a flight's photos of what's around the rock: seen from several places, limits, ties
+    python3 tests/test_flightaround.py  # offline: the way round made-up boulders, and between its photos, clear of them; every side seen
+    python3 tests/test_flightfollow.py  # offline: following a climber: never too near them or the rock, no jumps
     python3 tests/test_flightmesh.py  # offline: a flight started from a made-up mesh's photo, whichever way up it's stored
     python3 tests/test_topoline.py    # offline: lines drawn on made-up photos found and traced, the wall's outline
     python3 tests/test_replica_server.py  # offline: a climb set in a fixture gym by the server, asked for and read as its page does; holds described by hand; some holds; sharing
@@ -3589,7 +3598,8 @@ The apps list these at the bottom of Settings (`app/shared/.../HoldModel.kt`'s `
 boulderme.sh is under the [GNU Affero General Public License, version 3](LICENSE) only. Whoever runs a modified copy
 as a service for others has to offer those users its source. Others' code kept here stays under its own licence:
 `backend/vendor/` (Apache 2.0, BSD 3-Clause and MIT, as their files say), and `patches/openmvs-develop/` (OpenMVS's
-AGPLv3).
+AGPLv3). The model that finds people, `app/flyer/src/main/assets/yolox_nano.onnx`, is Megvii's
+[YOLOX-Nano](https://github.com/Megvii-BaseDetection/YOLOX) as released (Apache 2.0).
 
 **Commercial licences.** To use boulderme.sh in a product or service without the AGPL's terms (keeping your
 changes private, for one), a commercial licence is available from its author: ask through a GitHub issue. So that

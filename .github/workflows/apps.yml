@@ -20,6 +20,7 @@ defaults:
 env:
   PORT: "47613"
   ADMIN_PORT: "47614"
+  BM_FLYER: "0"       # the drone app is built by its own job, so that it can't stop the others
 jobs:
   ios:
     if: inputs.only != 'android'
@@ -166,3 +167,23 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with: { name: android-screens, path: screens }
+
+  # the app that flies a DJI drone (app/flyer): its tests and its APK, kept as an artifact only
+  flyer:
+    if: inputs.only != 'ios'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Test and build it
+        working-directory: app
+        env:
+          BM_FLYER: "1"
+          BM_DJI_KEY: ${{ secrets.DJI_KEY }}
+          BM_VERSION_CODE: ${{ github.run_number }}
+        run: ci/gradle-retry.sh --no-daemon :flyer:testDebugUnitTest :flyer:assembleDebug
+      - name: Keep the APK
+        uses: actions/upload-artifact@v7
+        with: { name: "flyer-debug-${{ github.sha }}", path: app/flyer/build/outputs/apk/debug/flyer-debug.apk, retention-days: 30 }

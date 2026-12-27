@@ -185,7 +185,7 @@ def plan(wall: fg.Wall, box: dict, s: dict, drone: dict) -> tuple[list[dict], li
     if n_behind:
         block += (f", and {n_behind} of the places are behind where it was taken from, up to {max(behind):.0f} m behind"
                   f" (what's there, trees above all, nobody has looked at)")
-    block += (f". Before flying, walk the whole block and a {s['clear_m']:.0f} m margin round it and look up for trees, "
+    block += (f". Before flying, walk the whole block and a {s['clear_m']:g} m margin round it and look up for trees, "
               f"branches and wires.")
     if not drone.get("obstacle_sensing"):
         block += f" The {drone['name']} doesn't sense what's in its way."
