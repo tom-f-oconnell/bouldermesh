@@ -19,20 +19,23 @@ With no key the build still works, and the app opens to say this (planning fligh
 
 ## Planning
 
-**Plan flights** opens the planner: a photo, what to cover, Approve, Choose it to fly. It's Python on the phone
+**Flights**, then **Plan flights**, opens the planner: a photo, what to cover, Approve, Choose it to fly. It's Python on the phone
 (`src/main/python/planner.py`, with Chaquopy) showing `src/main/assets/planner/flight.html`; the planning itself is
 `backend/flightplan.py` and its neighbours, copied in by the build (`copyPlanner`). Building needs a Python 3.10 on the
 computer. `python3 app/flyer/src/main/python/planner.py` serves the same page on a computer, to try a change.
 
 ## Flying
 
-It always starts for DJI's simulator: "Simulator on" (drone on the ground, controller plugged into the phone), and the
-drone's motors stay still while it reports a simulated flight. Flying for real is asked for with "Fly for real…", by
-typing FLY, each time the app is opened; take off and fly to the start with the controller. STOP, or moving a stick,
-gives the controller back at once and the drone hovers.
+The screen is held sideways, either way up, like DJI's own app. **Flights** has the approved flights and the planner.
 
-In the simulator the camera sees no wall, so the drone is placed by the simulator's own position instead, as if it had
-been put down under the plan's start (`SimPlace`, never used for a real flight).
+**Practice** starts DJI's simulator in the drone (on the ground, controller plugged into the phone) and takes off in it: the
+motors stay still while the drone reports a simulated flight, which `PracticeView` draws over the video, from the front and
+the side, with the plan, the way flown and the photos taken. The camera really tilts and takes its photos, of the desk. It
+sees no wall, so the drone is placed by the simulator's own position instead, as if it had been put down under the plan's
+start (`SimPlace`, never used for a real flight). The same button ends it.
+
+Flying for real is asked for with "Fly for real…", by typing FLY, each time the app is opened; take off and fly to the start
+with the controller. STOP, or moving a stick, gives the controller back at once and the drone hovers.
 
 **Distance from rock** changes the chosen plan's distances on the phone, from 0.5 m, with a warning under 2 m (`Nearer`): set
 nearer, only the photos of holds come in. **Find the drone** shows the last places it was heard from, with a map: they're

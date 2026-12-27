@@ -6474,7 +6474,8 @@ is in `Sticks.kt`: in velocity mode DJI's "roll" is speed ahead and "pitch" spee
 
 **On the phone.** The distances from the rock can be changed for an approved plan as it's about to be flown (`Nearer.kt`). Set nearer, only the photos of holds come in, each along its own look: the face's and lines' are spaced
 for the distance they were planned at. Set further, what's now too near backs away. In DJI's simulator the camera sees a
-desk, so the pilot is given the simulator's own position in vision's place. Each second the drone's place is written out
+desk, so the pilot is given the simulator's own position in vision's place. The flight is drawn over the video,
+as otherwise nothing on the screen shows one (the user took a simulated take-off for a failed one). Each second the drone's place is written out
 and synced, to find it by if it's lost, whatever dies.
 
 **Tried so far (Dec 27, 2026), all of it made up.** In `Sim.kt`'s world (gusts, lag, drifting speeds, lost video, rock 0.4 m
@@ -6482,6 +6483,7 @@ nearer than planned), 40 flights of each of four plans kept every limit. In deli
 one, by 0.12 m at most. 12 random boulder plans from `flightplan.py`, flown twice each, kept their distance from the
 planned rock; in one the simulated rock, further out than the plan's `relief_m` allowed for, was 4 cm nearer than
 `clear_m`. Poses were within 1 cm on a synthetic flat wall. On photos of climbers the detector finds most of them.
-**Not tried:** a drone, DJI's simulator, real video. Known to be weak: rock that repeats itself (bands, blocks)
+On the user's Mini 2 the app has connected, shown its video and taken off in DJI's simulator.
+**Not tried:** a plan flown in it, a real flight, vision on real video. Known to be weak: rock that repeats itself (bands, blocks)
 gave confident poses 3 m out in a test; dry grass and buildings count as rock; the video's field of view is assumed.
 Try it in DJI's simulator, then far out from an open wall, before anything near rock or a climber.

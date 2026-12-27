@@ -9,7 +9,7 @@ mkdir -p "$OUT"
 picture() { adb exec-out screencap -p > "$OUT/$1.png"; }
 screen() { adb shell uiautomator dump /sdcard/s.xml > /dev/null 2>&1; adb shell cat /sdcard/s.xml; }
 tap() {     # tap <a button's text>
-    local at; at=$(screen | grep -oE "text=\"$1\"[^>]*bounds=\"[^\"]*\"" | head -1 | grep -oE '[0-9]+' | tail -4 | xargs)
+    local at; at=$(screen | grep -oE "text=\"$1\"[^>]*bounds=\"[^\"]*\"" | head -1 | grep -oE 'bounds=.*' | grep -oE '[0-9]+' | tail -4 | xargs)
     [ -n "$at" ] || { echo "no \"$1\" on the screen"; return 1; }
     set -- $at; adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))
 }
@@ -21,7 +21,8 @@ end() {
 adb install -r "$APK" || end 1 "it doesn't install"
 adb logcat -c
 adb shell am start -W -n $ID/.MainActivity; sleep 4; picture 1-open
-tap "Plan flights" || end 1 "the app didn't open"
+tap "Flights" || end 1 "the app didn't open"
+sleep 1; tap "(Plan flights|PLAN FLIGHTS)" || end 1 "the flights didn't show"
 sleep 15; picture 2-planner
 pid=$(adb shell pidof $ID); [ -n "$pid" ] || end 1 "the app died opening the planner"
 adb forward tcp:9222 "localabstract:webview_devtools_remote_$pid"
@@ -30,8 +31,9 @@ sleep 5; picture 5-chosen
 screen | grep -q "Chosen: " || end 1 "the app didn't take the flight chosen"
 # with no signal, and the app started afresh: the approved flight is still there to fly
 adb shell cmd connectivity airplane-mode enable; adb shell am force-stop $ID; adb shell am start -W -n $ID/.MainActivity; sleep 4; picture 6-again
+tap "Flights"; sleep 1; picture 6-flights
 screen | grep -q "Fly: " || end 1 "the approved flight wasn't kept"
-tap "Plan flights"; sleep 10; picture 7-offline
+tap "(Plan flights|PLAN FLIGHTS)"; sleep 10; picture 7-offline
 [ -n "$(adb shell pidof $ID)" ] || end 1 "the app died offline"
 echo "planned, approved, chosen and kept, in the app"
 end 0

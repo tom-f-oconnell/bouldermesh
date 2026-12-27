@@ -9,31 +9,40 @@ import android.net.Uri
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.SurfaceTexture
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.content.res.ColorStateList
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import sh.boulderme.core.fly.Nearer
 import sh.boulderme.core.fly.PhotoEyes
+import sh.boulderme.core.fly.Place
 import sh.boulderme.core.fly.Press
+import sh.boulderme.core.fly.Seen
 import sh.boulderme.core.fly.SimPlace
+import sh.boulderme.core.fly.Telemetry
 import sh.boulderme.core.fly.Trail
 import sh.boulderme.core.fly.FlightPlan
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Flying, in plain views: choose a flight approved in the planner (PlannerActivity), connect, and fly it with the video in front of
- * you, a line saying what the pilot is doing, and Stop always the largest thing on the screen. Stop gives the
+ * Flying, in plain views, on its side as DJI's own app is (either way up): choose a flight approved in the planner
+ * (PlannerActivity), connect, and fly it with the video in front of you, a line saying what the pilot is doing, and Stop
+ * always the largest thing on the screen, under the right thumb. Stop gives the
  * controller's sticks back at once (the drone hovers); so does moving a stick.
  */
 class MainActivity : Activity() {
@@ -52,47 +61,79 @@ class MainActivity : Activity() {
     private lateinit var video: TextureView
     private lateinit var status: TextView
     private lateinit var said: TextView
-    private lateinit var flights: LinearLayout
-    private lateinit var realButton: Button
+    private lateinit var practice: PracticeView
+    private lateinit var practiceButton: Button
+    private var practising = false              // the simulator was on when last looked at
 
     private fun say(text: String) { ui.post { said.text = text } }
-    private fun button(text: String, colour: Int? = null, big: Boolean = false, tap: () -> Unit) = Button(this).apply {
-        this.text = text; isAllCaps = false
-        if (big) { textSize = 28f; minHeight = (96 * resources.displayMetrics.density).toInt() }
-        colour?.let { setBackgroundColor(it); setTextColor(Color.WHITE) }
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    private fun button(text: String, colour: Int = Color.argb(200, 62, 66, 72), most: Int = 15, tap: () -> Unit) = Button(this).apply {
+        this.text = text; isAllCaps = false; setTextColor(Color.WHITE)
+        minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0; stateListAnimator = null
+        setPadding(dp(6), 0, dp(6), 0); maxLines = 2
+        setAutoSizeTextTypeUniformWithConfiguration(10, most, 1, TypedValue.COMPLEX_UNIT_SP)
+        background = RippleDrawable(ColorStateList.valueOf(Color.argb(90, 255, 255, 255)), GradientDrawable().apply { setColor(colour); cornerRadius = dp(8).toFloat() }, null)
         setOnClickListener { tap() }
+    }
+    /** Buttons one under another, sharing the height out by weight, so that all of them fit on any phone. */
+    private fun column(vararg views: Pair<View, Float>) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        views.forEach { (v, weight) -> addView(v, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, weight).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }) }
     }
     private fun row(vararg views: View) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
-        views.forEach { addView(it, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)) }
+        views.forEachIndexed { n, v -> addView(v, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { if (n > 0) marginStart = dp(6) }) }
     }
+
+    /** The whole screen, as DJI's app has it: the phone's own bars come back with a swipe from the edge. */
+    private fun fill() {
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+    }
+    override fun onWindowFocusChanged(has: Boolean) { super.onWindowFocusChanged(has); if (has) fill() }
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         kept = Flights(this)
         LastSeen.open(this)
-        val all = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16, 16, 16, 16) }
         video = TextureView(this)
-        status = TextView(this).apply { textSize = 13f }
-        said = TextView(this).apply { textSize = 16f; gravity = Gravity.CENTER_HORIZONTAL }
-        flights = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        all.addView(video, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 3f))
-        all.addView(said)
-        all.addView(status)
+        practice = PracticeView(this).apply { visibility = View.GONE }
+        fun over(size: Float) = TextView(this).apply { textSize = size; setTextColor(Color.WHITE); setBackgroundColor(Color.argb(140, 0, 0, 0)); setPadding(dp(8), dp(3), dp(8), dp(3)) }
+        status = over(12f)
+        said = over(15f).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        practiceButton = button("Practice") { practise() }
+        val picture = object : FrameLayout(this) {      // always 16:9, as the drone's video is: vision reads the view back whole
+            override fun onMeasure(w: Int, h: Int) {
+                val most = MeasureSpec.getSize(w); val high = MeasureSpec.getSize(h)
+                val wide = minOf(most, high * 16 / 9)
+                super.onMeasure(MeasureSpec.makeMeasureSpec(wide, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(wide * 9 / 16, MeasureSpec.EXACTLY))
+            }
+        }.apply { addView(video) }
+        val match = FrameLayout.LayoutParams.MATCH_PARENT; val wrap = FrameLayout.LayoutParams.WRAP_CONTENT
+        val stage = FrameLayout(this).apply {
+            addView(picture, FrameLayout.LayoutParams(match, match, Gravity.CENTER))
+            addView(practice, match, match)
+            addView(column(button("Flights") { pick() } to 1f, practiceButton to 1f, button("Distance from rock") { askDistance() } to 1f,
+                button("Find the drone") { find() } to 1f, button("Fly for real…") { askReal() } to 1f),
+                FrameLayout.LayoutParams(dp(130), match).apply { topMargin = dp(56); bottomMargin = dp(48) })
+            addView(status, FrameLayout.LayoutParams(match, wrap, Gravity.TOP))
+            addView(said, FrameLayout.LayoutParams(match, wrap, Gravity.BOTTOM))
+        }
         // Stop: always there, always the biggest
-        all.addView(button("STOP", Color.rgb(200, 0, 0), big = true) { stop("Stopped by you: the sticks are yours, the drone hovers.") })
-        all.addView(row(button("Start / Go / Resume", Color.rgb(0, 110, 60)) { go() }, button("Pause") { press(Press.PAUSE, "Nothing to pause.") },
-            button("Follow climber") { press(Press.FOLLOW, "This plan has no climber to follow, or it isn't the moment.") }))
-        all.addView(row(button("Simulator on") { simulator(true) }, button("Take off (simulator)") { drone?.takeOff { it?.let { e -> say("No take-off: $e") } } }))
-        all.addView(row(button("Photo") { drone?.shoot { say(it?.let { e -> "No photo: $e" } ?: "Photo taken.") } },
-            button("Gimbal level") { drone?.tilt(0.0) }, button("Gimbal -30") { drone?.tilt(-30.0) }))
-        all.addView(row(button("Distance from rock") { askDistance() }, button("Find the drone") { find() }))
-        realButton = button("Fly for real…") { askReal() }
-        all.addView(realButton)
-        all.addView(button("Plan flights") { openPlanner() })
-        all.addView(ScrollView(this).apply { addView(flights) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 2f))
-        setContentView(all)
+        val right = column(button("STOP", Color.rgb(200, 0, 0), 30) { stopPressed() } to 3f,
+            button("Start / Go / Resume", Color.rgb(0, 110, 60)) { go() } to 1.3f,
+            row(button("Pause") { press(Press.PAUSE, "Nothing to pause.") },
+                button("Follow climber") { press(Press.FOLLOW, "This plan has no climber to follow, or it isn't the moment.") }) to 1f,
+            button("Photo") { drone?.shoot { say(it?.let { e -> "No photo: $e" } ?: "Photo taken.") } ?: say("No drone.") } to 1f,
+            row(button("Camera level") { drone?.tilt(0.0) ?: say("No drone.") }, button("Camera down 30°") { drone?.tilt(-30.0) ?: say("No drone.") }) to 1f)
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.BLACK)
+            addView(stage, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+            addView(right, LinearLayout.LayoutParams(dp(190), LinearLayout.LayoutParams.MATCH_PARENT))
+        })
+        fill()
 
         video.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) { drone?.showVideo(s, w, h) }
@@ -152,7 +193,7 @@ class MainActivity : Activity() {
         val l = loop
         status.text = buildString {
             append(if (d == null) (if (BuildConfig.DJI_KEY_SET) "DJI is off. " else "No DJI key. ") else if (!d.connected) "No drone. " else "${d.model ?: "Drone"}: ")
-            append(if (d?.real == true) "FOR REAL. " else if (d?.simulating == true) "simulator. " else "simulator off. ")
+            append(if (d?.real == true) "FOR REAL. " else if (d?.simulating == true) "PRACTICE, motors still. " else "")
             if (t != null) append("%.1f m up, %d%% battery, %d satellites, heading %.0f, tilt %.0f. ".format(t.heightM, t.battery, t.satellites, t.yawDeg, t.tiltDeg))
             plan?.let { append("Plan: ${it.name}. ${distance(it)}. ") }
             if (l != null) {
@@ -162,12 +203,22 @@ class MainActivity : Activity() {
                 append("\nPilot: ${l.last.says}")
             }
         }
+        val sim = d?.simulating == true && !d.real
+        if (sim != practising) {
+            practising = sim; practice.clear(); desk = null; loose = null
+            practice.visibility = if (sim) View.VISIBLE else View.GONE
+            practiceButton.text = if (sim) "End practice" else "Practice"
+        }
         // the pilot hears the drone from the moment there's a plan and a drone, so its checks can be shown before Start
         if (l == null && plan != null && d?.connected == true) begin()
         if (d?.simulating == true && !d.real) {     // on a desk: placed by the simulator, as the camera sees no wall
-            val p = plan ?: return
+            val p = plan
+            if (t == null) return
+            if (p == null) return practice.show(null, adrift(t), 0)
             val s = desk ?: SimPlace(p).also { desk = it }
-            if (t != null && l != null && l.running) l.saw(s.see(t))
+            val seen = s.see(t)
+            practice.show(p, seen.firstNotNullOfOrNull { (it as? Seen.Pose)?.place }, l?.shots ?: 0)
+            if (l != null && l.running) l.saw(seen)
             return
         }
         desk = null
@@ -191,11 +242,39 @@ class MainActivity : Activity() {
     }
 
     // ---- flying ----------------------------------------------------------------------------------------------------
-    private fun simulator(on: Boolean) {
-        val d = drone ?: return say("No drone.")
-        if (d.real) return say("This session was confirmed as flying for real: close the app and open it again for the simulator.")
+    private var loose: Pair<Double, Double>? = null
+    /** With no plan: where the simulated drone is from where it was first heard, right and back as it faced north. */
+    private fun adrift(t: Telemetry): Place? {
+        val lat = t.lat ?: return null; val lng = t.lng ?: return null
+        val (lat0, lng0) = loose ?: Pair(lat, lng).also { loose = it }
+        return Place((lng - lng0) * 111_320 * kotlin.math.cos(Math.toRadians(lat0)), 2 - (lat - lat0) * 111_320, t.heightM, t.yawDeg, t.tiltDeg)
+    }
+
+    /** One button for DJI's simulator: starts it and takes off in it, or ends it. The drone stays where it is, motors still. */
+    private fun practise() {
+        val d = drone ?: return say("No drone: plug in the controller and turn the drone on.")
+        if (!d.connected) return say("No drone: plug in the controller and turn the drone on.")
+        if (d.real) return say("This session was confirmed as flying for real: close the app and open it again to practise.")
+        if (d.simulating) {
+            loop?.stop("Practice ended."); loop = null; desk = null
+            return d.simulate(false, 0.0, 0.0) { failed -> say(failed?.let { "Practice wouldn't end: $it" } ?: "Practice ended.") }
+        }
+        if (d.telemetry(System.currentTimeMillis())?.flying == true) return say("Land first: practice starts with the drone on the ground.")
         val start = plan?.start
-        d.simulate(on, start?.lat ?: 46.0, start?.lng ?: 7.0) { say(it?.let { e -> "The simulator didn't start: $e" } ?: "Simulator on: the motors stay still.") }
+        d.simulate(true, start?.lat ?: 46.0, start?.lng ?: 7.0) { failed ->
+            if (failed != null) say("Practice didn't start: $failed") else { say("Practice started: the motors stay still."); ui.postDelayed({ practiceTakeOff(5) }, 1500) }
+        }
+    }
+
+    private fun practiceTakeOff(tries: Int) {
+        val d = drone ?: return
+        if (d.real || !d.simulating && tries <= 0) return
+        d.takeOff { failed ->
+            if (failed != null && tries > 0) ui.postDelayed({ practiceTakeOff(tries - 1) }, 1000)      // the simulator takes a moment to be ready
+            else say(if (failed != null) "The practice take-off failed: $failed" else if (plan == null)
+                "The practice drone took off. Choose a flight (Flights) to see it flown; the real one stays still."
+                else "The practice drone took off. Press Start and do what this line says; the real one stays still.")
+        }
     }
 
     private var brain: Brain? = null
@@ -228,14 +307,17 @@ class MainActivity : Activity() {
     /** The one green button: Start (after the checks), Go (once lined up), or Resume, whichever the pilot takes now. */
     private fun go() {
         val d = drone ?: return say("No drone.")
-        if (plan == null) return say("Choose an approved flight first (Plan flights makes them).")
-        d.mayNot()?.let { return say("Not flying: $it. Turn the simulator on, or confirm flying for real.") }
+        if (plan == null) return say("Choose an approved flight first (under Flights).")
+        d.mayNot()?.let { return say("Not flying: $it. Press Practice, or confirm flying for real.") }
         if (loop?.running != true) { loop = null; begin() }
         val l = loop ?: return
         if (!(l.press(Press.START) || l.press(Press.GO) || l.press(Press.RESUME))) say("Not yet: " + l.last.says)
     }
 
     private fun press(p: Press, otherwise: String) { if (loop?.press(p) != true) say(otherwise) }
+
+    private fun stopPressed() = stop(if (drone?.simulating == true) "Stopped: the practice drone hovers where it is. End practice turns the simulator off."
+        else "Stopped by you: the sticks are yours, the drone hovers.")
 
     private fun stop(why: String) {
         loop?.let { it.press(Press.STOP); it.stop(why) }
@@ -248,7 +330,7 @@ class MainActivity : Activity() {
     private fun askReal() {
         val d = drone ?: return say("No drone.")
         if (d.real) return say("Already confirmed for this session.")
-        val p = plan ?: return say("Choose an approved flight first (Plan flights makes them).")
+        val p = plan ?: return say("Choose an approved flight first (under Flights).")
         val word = EditText(this).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS; hint = "FLY" }
         val near = p.rules.clear_m
         AlertDialog.Builder(this).setTitle("Fly for real?")
@@ -273,7 +355,7 @@ class MainActivity : Activity() {
 
     /** The chosen plan's distances, changed on this phone (kept until the plan is approved anew): Nearer.kt has what moves. */
     private fun askDistance() {
-        val asked = planned ?: return say("Choose an approved flight first (Plan flights makes them).")
+        val asked = planned ?: return say("Choose an approved flight first (under Flights).")
         val now = plan ?: asked
         if (loop?.holding == true) return say("Stop first: the distance can't change while the app is flying.")
         fun number(v: Double) = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(v.toString()) }
@@ -361,15 +443,17 @@ class MainActivity : Activity() {
             eyes = null; desk = null; loop = null; plan = null; planned = null
             say("${was.name} was changed since it was chosen: approve it and choose it again.")
         }
-        showApproved()
     }
 
-    private fun showApproved() {
-        flights.removeAllViews()
-        kept.approved().forEach { id ->
-            runCatching { kept.plan(id) }.onSuccess { p -> flights.addView(button("Fly: ${p.name}, ${p.waypoints.size} places") { choose(id) }) }
-        }
-        if (flights.childCount == 0) flights.addView(TextView(this).apply { text = "No approved flights yet. Plan flights makes them, from a photo of the wall." })
+    /** The approved flights, and the way to the planner. */
+    private fun pick() {
+        if (loop?.holding == true) return say("Stop first: the app is flying the drone.")
+        val some = kept.approved().mapNotNull { id -> runCatching { id to kept.plan(id) }.getOrNull() }
+        val box = AlertDialog.Builder(this).setTitle(if (some.isEmpty()) "No approved flights yet" else "Choose a flight")
+            .setPositiveButton("Plan flights") { _, _ -> openPlanner() }.setNegativeButton("Close", null)
+        if (some.isEmpty()) box.setMessage("Plan flights makes them, from a photo of the wall.")
+        else box.setItems(some.map { (_, p) -> "Fly: ${p.name}, ${p.waypoints.size} places" }.toTypedArray()) { _, n -> choose(some[n].first) }
+        box.show()
     }
 
     private fun choose(id: String) {
