@@ -6401,6 +6401,8 @@ frames, and `run_scenery()` takes only the phones' tracked frames so far, so a d
 
 ### From a mesh's own photo (`backend/flightmesh.py`)
 
+Not reachable since planning moved into the app, which has no meshes.
+
 `photos()` ranks a mesh's placed photos by how much of its lines and holds are in frame, how big, how square on and how many
 pixels. `start()` takes the camera's pitch, roll and field of view from its pose, turned by the file's EXIF orientation
 (COLMAP placed the stored pixels; the page shows the photo upright), and fits the wall's distance, turn and lean to the rock
@@ -6436,10 +6438,18 @@ part of the wall the outline shows.
 
 **An app of its own.** DJI's Mobile SDK v4 (4.18) is 59 MB, closed, packed, built for Android 13 (target 33) where the
 capture app is at 35, and asks for its own permissions; every phone with the capture app would get all that as an update,
-for the few who have a drone. Apart, neither can break the other. What's worth sharing is shared: the pilot, the vision
-and signing in are the shared core's or use its code, and flights are planned and approved on the site either way. The
+for the few who have a drone. Apart, neither can break the other. What's worth sharing is shared: the pilot and the vision
+are the shared core's. The
 SDK's own terms aren't the AGPL's: whoever but the author passes on a build of the flyer needs a permission the
 [licence](README.md#licence) doesn't give yet, as it does for SAM 3D Body.
+
+**Planned in the app, not on the site** (the user, Dec 27, 2026: no flights page on boulderme.sh). The page and the planner
+were made for the site first, so they're run as they are: Chaquopy puts Python 3.10, numpy and Pillow in the app, the
+build copies in the twelve of backend/'s modules they need, and `planner.py` serves the page to the app's web view from the
+phone itself. A rewrite in Kotlin would have been a second planner to keep the same as the tested one. The app flies a
+plan.json that `planner.py` leaves beside a flight only while it's approved as it is now. What went with the site: the
+outline found by itself (skyline.py's segmenter) and starting from a mesh; `topoline.face()` and `flightmesh.py` are kept
+for if either is wanted in the app.
 
 **The pilot** (`Pilot.kt`) is a state machine with no clock of its own, stepped 20 times a second with the drone's
 telemetry and what vision saw; it answers with stick speeds, whether it holds control at all, a photo to take and a
@@ -6458,8 +6468,7 @@ weren't used, though AGPL as this is: they'd stand in the way of the commercial 
 never unless DJI's simulator is running or flying for real was confirmed since the app was opened. Every axis and sign
 is in `Sticks.kt`: in velocity mode DJI's "roll" is speed ahead and "pitch" speed to the right.
 
-**On the phone.** The distances from the rock can be changed without the site, as there's often no signal at the rock
-(`Nearer.kt`). Set nearer, only the photos of holds come in, each along its own look: the face's and lines' are spaced
+**On the phone.** The distances from the rock can be changed for an approved plan as it's about to be flown (`Nearer.kt`). Set nearer, only the photos of holds come in, each along its own look: the face's and lines' are spaced
 for the distance they were planned at. Set further, what's now too near backs away. In DJI's simulator the camera sees a
 desk, so the pilot is given the simulator's own position in vision's place. Each second the drone's place is written out
 and synced, to find it by if it's lost, whatever dies.

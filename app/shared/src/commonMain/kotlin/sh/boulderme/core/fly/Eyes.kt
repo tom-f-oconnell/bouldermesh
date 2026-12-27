@@ -59,7 +59,7 @@ data class EyesConfig(
 
 /**
  * @param plan the approved plan: its wall, its photo's camera, its drone's camera.
- * @param photoGrey the plan's photo (GET /api/flights/<id>/photo), decoded to grey, pw*ph bytes, upright as shown;
+ * @param photoGrey the plan's photo (photo.jpg), decoded to grey, pw*ph bytes, upright as shown;
  *   null (or a plan with no wall): no pose is ever given.
  * @param detector finds people; null: no climber is ever told of.
  */

@@ -2318,13 +2318,12 @@ works, what was measured and what isn't handled.
 
 ## Drone flights
 
-`/flights` (editors; linked from the Upload tab) plans a drone's flight over a rock face from one photo of it, for
-photogrammetry of rock too high to photograph from the ground. An approved plan is flown by an Android app of its own,
-[BoulderMesh Flyer](app/flyer/README.md), on a DJI Mini 2. **That app has never flown a drone yet**, nor DJI's simulator.
+An Android app of its own, [BoulderMesh Flyer](app/flyer/README.md), plans a drone's flight over a rock face from one photo
+of it, for photogrammetry of rock too high to photograph from the ground, and flies it on a DJI Mini 2. Planning is all
+on the phone: no account, no signal, and nothing on the site. **The app has never flown a drone yet**, nor DJI's simulator.
 
-- **Start** from any photo, or from a mesh's link: then its own photo's camera, the wall's size and tilt, its climbs'
-  lines and a set of beta's holds are filled in. On a photo of your own, the wall's outline and any coloured line
-  already drawn on it (a guidebook's topo, say) are looked for; *Trace a drawn line* follows one you tap, white ones too.
+- **Start** from any photo, taken then or already on the phone. A coloured line already drawn on it (a guidebook's topo,
+  say) is looked for; *Trace a drawn line* follows one you tap, white ones too. The wall's outline is yours to draw.
 - **Say how big it is**: how far away the wall was, or a known length on it. Everything scales with this, so nothing
   can be approved without it.
 - **What to cover**: the whole face; climbs' lines, drawn on the photo, from 5, 9 or 15 directions; holds, closest; and
@@ -3251,9 +3250,9 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/flightholds.py, flightscenery.py  a flight's close passes on holds, and its photos of what's around the rock
     backend/flightaround.py        the way all round a boulder, and over it
     backend/flightfollow.py        where the drone keeps to while following a climber
-    backend/flightmesh.py          starting a flight from a mesh's own photo
-    backend/flights.py             flights kept, and their approval; frontend/flight.html is their page (/flights)
-    backend/topoline.py            the wall's outline and lines drawn on it, found in a photo
+    backend/flightmesh.py          starting a flight from a mesh's own photo (not used yet: the app's planner has no meshes)
+    backend/flights.py             flights kept, and their approval, by the flying app's planner (app/flyer's planner.py; its page is flight.html there)
+    backend/topoline.py            the wall's outline (not used yet: it needs a model the app hasn't) and lines drawn on it, found in a photo
     backend/vendor/lightglue/      ALIKED and LightGlue (Apache 2.0, BSD 3-Clause), which joinmodels.py matches with
     backend/devintake.py           meshes made outside the queue, taken in as a project's; deploy/intake.py sends one
     backend/settings.py            the admin page's settings, and credentials kept encrypted
@@ -3414,13 +3413,6 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
     POST /api/projects/<id>/capture/points             the points its tracking found, as a file (4 MB at most)
     POST /api/meshes/<id>/prefer {on?}                 of a capture's mesh and the mesh it adds to, the one their climbs
                                                        open first (on: false takes the choice back: then the newest)
-    GET  /api/flights · GET|POST|DELETE /api/flights/<id>   editors: drone flights; one, with its plan; POST {doc, rev}: its document as
-                                                       changed (409 if it was changed since rev)
-    POST /api/flights (multipart "photo", +name, or {mesh, photo?, climb?, set?})   a new one, on a photo or from a mesh's own
-    GET  /api/flights/mesh/<mesh>                      the photos, lines and sets of beta one can be started from
-    POST /api/flights/<id>/find {what: face|lines|trace, at?}   the wall's outline, the lines drawn on it, or the one under a tap
-    POST /api/flights/<id>/approve {key} · /unapprove · /rename {name}   key: the plan's, as it was looked at
-    GET  /api/flights/<id>/photo · /plan.json          its photo; the approved plan, to fly from (404 while it's a draft)
     GET  /api/gyms                                     the gyms: {gyms: [{id, name, captures, holds, full}]} (where each is, for editors only)
     GET  /api/gyms/near?lat=&lng=                      the gym a place is in, if any, with where its library is (the apps')
     GET  /api/gyms/<id>                                a gym: its captures, its walls' sections and panels, its library's holds
@@ -3539,7 +3531,7 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
     python3 tests/test_gym_server.py  # offline: gym captures looked over by the server, the set of holds to photograph close up, /api/gyms
     python3 tests/test_grip.py        # offline: what a hand gets from holds of known shape: depth, width, lean, pull; turned records; rough and coarse meshes; what a mesher bridged
     python3 tests/test_replica.py     # offline: a made-up climb set in a made-up gym, anywhere and with only the holds on the wall; over a lip; unseen, described and part-guessed holds
-    python3 tests/test_flights.py     # offline: drone flights' plans on made-up walls: coverage, limits, distances; kept, changed and approved by the server
+    python3 tests/test_flights.py     # offline: drone flights' plans on made-up walls: coverage, limits, distances; kept, changed and approved by the app's planner
     python3 tests/test_flightholds.py # offline: a flight's close passes on holds: directions, distances, what's said of their detail
     python3 tests/test_flightscenery.py  # offline: a flight's photos of what's around the rock: seen from several places, limits, ties
     python3 tests/test_flightaround.py  # offline: the way round made-up boulders, and between its photos, clear of them; every side seen

@@ -5,8 +5,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 
 /*
- * What the parts of the flying app say to each other: the approved plan as the server gives it
- * (GET /api/flights/<id>/plan.json, version 2), what the drone reports, what vision sees, and what the pilot
+ * What the parts of the flying app say to each other: the approved plan as the planner leaves it
+ * (its plan.json, version 2), what the drone reports, what vision sees, and what the pilot
  * asks of the drone. Nothing here does anything; Pilot.kt decides, Eyes.kt looks, the Android app carries them out.
  *
  * The flight frame, in metres: x right along the wall as someone facing it has it, y out from the wall towards the

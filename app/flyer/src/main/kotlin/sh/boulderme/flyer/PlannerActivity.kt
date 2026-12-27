@@ -34,6 +34,7 @@ class PlannerActivity : Activity() {
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         val wait = TextView(this).apply { text = "Opening the planner…"; textSize = 18f; gravity = Gravity.CENTER }
+        if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)     // ci/flyer-planner.mjs drives the page through it
         web = WebView(this)
         setContentView(FrameLayout(this).apply {
             fitsSystemWindows = true

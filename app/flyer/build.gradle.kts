@@ -22,7 +22,7 @@ val signingPassword = System.getenv("BM_SIGNING_PASSWORD")?.takeIf { it.isNotBla
     ?: System.getenv("BM_SIGNING_PASSWORD_FILE")?.let { file(it).takeIf { f -> f.isFile }?.readText()?.trim() }
 
 // The flight planner is the site's own Python (planner.py says how it's run here): these of backend/'s modules, copied in
-// as it's built, so there's one of each. tests/test_flightapp.py runs it with these alone.
+// as it's built, so there's one of each. tests/test_flights.py tries it with these alone.
 val plannerModules = listOf("flights", "flightplan", "flightgeom", "flightholds", "flightscenery", "flightaround", "flightfollow",
     "topoline", "heading", "orientation", "phonedata", "declination")
 val planner = layout.buildDirectory.dir("planner")
@@ -56,7 +56,8 @@ android {
         versionName = "0.1.0"
         manifestPlaceholders["djiKey"] = djiKey
         buildConfigField("boolean", "DJI_KEY_SET", "${djiKey.isNotEmpty()}")
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }    // DJI's x86 libraries left out: no emulator has a drone
+        // DJI's x86 libraries left out: no emulator has a drone. BM_FLYER_ABI=x86_64, with no key, tries the rest in one (ci/flyer-emulator.sh)
+        ndk { abiFilters += System.getenv("BM_FLYER_ABI")?.split(',') ?: listOf("arm64-v8a", "armeabi-v7a") }
     }
     signingConfigs {
         if (signingKeystore != null && signingPassword != null) create("shared") {

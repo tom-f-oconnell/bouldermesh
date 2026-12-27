@@ -1,6 +1,6 @@
 # BoulderMesh Flyer
 
-The Android app that flies an approved flight plan on a DJI Mini 2 (DJI Mobile SDK 4.18, virtual sticks). Its own app
+The Android app that plans flights over a rock face and flies them on a DJI Mini 2 (DJI Mobile SDK 4.18, virtual sticks). Its own app
 (`sh.boulderme.flyer`), so DJI's SDK stays out of the main one.
 
 ## The DJI app key
@@ -14,8 +14,15 @@ DJI's SDK only works with a key made for this package name:
 The site's own build of the APK is each "Phone apps" run's artifact on GitHub (`flyer-debug-…`); it has the key only if the
 repository has a secret `DJI_KEY`.
 
-With no key the build still works, and the app opens to say this (signing in and fetching flights work).
+With no key the build still works, and the app opens to say this (planning flights works).
 `BM_FLYER=0` leaves the module out of the build altogether.
+
+## Planning
+
+**Plan flights** opens the planner: a photo, what to cover, Approve, Choose it to fly. It's Python on the phone
+(`src/main/python/planner.py`, with Chaquopy) showing `src/main/assets/planner/flight.html`; the planning itself is
+`backend/flightplan.py` and its neighbours, copied in by the build (`copyPlanner`). Building needs a Python 3.10 on the
+computer. `python3 app/flyer/src/main/python/planner.py` serves the same page on a computer, to try a change.
 
 ## Flying
 
@@ -33,4 +40,5 @@ kept each second it's connected, and stay on the phone if the app or the phone d
 
 - `Sticks.kt`: every sign and axis between the pilot and DJI (tests: `SticksTest`). Nothing else may build a command.
 - `Loop.kt`: runs the shared pilot 20 times a second and enforces who has the sticks (tests: `LoopTest`).
-- `Drone.kt`: all of DJI. `Wiring.kt`: where the shared `Pilot` and `PhotoEyes` are made. `Server.kt`: the site.
+- `Drone.kt`: all of DJI. `Wiring.kt`: where the shared `Pilot` and `PhotoEyes` are made. `Flights.kt`: the flights planned, and the
+  planner's start. `PlannerActivity.kt`: its page, and photos for it.

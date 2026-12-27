@@ -1,5 +1,5 @@
 """A drone flight planned over a rock face from one photo of it: what to photograph, from where, and how it's split into
-batteries. The page (frontend/flight.html) edits a flight's document; plan() turns that into waypoints, the same way each
+batteries. The page (app/flyer's flight.html) edits a flight's document; plan() turns that into waypoints, the same way each
 time, so that what was approved can be told from what the document gives now (its key).
 
 What a flight covers, each as passes of shots:

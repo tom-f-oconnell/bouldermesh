@@ -1,4 +1,4 @@
-"""Drone flights kept (flightplan.py plans them; frontend/flight.html is their page): each a folder of DATA_DIR/flights
+"""Drone flights kept (flightplan.py plans them; app/flyer's planner.py serves their page, on the phone): each a folder of its own
 
   photo.jpg     the photo it's planned on, upright, with nothing stored in it (where it was taken is in the document)
   flight.json   {id, name, rev, created, updated, w, h, photo: its hash, doc: what the page edits, from: the mesh and photo it

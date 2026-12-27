@@ -5,7 +5,7 @@ The planning is the site's own modules (backend/flights.py and what it uses), co
 (flyer/build.gradle.kts has the list). Flights are kept as flights.py keeps them; beside each that's approved as it is
 now there's a plan.json, the file it's flown from, which Kotlin (Flights.kt) reads by itself.
 
-On a computer: python3 planner.py [folder] serves the same page there, for trying it and for tests/test_flightapp.py.
+On a computer: python3 planner.py [folder] serves the same page there, for trying it; tests/test_flights.py tests it.
 """
 from __future__ import annotations
 
