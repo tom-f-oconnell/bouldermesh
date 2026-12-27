@@ -6464,6 +6464,10 @@ near for that, to earlier frames that were placed, their doubt adding up. Distan
 Rock is told from sky and plants by colour and smoothness, crudely. People are found by YOLOX-Nano. Ultralytics' YOLOs
 weren't used, though AGPL as this is: they'd stand in the way of the commercial licence.
 
+**DJI's SDK and newer phones.** Its pom doesn't list all its classes need: okhttp3 and Apache's old http client were missing
+until Dec 27, 2026, when the app crashed on a Pixel 6 with Android 17 as soon as DJI's was started. Another open project
+(WenuLink) says 4.18 runs on Android 17 with a target of 34 at most. After any crash the app leaves DJI's out until asked.
+
 **Whose sticks.** `Loop.kt` alone decides: the pilot's only while it claims control, never while a stick is touched, and
 never unless DJI's simulator is running or flying for real was confirmed since the app was opened. Every axis and sign
 is in `Sticks.kt`: in velocity mode DJI's "roll" is speed ahead and "pitch" speed to the right.

@@ -26,6 +26,7 @@
         android:networkSecurityConfig="@xml/network"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <uses-library android:name="com.android.future.usb.accessory" android:required="false" />
+        <uses-library android:name="org.apache.http.legacy" android:required="false" />     <!-- which DJI's classes use -->
         <!-- the key DJI gives for this package name (flyer/README.md): from local.properties or BM_DJI_KEY, never the repo -->
         <meta-data android:name="com.dji.sdk.API_KEY" android:value="${djiKey}" />
         <activity

@@ -38,6 +38,10 @@ been put down under the plan's start (`SimPlace`, never used for a real flight).
 nearer, only the photos of holds come in. **Find the drone** shows the last places it was heard from, with a map: they're
 kept each second it's connected, and stay on the phone if the app or the phone dies (`LastSeen.kt`).
 
+**If it crashes**, it opens next time without DJI's SDK (planning still works) and shows a report to share: `Crash.kt`. *Try
+DJI again* starts it afresh with it. DJI's SDK 4.18 is from 2024, packed, and never updated since, so what it does on each
+newer Android can only be found out on one. Emulators are no help: its x86 libraries lack functions its own classes call.
+
 - `Sticks.kt`: every sign and axis between the pilot and DJI (tests: `SticksTest`). Nothing else may build a command.
 - `Loop.kt`: runs the shared pilot 20 times a second and enforces who has the sticks (tests: `LoopTest`).
 - `Drone.kt`: all of DJI. `Wiring.kt`: where the shared `Pilot` and `PhotoEyes` are made. `Flights.kt`: the flights planned, and the

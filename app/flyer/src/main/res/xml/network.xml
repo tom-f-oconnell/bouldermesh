@@ -1,5 +1,3 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- the planner's page comes from the app itself (planner.py), over plain http; all else as Android has it -->
-<network-security-config>
-    <domain-config cleartextTrafficPermitted="true"><domain includeSubdomains="false">127.0.0.1</domain></domain-config>
-</network-security-config>
+<!-- plain http: the planner's page, which comes from the app itself (planner.py), and whatever of its own DJI's SDK asks that way -->
+<network-security-config><base-config cleartextTrafficPermitted="true" /></network-security-config>

@@ -2,6 +2,8 @@ package sh.boulderme.flyer
 
 import android.content.Context
 import android.graphics.SurfaceTexture
+import android.os.Handler
+import android.os.Looper
 import dji.common.camera.SettingsDefinitions
 import dji.common.error.DJIError
 import dji.common.error.DJISDKError
@@ -40,6 +42,8 @@ class Drone(private val context: Context, private val say: (String) -> Unit) : C
     @Volatile private var heardMs = 0L
     @Volatile private var videoMs = 0L
     private var codec: DJICodecManager? = null
+    private var screen: Triple<SurfaceTexture, Int, Int>? = null        // where the video goes, once there is any
+    private val ui = Handler(Looper.getMainLooper())
     private val video = VideoFeeder.VideoDataListener { bytes, size -> videoMs = System.currentTimeMillis(); codec?.sendDataToDecoder(bytes, size) }
 
     private fun aircraft(): Aircraft? = DJISDKManager.getInstance().product as? Aircraft
@@ -87,6 +91,7 @@ class Drone(private val context: Context, private val say: (String) -> Unit) : C
             raw = raw.copy(leftH = h.leftStick?.horizontalPosition ?: 0, leftV = h.leftStick?.verticalPosition ?: 0,
                 rightH = h.rightStick?.horizontalPosition ?: 0, rightV = h.rightStick?.verticalPosition ?: 0)
         }
+        ui.post { startVideo() }
         say("Connected: ${model ?: "a DJI product"}.")
     }
 
@@ -151,12 +156,16 @@ class Drone(private val context: Context, private val say: (String) -> Unit) : C
 
     // ---- the live video --------------------------------------------------------------------------------------------
     /** Decodes the drone's video onto a TextureView's surface; frames for vision are read back off that view. */
-    fun showVideo(surface: SurfaceTexture, w: Int, h: Int) {
+    fun showVideo(surface: SurfaceTexture, w: Int, h: Int) { screen = Triple(surface, w, h); if (connected) startVideo() }
+
+    private fun startVideo() {
+        val (surface, w, h) = screen ?: return
         if (codec == null) codec = DJICodecManager(context, surface, w, h)
-        VideoFeeder.getInstance()?.primaryVideoFeed?.addVideoDataListener(video)
+        VideoFeeder.getInstance()?.primaryVideoFeed?.run { removeVideoDataListener(video); addVideoDataListener(video) }     // once, however often it connects
     }
 
     fun hideVideo() {
+        screen = null
         VideoFeeder.getInstance()?.primaryVideoFeed?.removeVideoDataListener(video)
         codec?.cleanSurface(); codec?.destroyCodec(); codec = null
     }

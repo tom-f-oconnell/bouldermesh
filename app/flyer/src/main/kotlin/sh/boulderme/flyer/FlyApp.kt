@@ -7,7 +7,8 @@ import android.content.Context
 class FlyApp : Application() {
     override fun attachBaseContext(base: Context?) {
         super.attachBaseContext(base)
-        // without a key nothing of DJI's is loaded at all: the app then only says how to get one
-        if (BuildConfig.DJI_KEY_SET) com.cySdkyc.clx.Helper.install(this)
+        Crash.watch(this)
+        // without a key, or after a crash, nothing of DJI's is loaded at all: the app then says so
+        if (BuildConfig.DJI_KEY_SET && !Crash.off) com.cySdkyc.clx.Helper.install(this)
     }
 }

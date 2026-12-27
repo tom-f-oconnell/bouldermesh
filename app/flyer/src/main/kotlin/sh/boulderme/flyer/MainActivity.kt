@@ -104,6 +104,9 @@ class MainActivity : Activity() {
             say("This build has no DJI app key, so it can't talk to a drone. Register an app for the package sh.boulderme.flyer at " +
                 "developer.dji.com, put its key in app/local.properties as dji.key=… (or BM_DJI_KEY in the environment), and build again. " +
                 "Planning flights works without it.")
+        } else if (Crash.off) {
+            say("DJI's part is off, as the app crashed. Planning flights works without it.")
+            crashed()
         } else {
             val need = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.READ_PHONE_STATE)
                 .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
@@ -116,10 +119,30 @@ class MainActivity : Activity() {
 
     private fun connect() {
         if (drone != null) return
-        drone = Drone(this, ::say).also { d ->
-            d.register()
-            video.surfaceTexture?.let { d.showVideo(it, video.width, video.height) }
+        try {
+            drone = Drone(this, ::say).also { d ->
+                d.register()
+                video.surfaceTexture?.let { d.showVideo(it, video.width, video.height) }
+            }
+        } catch (e: Throwable) {        // a class of DJI's that isn't there is an Error, not an Exception
+            drone = null
+            say("DJI's SDK didn't start: $e")
+            android.util.Log.e("flyer", "DJI's SDK didn't start", e)
+            showReport("DJI's SDK didn't start on this phone", "DJI's SDK didn't start:\n${e.stackTraceToString()}\n\n${Crash.report(this)}")
         }
+    }
+
+    private fun crashed() = showReport("The app crashed last time", Crash.report(this), again = true)
+
+    private fun showReport(title: String, report: String, again: Boolean = false) {
+        val box = AlertDialog.Builder(this).setTitle(title)
+            .setMessage("Planning flights works without DJI's part. To help fix it, share this report:\n\n" + report.take(1500))
+            .setPositiveButton("Share the report") { _, _ ->
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "BoulderMesh Flyer crash")
+                    .putExtra(Intent.EXTRA_TEXT, report), "Share the report"))
+            }.setNegativeButton("Close", null)
+        if (again) box.setNeutralButton("Try DJI again") { _, _ -> Crash.tryAgain(this) }
+        box.show()
     }
 
     /** Five times a second: the line of numbers, and a small copy of the video's picture for vision. */
@@ -128,7 +151,7 @@ class MainActivity : Activity() {
         val t = d?.telemetry(System.currentTimeMillis())
         val l = loop
         status.text = buildString {
-            append(if (d == null) "No DJI key. " else if (!d.connected) "No drone. " else "${d.model ?: "Drone"}: ")
+            append(if (d == null) (if (BuildConfig.DJI_KEY_SET) "DJI is off. " else "No DJI key. ") else if (!d.connected) "No drone. " else "${d.model ?: "Drone"}: ")
             append(if (d?.real == true) "FOR REAL. " else if (d?.simulating == true) "simulator. " else "simulator off. ")
             if (t != null) append("%.1f m up, %d%% battery, %d satellites, heading %.0f, tilt %.0f. ".format(t.heightM, t.battery, t.satellites, t.yawDeg, t.tiltDeg))
             plan?.let { append("Plan: ${it.name}. ${distance(it)}. ") }
