@@ -45,15 +45,15 @@ class PracticeView(context: Context) : View(context) {
 
     override fun onDraw(c: Canvas) {
         c.drawColor(Color.rgb(24, 28, 34))
-        val top = 64 * px; val bottom = height - 64 * px      // the lines of words are above and below
+        val top = 88 * px; val bottom = height - 64 * px      // the lines of words are above and below
         val left = 142 * px; val middle = left + (width - left) * 0.66f
         val planned = plan?.waypoints?.map { it.place } ?: emptyList()
-        val all = planned + way
+        val all = planned + way + listOfNotNull(plan?.start?.place)
         val xs = all.map { it.x } + listOf(-3.0, 3.0).map { it + (plan?.start?.x ?: 0.0) }
         val ys = all.map { it.y } + listOf(0.0, 4.0); val zs = all.map { it.z } + listOf(0.0, 4.0)
         // one scale for both, so that the two pictures' heights line up
         val s = min(min((middle - left - 24 * px) / (xs.max() - xs.min()), (bottom - top) / (zs.max() - zs.min())),
-            (width - middle - 40 * px) / (ys.max() - ys.min()))
+            (width - middle - 52 * px) / (ys.max() - ys.min()))
         val midX = (xs.max() + xs.min()) / 2
         fun front(p: Place) = Pair((left + middle) / 2 + ((p.x - midX) * s).toFloat(), bottom - ((p.z - zs.min()) * s).toFloat())
         fun side(p: Place) = Pair(middle + 24 * px + ((p.y - ys.min()) * s).toFloat(), bottom - ((p.z - zs.min()) * s).toFloat())
@@ -63,7 +63,8 @@ class PracticeView(context: Context) : View(context) {
         c.drawLine(left, ground, width - 8 * px, ground, paint)
         if (plan != null) { val wall = side(Place(0.0, 0.0, 0.0, 0.0, 0.0)).first; paint.strokeWidth = 4 * px; c.drawLine(wall, top, wall, ground, paint) }
         words(c, if (plan == null) "From behind" else "Facing the wall", left, top - 6 * px)
-        words(c, "From the side", middle + 24 * px, top - 6 * px)
+        words(c, "From the side: forward is left", middle + 24 * px, top - 6 * px)
+        val start = plan?.start?.place
         for (to in listOf<(Place) -> Pair<Float, Float>>(::front, ::side)) {
             line(c, planned.map(to), Color.argb(110, 90, 150, 255), 1.5f)
             paint.style = Paint.Style.FILL; paint.color = Color.rgb(90, 150, 255)
@@ -71,13 +72,17 @@ class PracticeView(context: Context) : View(context) {
             line(c, way.map(to), Color.rgb(255, 170, 40), 2f)
             paint.style = Paint.Style.FILL; paint.color = Color.rgb(80, 210, 120)
             photos.map(to).forEach { (x, y) -> c.drawCircle(x, y, 5 * px, paint) }
+            start?.let(to)?.let { (x, y) ->
+                paint.style = Paint.Style.STROKE; paint.strokeWidth = 3 * px; paint.color = Color.rgb(255, 215, 60); c.drawCircle(x, y, 13 * px, paint)
+                paint.style = Paint.Style.FILL
+            }
             at?.let(to)?.let { (x, y) ->
                 paint.color = Color.WHITE; c.drawCircle(x, y, 8 * px, paint)
                 paint.color = Color.rgb(200, 0, 0); c.drawCircle(x, y, 5 * px, paint)
             }
         }
         val key = if (plan == null) "Practice: no flight chosen, so only where the drone would be."
-            else "Practice: ${max(0, photos.size)} of ${plan!!.waypoints.count { !it.via }} photos (green)."
+            else "Practice: ${max(0, photos.size)} of ${plan!!.waypoints.count { !it.via }} photos (green). Yellow ring: the start."
         words(c, key, left, bottom + 20 * px)
     }
 

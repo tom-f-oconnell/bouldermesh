@@ -32,7 +32,9 @@ The screen is held sideways, either way up, like DJI's own app. **Flights** has 
 motors stay still while the drone reports a simulated flight, which `PracticeView` draws over the video, from the front and
 the side, with the plan, the way flown and the photos taken. The camera really tilts and takes its photos, of the desk. It
 sees no wall, so the drone is placed by the simulator's own position instead, as if it had been put down under the plan's
-start (`SimPlace`, never used for a real flight). The same button ends it.
+start (`SimPlace`, never used for a real flight). It goes up to the plan's start by itself (the
+yellow ring), which for real the person does. The same button lands it and ends it. If it won't take off, DJI only says
+"Undefined Error"; the app adds what the drone says is wrong with it (`Drone.troubles`), and turning the drone off and on may help.
 
 Flying for real is asked for with "Fly for real…", by typing FLY, each time the app is opened; take off and fly to the start
 with the controller. STOP, or moving a stick, gives the controller back at once and the drone hovers.

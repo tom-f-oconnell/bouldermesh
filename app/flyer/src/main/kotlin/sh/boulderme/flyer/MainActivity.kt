@@ -27,6 +27,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import sh.boulderme.core.fly.Command
 import sh.boulderme.core.fly.Nearer
 import sh.boulderme.core.fly.PhotoEyes
 import sh.boulderme.core.fly.Place
@@ -195,7 +196,7 @@ class MainActivity : Activity() {
             append(if (d == null) (if (BuildConfig.DJI_KEY_SET) "DJI is off. " else "No DJI key. ") else if (!d.connected) "No drone. " else "${d.model ?: "Drone"}: ")
             append(if (d?.real == true) "FOR REAL. " else if (d?.simulating == true) "PRACTICE, motors still. " else "")
             if (t != null) append("%.1f m up, %d%% battery, %d satellites, heading %.0f, tilt %.0f. ".format(t.heightM, t.battery, t.satellites, t.yawDeg, t.tiltDeg))
-            plan?.let { append("Plan: ${it.name}. ${distance(it)}. ") }
+            plan?.let { append("Plan: ${it.name}. ") }
             if (l != null) {
                 val c = l.last.command
                 append("\n${if (l.holding) "THE APP IS FLYING" else if (l.running) "you have the sticks" else "ended"}: forward %.1f right %.1f up %.1f m/s, turn %.0f deg/s, %d photos."
@@ -250,31 +251,84 @@ class MainActivity : Activity() {
         return Place((lng - lng0) * 111_320 * kotlin.math.cos(Math.toRadians(lat0)), 2 - (lat - lat0) * 111_320, t.heightM, t.yawDeg, t.tiltDeg)
     }
 
-    /** One button for DJI's simulator: starts it and takes off in it, or ends it. The drone stays where it is, motors still. */
+    /** One button for DJI's simulator: starts it, takes off in it and goes to the plan's start; or lands and ends it. The motors stay still. */
     private fun practise() {
         val d = drone ?: return say("No drone: plug in the controller and turn the drone on.")
         if (!d.connected) return say("No drone: plug in the controller and turn the drone on.")
         if (d.real) return say("This session was confirmed as flying for real: close the app and open it again to practise.")
-        if (d.simulating) {
-            loop?.stop("Practice ended."); loop = null; desk = null
-            return d.simulate(false, 0.0, 0.0) { failed -> say(failed?.let { "Practice wouldn't end: $it" } ?: "Practice ended.") }
+        if (d.simulating) return endPractice(d)
+        if (flying(d)) return say("Land first: practice starts with the drone on the ground.")
+        say("Starting practice…")
+        d.simulate(true) { failed ->
+            if (failed != null) say("Practice didn't start: $failed${troubles(d)}") else ui.postDelayed({ practiceTakeOff(3) }, 2000)
         }
-        if (d.telemetry(System.currentTimeMillis())?.flying == true) return say("Land first: practice starts with the drone on the ground.")
-        val start = plan?.start
-        d.simulate(true, start?.lat ?: 46.0, start?.lng ?: 7.0) { failed ->
-            if (failed != null) say("Practice didn't start: $failed") else { say("Practice started: the motors stay still."); ui.postDelayed({ practiceTakeOff(5) }, 1500) }
-        }
+    }
+
+    private fun flying(d: Drone) = d.telemetry(System.currentTimeMillis())?.flying == true
+    private fun troubles(d: Drone) = d.troubles.take(3).let { if (it.isEmpty()) "" else ". The drone says: " + it.joinToString("; ") }
+
+    private var ending = false
+    private fun endPractice(d: Drone) {
+        loop?.stop("Practice ended."); loop = null
+        climb = null
+        val end = { ending = false; d.simulate(false) { failed -> say(failed?.let { "Practice wouldn't end: $it" } ?: "Practice ended.") } }
+        if (ending || !flying(d)) return end()          // pressed again: without waiting for it to land
+        ending = true
+        say("Landing the practice drone, then ending. Press End practice again to end it at once.")
+        d.land { failed -> if (failed != null) ui.post { if (ending) end() } }
+        val from = System.currentTimeMillis()
+        ui.postDelayed(object : Runnable {
+            override fun run() {
+                if (!ending) return
+                if (flying(d) && d.connected && System.currentTimeMillis() - from < 60_000) ui.postDelayed(this, 500) else end()
+            }
+        }, 1000)
     }
 
     private fun practiceTakeOff(tries: Int) {
         val d = drone ?: return
-        if (d.real || !d.simulating && tries <= 0) return
+        if (d.real || ending || flying(d)) return
         d.takeOff { failed ->
-            if (failed != null && tries > 0) ui.postDelayed({ practiceTakeOff(tries - 1) }, 1000)      // the simulator takes a moment to be ready
-            else say(if (failed != null) "The practice take-off failed: $failed" else if (plan == null)
-                "The practice drone took off. Choose a flight (Flights) to see it flown; the real one stays still."
-                else "The practice drone took off. Press Start and do what this line says; the real one stays still.")
+            if (failed == null) { say("The practice drone is taking off; the real one stays still."); ui.post { toStart() } }
+            else if (tries > 1) ui.postDelayed({ practiceTakeOff(tries - 1) }, 1500)
+            else say("The practice drone wouldn't take off: $failed${troubles(d)}. Press End practice, turn the drone off and on, and press Practice again.")
         }
+    }
+
+    @Volatile private var climb: Any? = null        // the climb under way, if one is; null or another ends it
+    /**
+     * In practice only: once it has taken off, the practice drone goes up to the height of the plan's start by itself (it
+     * takes off right under it). For real, the person flies it there. A stick, STOP, or the pilot's taking over ends it.
+     */
+    private fun toStart() {
+        val d = drone ?: return
+        val p = plan ?: return say("The practice drone took off. Choose a flight (Flights) to see it flown; the real one stays still.")
+        val z = p.start?.z ?: return
+        val me = Any(); climb = me
+        fun mine() = climb === me && d.simulating && !d.real && plan === p && loop?.holding != true
+        Thread {
+            fun now() = d.telemetry(System.currentTimeMillis())
+            var end = System.currentTimeMillis() + 20_000
+            while (mine() && System.currentTimeMillis() < end && now()?.let { it.flying && it.heightM > 0.9 && kotlin.math.abs(it.vUp) < 0.15 } != true) Thread.sleep(200)
+            if (!mine()) return@Thread
+            var refused: String? = null
+            d.sticks(true) { refused = it }
+            end = System.currentTimeMillis() + 20_000 + (kotlin.math.abs(z) * 2000).toLong()
+            var there = false; var touched = false
+            while (mine() && refused == null && System.currentTimeMillis() < end) {
+                val t = now() ?: break
+                if (t.stickTouched) { touched = true; break }
+                val up = z - t.heightM
+                if (kotlin.math.abs(up) < 0.2) { there = true; break }
+                d.send(Command(0.0, 0.0, up.coerceIn(-1.0, 1.0), 0.0, 0.0), 1.0)
+                Thread.sleep(Sticks.PERIOD_MS)
+            }
+            if (loop?.holding != true && !d.real) { d.send(Command.HOLD, 1.0); d.sticks(false) }
+            if (climb !== me) return@Thread
+            climb = null
+            say(if (there) "At the start. Press Start, and again once it says it's lined up." else if (touched) "You have the sticks. Fly the red dot to the yellow ring, then press Start."
+                else "It didn't get to the start by itself${refused?.let { " ($it)" } ?: ""}: fly the red dot to the yellow ring with the sticks, then press Start.")
+        }.apply { name = "to the start"; start() }
     }
 
     private var brain: Brain? = null
@@ -309,7 +363,12 @@ class MainActivity : Activity() {
         val d = drone ?: return say("No drone.")
         if (plan == null) return say("Choose an approved flight first (under Flights).")
         d.mayNot()?.let { return say("Not flying: $it. Press Practice, or confirm flying for real.") }
-        if (loop?.running != true) { loop = null; begin() }
+        if (d.simulating && !flying(d)) return practiceTakeOff(3)
+        if (loop?.running != true) {            // a new pilot, which must hear the drone before it can start
+            loop = null; begin()
+            ui.postDelayed({ if (loop?.running == true) go() }, 400)
+            return
+        }
         val l = loop ?: return
         if (!(l.press(Press.START) || l.press(Press.GO) || l.press(Press.RESUME))) say("Not yet: " + l.last.says)
     }
@@ -320,6 +379,7 @@ class MainActivity : Activity() {
         else "Stopped by you: the sticks are yours, the drone hovers.")
 
     private fun stop(why: String) {
+        climb = null
         loop?.let { it.press(Press.STOP); it.stop(why) }
         // and whether or not a plan was flying: give the sticks back
         drone?.sticks(false)
@@ -331,6 +391,7 @@ class MainActivity : Activity() {
         val d = drone ?: return say("No drone.")
         if (d.real) return say("Already confirmed for this session.")
         val p = plan ?: return say("Choose an approved flight first (under Flights).")
+        if (d.simulating) return say("End practice first.")
         val word = EditText(this).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS; hint = "FLY" }
         val near = p.rules.clear_m
         AlertDialog.Builder(this).setTitle("Fly for real?")
@@ -341,10 +402,10 @@ class MainActivity : Activity() {
             .setView(word)
             .setPositiveButton("Confirm") { _, _ ->
                 if (word.text.toString().trim() != "FLY") return@setPositiveButton say("Not confirmed.")
-                d.simulate(false, 0.0, 0.0) { failed ->
-                    if (failed != null && d.simulating) say("The simulator wouldn't stop: $failed")
-                    else { d.real = true; say("Confirmed: flying for real, until the app is closed.") }
-                }
+                if (d.simulating) return@setPositiveButton say("End practice first.")
+                climb = null
+                d.real = true
+                say("Confirmed: flying for real, until the app is closed.")
             }
             .setNegativeButton("No", null).show()
     }
@@ -464,6 +525,7 @@ class MainActivity : Activity() {
             val p = kept.distance(asked)?.let { (clear, relief) -> Nearer.of(asked, clear, relief) } ?: asked
             eyes = null; desk = null; loop = null; plan = p; planned = asked
             say("Chosen: ${p.name}, ${p.waypoints.size} places. " + distance(p) + if (p.rules != asked.rules) ", as set on this phone." else ".")
+            if (drone?.let { it.simulating && !it.real && flying(it) } == true) toStart()
             val jpeg = kept.photo(id)
             looking.execute {
                 try {

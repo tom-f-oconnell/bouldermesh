@@ -46,6 +46,10 @@ class Drone(private val context: Context, private val say: (String) -> Unit) : C
     private val ui = Handler(Looper.getMainLooper())
     private val video = VideoFeeder.VideoDataListener { bytes, size -> videoMs = System.currentTimeMillis(); codec?.sendDataToDecoder(bytes, size) }
 
+    /** What the drone says is wrong with it (DJI's own words): why it won't take off, as the call itself only says "Undefined Error". */
+    @Volatile var troubles: List<String> = emptyList(); private set
+    @Volatile private var landing = false
+
     private fun aircraft(): Aircraft? = DJISDKManager.getInstance().product as? Aircraft
     private fun done(then: (String?) -> Unit) = CommonCallbacks.CompletionCallback<DJIError> { e -> then(e?.description) }
 
@@ -82,8 +86,14 @@ class Drone(private val context: Context, private val say: (String) -> Unit) : C
                     altitude = s.aircraftLocation?.altitude ?: 0f, yaw = s.attitude?.yaw ?: 0.0,
                     latitude = s.aircraftLocation?.latitude ?: Double.NaN, longitude = s.aircraftLocation?.longitude ?: Double.NaN,
                     gpsLevel = s.gpsSignalLevel?.value() ?: 255, satellites = s.satelliteCount, flying = s.isFlying, linkOk = true)
+                // near the ground it asks whether to go on down: in practice, yes
+                if (landing && simulating && s.isLandingConfirmationNeeded) fc.confirmLanding(null)
+                if (!s.isFlying) landing = false
                 LastSeen.heard(Sticks.telemetry(raw, heardMs), simulating)
             }
+        }
+        a.setDiagnosticsInformationCallback { all ->
+            troubles = all?.mapNotNull { x -> x?.let { "${it.reason ?: "something wrong"} (${it.code})" } }?.distinct() ?: emptyList()
         }
         a.gimbal?.setStateCallback { g -> raw = raw.copy(gimbalPitch = g.attitudeInDegrees?.pitch ?: 0f) }
         a.battery?.setStateCallback { b -> raw = raw.copy(battery = b.chargeRemainingInPercent) }
@@ -98,16 +108,27 @@ class Drone(private val context: Context, private val say: (String) -> Unit) : C
     val connected: Boolean get() = aircraft()?.isConnected == true
     val simulating: Boolean get() = aircraft()?.flightController?.simulator?.isSimulatorActive == true
 
-    /** Starts DJI's simulator in the drone at a place (the plan's start, if it has one), or stops it. On the ground, motors off. */
-    fun simulate(on: Boolean, lat: Double, lng: Double, then: (String?) -> Unit) {
+    /**
+     * Starts DJI's simulator in the drone, or stops it. On the ground, motors off. Always at the same place, in open
+     * country: only what it moves by from there is used (SimPlace), and the plan's own place could be one DJI won't fly at.
+     */
+    fun simulate(on: Boolean, then: (String?) -> Unit) {
         val sim = aircraft()?.flightController?.simulator ?: return then("no drone is connected")
-        if (on) sim.start(InitializationData.createInstance(LocationCoordinate2D(lat, lng), 10, 12), done(then)) else sim.stop(done(then))
+        if (on) sim.start(InitializationData.createInstance(LocationCoordinate2D(46.0, 7.0), 10, 12), done(then)) else sim.stop(done(then))
     }
 
     /** Takes off (to DJI's 1.2 m hover). Only in the simulator: for real, the person takes off with the controller. */
     fun takeOff(then: (String?) -> Unit) {
         if (!simulating) return then("taking off from the app is for the simulator: for real, take off with the controller")
         aircraft()?.flightController?.startTakeoff(done(then)) ?: then("no drone is connected")
+    }
+
+    /** Lands, in the simulator only: ended in the air, the drone may go on thinking that it's flying. */
+    fun land(then: (String?) -> Unit) {
+        val fc = aircraft()?.flightController ?: return then("no drone is connected")
+        if (!simulating) return then("landing from the app is for the simulator")
+        landing = true
+        fc.startLanding(done(then))
     }
 
     // ---- Craft ---------------------------------------------------------------------------------------------------
