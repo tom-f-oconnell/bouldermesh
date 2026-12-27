@@ -3,7 +3,11 @@ package sh.boulderme.flyer
 import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.view.Gravity
@@ -16,6 +20,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -93,8 +98,39 @@ class PlannerActivity : Activity() {
         if (code != PHOTO) return
         // a camera app says nothing back of where it put the photo: it's in the file it was given
         val got = if (result != RESULT_OK) null else data?.data ?: taken.takeIf { it.length() > 0 }?.let { FileProvider.getUriForFile(this, "$packageName.photos", it) }
-        asked?.onReceiveValue(got?.let { arrayOf(it) })
+        val back = asked ?: return
         asked = null
+        if (got == null) return back.onReceiveValue(null)
+        thread(name = "photo") {
+            val readable = runCatching { asJpeg(got) }.onFailure { android.util.Log.w("flyer", "the photo couldn't be made a JPEG", it) }.getOrDefault(got)
+            runOnUiThread { if (!isDestroyed) back.onReceiveValue(arrayOf(readable)) }
+        }
+    }
+
+    /**
+     * The photo as something the planner reads: a JPEG or PNG as it is, anything else Android can show (HEIC, AVIF, WebP) made
+     * into a JPEG, upright, with what it said of its lens, place and direction.
+     */
+    private fun asJpeg(photo: Uri): Uri {
+        val head = ByteArray(4)
+        contentResolver.openInputStream(photo)!!.use { it.read(head) }
+        if (head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte() || head[0] == 0x89.toByte() && head[1] == 'P'.code.toByte()) return photo
+        val bitmap = if (Build.VERSION.SDK_INT >= 28) ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, photo)) { d, about, _ ->
+            d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            var less = 1
+            while (about.size.width.toLong() * about.size.height / (less * less) > 30_000_000) less++       // memory
+            d.setTargetSampleSize(less)
+        } else contentResolver.openInputStream(photo)!!.use { BitmapFactory.decodeStream(it) } ?: error("not a picture")
+        val file = File(cacheDir, "taken/made.jpg").apply { parentFile?.mkdirs() }
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        bitmap.recycle()
+        runCatching {
+            val from = contentResolver.openInputStream(photo)!!.use { ExifInterface(it) }
+            val to = ExifInterface(file)
+            KEPT.forEach { tag -> from.getAttribute(tag)?.let { to.setAttribute(tag, it) } }
+            to.saveAttributes()
+        }
+        return FileProvider.getUriForFile(this, "$packageName.photos", file)
     }
 
     @Deprecated("as above")
@@ -108,5 +144,8 @@ class PlannerActivity : Activity() {
     companion object {
         const val FLIGHT = "flight"
         private const val PHOTO = 1
+        private val KEPT = listOf(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, ExifInterface.TAG_GPS_LATITUDE, ExifInterface.TAG_GPS_LATITUDE_REF,
+            ExifInterface.TAG_GPS_LONGITUDE, ExifInterface.TAG_GPS_LONGITUDE_REF, ExifInterface.TAG_GPS_IMG_DIRECTION,
+            ExifInterface.TAG_GPS_IMG_DIRECTION_REF, ExifInterface.TAG_DATETIME_ORIGINAL)
     }
 }

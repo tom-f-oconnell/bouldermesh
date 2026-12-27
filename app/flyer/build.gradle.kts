@@ -96,6 +96,7 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.constraintlayout:constraintlayout:2.2.0")
     implementation("androidx.documentfile:documentfile:1.0.1")      // named by its classes
+    implementation("androidx.exifinterface:exifinterface:1.3.7")    // what a HEIC photo says of its lens (PlannerActivity)
     implementation("androidx.lifecycle:lifecycle-process:2.6.2")    // and by DJISDKManager
     implementation("com.squareup.okhttp3:okhttp:3.12.13")           // and by com.dji.http: the last that its interceptor (3.6) was made for
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")    // finds the climber (People.kt; MIT)
