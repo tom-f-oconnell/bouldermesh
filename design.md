@@ -116,6 +116,12 @@ identical runs, so anything from one or two seeds is only suggestive.
 - [Boards: the pilot (`experiments/boards`)](#boards-the-pilot-experimentsboards)
 - [Boards: test models from the pilot's footage (`experiments/boards`)](#boards-test-models-from-the-pilots-footage-experimentsboards)
 - [Matching a phone capture's photos near each other (`backend/nearpairs.py`)](#matching-a-phone-captures-photos-near-each-other-backendnearpairspy)
+- [Drone flights (`backend/flightplan.py`)](#drone-flights-backendflightplanpy)
+  - [Finding the wall and drawn lines (`backend/topoline.py`)](#finding-the-wall-and-drawn-lines-backendtopolinepy)
+  - [Holds (`backend/flightholds.py`)](#holds-backendflightholdspy)
+  - [Scenery (`backend/flightscenery.py`)](#scenery-backendflightscenerypy)
+  - [From a mesh's own photo (`backend/flightmesh.py`)](#from-a-meshs-own-photo-backendflightmeshpy)
+  - [What a flying app still needs](#what-a-flying-app-still-needs)
 
 </details>
 <!-- /contents -->
@@ -6321,3 +6327,86 @@ photos, and internet collections, match every pair as before. The choice and its
 
 MESH_RULES wasn't raised (the user, Dec 4): meshes made before matched every pair, which finds at least as much, so
 there's nothing to remake.
+
+## Drone flights (`backend/flightplan.py`)
+
+Asked for by the user (Dec 27, 2026): cover all of a rock face shown in one photo, to its top and bottom or to a height
+or place; more densely from more angles along a climb's line; what's around it, for a splat; and particular holds
+closely, for models to print. **Nothing has been flown.** What follows was tested by geometry and on photos alone.
+
+**The wall is a plane** in front of the photo's camera (`flightgeom.Wall`), turned and leaning as the user says or as a
+mesh shows. One photo gives no more than that. Distances from the rock count from `relief_m` (1 m) in front of it, for what
+stands out. Everywhere in front of a plane can be reached from anywhere else there in a straight line, so keeping each
+photo's place far enough off keeps every leg so. plan() checks each place against the limits again at the end, and
+fails rather than give a plan that breaks one.
+
+**Passes**, the wide ones first, so that a flight cut short has something of everything:
+
+- *Face*: columns, 80% overlap up them and 70% between, square on (or from 25° each side too).
+- *Lines*: from 5 m, up it and down it, from directions up to 30, 35 or 50° to each side, 25° above and 15° below. The
+  Mini 2's gimbal looks up 20° at most.
+- *Holds* and *scenery*: below.
+
+**Rock that goes on above the photo** is followed to `high_m`, each photo past the photo's top marked `only_while_rock` in
+the file: how high it is can't be told from the photo, only while flying. The flying app has to do that.
+
+**Coordinates are from the wall's foot**, not latitudes: a phone's GPS is metres out, as far as the drone is from the
+rock. The file says to fly by hand to a start square on to the wall and zero there. Latitudes are given only to find it.
+
+**Approval is of a key**, a hash of the document, the photo and the planner's `VERSION`: so an edit undone is approved
+again, and a planner that changes asks again. Raise `VERSION` when the same document gives another plan.
+
+### Finding the wall and drawn lines (`backend/topoline.py`)
+
+The outline is skyline.py's segmenter's rock, mountain, earth, wall and sand classes. Looked over on 32 photos (20 of
+ImageNet's cliffs, 12 of climbing): it follows the rock's edge in most, and goes wrong on arches and gaps between walls
+(the hole or the far wall counted in), and on beaches and paths, which are counted as rock. The page draws it to be corrected.
+
+A line of one colour and width was drawn on 31 of them, in four colours, on 1600-pixel copies (Dec 27):
+
+| Line | Offered by itself | Traced from a tap |
+|---|---|---|
+| red | 30 of 31 | 27 of 31 |
+| yellow | 28 of 31 | 29 of 31 |
+| cyan | 30 of 31 | 29 of 31 |
+| white | not looked for | 24 of 31 |
+
+With nothing drawn, 9 of the 31 had a false line offered (10 in all: foliage, a rope, an edge against the sky), so lines are
+offered, never added by themselves. Real guidebooks' topos weren't to be had for the test: their numbers, arrows and thinner lines
+are tested only on made-up photos.
+
+### Holds (`backend/flightholds.py`)
+
+A flight's holds get what `captureplan.NEED["detail"]` asks of the phone's close-ups, as far as a drone can give it. Each
+group is photographed straight on and 20° and 40° round to its left, right, above and below, then from a ladder of
+distances out to the face passes', each step at most twice the last, so that the close photos match the wide ones. Holds
+that fit together in half a picture are one group. The nearest distance is the further of what the settings allow and
+what `hold_mm` asks. With the defaults a Mini 2 is 4 m from a hold on the plane: 1.4 mm a pixel, so 14 mm triangles from the
+rock's own meshing (a bulge, by `holdsolid`'s grades) or 3.6 mm with the hold's region at full size. 1 mm triangles would need
+it 1.1 m away. Untested: whether drone photos 20° apart at 4 to 9 m tie as the simulated close-ups did.
+
+### Scenery (`backend/flightscenery.py`)
+
+More frames from where frames already were changed nothing in a splat ("Splats of web photos, measured"), so nothing is a
+turn on one spot: the same fan of views is taken from each of 6 to 16 places, about 4 m apart along the rock, by turns
+near it and `scenery_out_m` out, at two or three heights. The views are 36° apart for a camera seeing 72° across, in a row near
+level and a row at the ground, so every direction away from the rock is seen from three or more places. The phone's walk
+is tied to the rock by its tracking; a drone's photos only by matching, so each place also takes one view square at the
+face and one 45° to each side of it. That's 90 to 240 photos. The plan says which block of air to walk through and look up in
+first, as the photo shows none of it. Untested: whether views that far apart match and fit as well as the walk's denser
+frames, and `run_scenery()` takes only the phones' tracked frames so far, so a drone's need a way in.
+
+### From a mesh's own photo (`backend/flightmesh.py`)
+
+`photos()` ranks a mesh's placed photos by how much of its lines and holds are in frame, how big, how square on and how many
+pixels. `start()` takes the camera's pitch, roll and field of view from its pose, turned by the file's EXIF orientation
+(COLMAP placed the stored pixels; the page shows the photo upright), and fits the wall's distance, turn and lean to the rock
+that photo sees. Lines are cut where the rock hides them. On a made-up leaning, turned wall 10 m off, a photo's point comes back
+within 6 to 11 cm of the mesh's, in all four orientations. Untested on a real mesh: uneven ground, corners, and faces that
+aren't planes.
+
+### What a flying app still needs
+
+DJI's Mobile SDK v4 flies a Mini 2 from a phone by virtual sticks, with no waypoints of its own. So the app has to line the
+drone up with the wall by matching its video to the photo, hold its distance from the rock by vision, as GPS can't, tell
+where the rock ends, stop on any stick input or lost link, and be tried in DJI's simulator and then far off open rock first.

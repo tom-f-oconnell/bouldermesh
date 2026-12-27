@@ -26,6 +26,7 @@ of a boulder (source-page photos, beta video frames).
 - [Phone apps](#phone-apps)
 - [Gyms](#gyms)
   - [A climb from the rock, set in a gym](#a-climb-from-the-rock-set-in-a-gym)
+- [Drone flights](#drone-flights)
 - [Areas from GPS](#areas-from-gps)
 - [Run it as a service](#run-it-as-a-service)
 - [Putting it on the public internet](#putting-it-on-the-public-internet)
@@ -2315,6 +2316,32 @@ capture (four holds, close up) has no wall big enough to set a climb on: a gym n
 metres of them. [design.md](design.md#replicas-of-outdoor-climbs-on-a-gyms-walls-backendreplicapy-grippy) has how it
 works, what was measured and what isn't handled.
 
+## Drone flights
+
+`/flights` (editors; linked from the Upload tab) plans a drone's flight over a rock face from one photo of it, for
+photogrammetry of rock too high to photograph from the ground. **Nothing flies from the site**: an approved plan is a
+file of waypoints for a flying app, which isn't written yet.
+
+- **Start** from any photo, or from a mesh's link: then its own photo's camera, the wall's size and tilt, its climbs'
+  lines and a set of beta's holds are filled in. On a photo of your own, the wall's outline and any coloured line
+  already drawn on it (a guidebook's topo, say) are looked for; *Trace a drawn line* follows one you tap, white ones too.
+- **Say how big it is**: how far away the wall was, or a known length on it. Everything scales with this, so nothing
+  can be approved without it.
+- **What to cover**: the whole face; climbs' lines, drawn on the photo, from 5, 9 or 15 directions; holds, closest; and
+  the surroundings, for the splat of the scene. All drawing can be undone, redone and cleared.
+- **How far up and down**: all the way, to a height, or to a place in the photo and a margin past it. Where the rock
+  goes on above the photo, *all the way* carries on to the highest the drone may fly (60 m unless changed, 120 at
+  most), marked to be flown only while the drone's own picture still shows rock.
+- **Approve** the plan as shown. Any change makes it a draft again.
+
+The plan keeps at least 3 m from the rock, counted from 1 m in front of the flat plane the wall is taken as (both can be
+changed, to 1.5 m at the least). It knows nothing of trees, ropes, wires or ledges, and says so. A DJI Mini 2 has nothing that senses them.
+
+**Holds for printing are out of a Mini 2's reach** at those distances: about 1.4 mm a pixel, where models with 1 mm
+triangles need it 1.1 m from the hold. Each plan says what its holds get; the phone app's close-ups are the way to that.
+
+[design.md](design.md#drone-flights-backendflightplanpy) has how it's worked out, and what's untested.
+
 ## Areas from GPS
 
 An upload that isn't of a climb in an area here (a capture of a new rock, say) is put in the area its photos' GPS is
@@ -3214,6 +3241,12 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/marks.py               areas of meshes editors mark as bad (the editor's Mark bad tool), kept for review
     backend/devasks.py             what the owner's tools ask of volunteers (videos, searches); deploy/ask.py asks and copies
     backend/joinmodels.py          models the mapper made apart of one boulder, joined into one before its mesh is made
+    backend/flightplan.py          drone flights over a rock face: the document a flight is made of, and the plan it gives
+    backend/flightgeom.py          the camera, the wall and what a drone sees, which flights are planned in
+    backend/flightholds.py, flightscenery.py  a flight's close passes on holds, and its photos of what's around the rock
+    backend/flightmesh.py          starting a flight from a mesh's own photo
+    backend/flights.py             flights kept, and their approval; frontend/flight.html is their page (/flights)
+    backend/topoline.py            the wall's outline and lines drawn on it, found in a photo
     backend/vendor/lightglue/      ALIKED and LightGlue (Apache 2.0, BSD 3-Clause), which joinmodels.py matches with
     backend/devintake.py           meshes made outside the queue, taken in as a project's; deploy/intake.py sends one
     backend/settings.py            the admin page's settings, and credentials kept encrypted
@@ -3374,6 +3407,13 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
     POST /api/projects/<id>/capture/points             the points its tracking found, as a file (4 MB at most)
     POST /api/meshes/<id>/prefer {on?}                 of a capture's mesh and the mesh it adds to, the one their climbs
                                                        open first (on: false takes the choice back: then the newest)
+    GET  /api/flights · GET|POST|DELETE /api/flights/<id>   editors: drone flights; one, with its plan; POST {doc, rev}: its document as
+                                                       changed (409 if it was changed since rev)
+    POST /api/flights (multipart "photo", +name, or {mesh, photo?, climb?, set?})   a new one, on a photo or from a mesh's own
+    GET  /api/flights/mesh/<mesh>                      the photos, lines and sets of beta one can be started from
+    POST /api/flights/<id>/find {what: face|lines|trace, at?}   the wall's outline, the lines drawn on it, or the one under a tap
+    POST /api/flights/<id>/approve {key} · /unapprove · /rename {name}   key: the plan's, as it was looked at
+    GET  /api/flights/<id>/photo · /plan.json          its photo; the approved plan, to fly from (404 while it's a draft)
     GET  /api/gyms                                     the gyms: {gyms: [{id, name, captures, holds, full}]} (where each is, for editors only)
     GET  /api/gyms/near?lat=&lng=                      the gym a place is in, if any, with where its library is (the apps')
     GET  /api/gyms/<id>                                a gym: its captures, its walls' sections and panels, its library's holds
@@ -3492,6 +3532,11 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
     python3 tests/test_gym_server.py  # offline: gym captures looked over by the server, the set of holds to photograph close up, /api/gyms
     python3 tests/test_grip.py        # offline: what a hand gets from holds of known shape: depth, width, lean, pull; turned records; rough and coarse meshes; what a mesher bridged
     python3 tests/test_replica.py     # offline: a made-up climb set in a made-up gym, anywhere and with only the holds on the wall; over a lip; unseen, described and part-guessed holds
+    python3 tests/test_flights.py     # offline: drone flights' plans on made-up walls: coverage, limits, distances; kept, changed and approved by the server
+    python3 tests/test_flightholds.py # offline: a flight's close passes on holds: directions, distances, what's said of their detail
+    python3 tests/test_flightscenery.py  # offline: a flight's photos of what's around the rock: seen from several places, limits, ties
+    python3 tests/test_flightmesh.py  # offline: a flight started from a made-up mesh's photo, whichever way up it's stored
+    python3 tests/test_topoline.py    # offline: lines drawn on made-up photos found and traced, the wall's outline
     python3 tests/test_replica_server.py  # offline: a climb set in a fixture gym by the server, asked for and read as its page does; holds described by hand; some holds; sharing
     python3 tests/test_tnuts.py       # offline: T-nuts and a hold's bolt hole found in made-up photos of a wall
     python3 tests/test_holdsolid.py   # offline: holds as solids to print or machine: closed, to size, bolt and screw holes, wood smoother with no undercut, walls, coarse mesh said
