@@ -58,6 +58,7 @@ dependencies {
     // what DJI's own screens are laid out with, which its pom doesn't say
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.constraintlayout:constraintlayout:2.2.0")
+    implementation("androidx.documentfile:documentfile:1.0.1")      // named by its classes
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")    // finds the climber (People.kt; MIT)
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
