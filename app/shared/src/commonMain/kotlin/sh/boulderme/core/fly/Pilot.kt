@@ -204,8 +204,8 @@ class Pilot(val plan: FlightPlan) {
     /** What's wrong with the plan itself; with any, START is never taken. */
     val problems: List<String> = flaws(plan)
 
-    /** Said once before starting when the plan keeps less than 2 m from the rock (the contract's wording). */
-    val notice: String? = if (rules.nearest_plane_m < 2.0) "This plan flies within ${rules.nearest_plane_m} m of the rock. The drone can't " +
+    /** Said once before starting when the plan may come nearer the rock than Nearer.WARN_M. */
+    val notice: String? = if (rules.clear_m < Nearer.WARN_M) "This plan may come within ${rules.clear_m} m of the rock. The drone can't " +
         "see ahead and its GPS is out by a metre or more: it flies on only while the picture holds the distance. Keep a hand on the sticks." else null
 
     var phase = Phase.CHECKS; private set

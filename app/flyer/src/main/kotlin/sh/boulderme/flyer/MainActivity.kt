@@ -3,7 +3,9 @@ package sh.boulderme.flyer
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.SurfaceTexture
@@ -21,8 +23,11 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import sh.boulderme.core.fly.Nearer
 import sh.boulderme.core.fly.PhotoEyes
 import sh.boulderme.core.fly.Press
+import sh.boulderme.core.fly.SimPlace
+import sh.boulderme.core.fly.Trail
 import sh.boulderme.core.fly.FlightPlan
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -39,8 +44,10 @@ class MainActivity : Activity() {
     private val busyLooking = AtomicBoolean(false)
     private lateinit var server: Server
     private var drone: Drone? = null
-    private var plan: FlightPlan? = null
+    private var plan: FlightPlan? = null                        // as it's flown: with the distances set on this phone
+    private var planned: FlightPlan? = null                     // as it was approved
     @Volatile private var eyes: PhotoEyes? = null
+    @Volatile private var desk: SimPlace? = null        // in its place while DJI's simulator runs
     @Volatile private var loop: Loop? = null
     private var ticker: Thread? = null
 
@@ -66,6 +73,7 @@ class MainActivity : Activity() {
         super.onCreate(saved)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         server = Server(this)
+        LastSeen.open(this)
         val all = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16, 16, 16, 16) }
         video = TextureView(this)
         status = TextView(this).apply { textSize = 13f }
@@ -81,6 +89,7 @@ class MainActivity : Activity() {
         all.addView(row(button("Simulator on") { simulator(true) }, button("Take off (simulator)") { drone?.takeOff { it?.let { e -> say("No take-off: $e") } } }))
         all.addView(row(button("Photo") { drone?.shoot { say(it?.let { e -> "No photo: $e" } ?: "Photo taken.") } },
             button("Gimbal level") { drone?.tilt(0.0) }, button("Gimbal -30") { drone?.tilt(-30.0) }))
+        all.addView(row(button("Distance from rock") { askDistance() }, button("Find the drone") { find() }))
         realButton = button("Fly for real…") { askReal() }
         all.addView(realButton)
         all.addView(row(button("Sign in") { askSignIn() }, button("Approved flights") { list() }))
@@ -125,7 +134,7 @@ class MainActivity : Activity() {
             append(if (d == null) "No DJI key. " else if (!d.connected) "No drone. " else "${d.model ?: "Drone"}: ")
             append(if (d?.real == true) "FOR REAL. " else if (d?.simulating == true) "simulator. " else "simulator off. ")
             if (t != null) append("%.1f m up, %d%% battery, %d satellites, heading %.0f, tilt %.0f. ".format(t.heightM, t.battery, t.satellites, t.yawDeg, t.tiltDeg))
-            plan?.let { append("Plan: ${it.name}, nearest to rock ${it.rules.nearest_plane_m} m. ") }
+            plan?.let { append("Plan: ${it.name}. ${distance(it)}. ") }
             if (l != null) {
                 val c = l.last.command
                 append("\n${if (l.holding) "THE APP IS FLYING" else if (l.running) "you have the sticks" else "ended"}: forward %.1f right %.1f up %.1f m/s, turn %.0f deg/s, %d photos."
@@ -135,6 +144,13 @@ class MainActivity : Activity() {
         }
         // the pilot hears the drone from the moment there's a plan and a drone, so its checks can be shown before Start
         if (l == null && plan != null && d?.connected == true) begin()
+        if (d?.simulating == true && !d.real) {     // on a desk: placed by the simulator, as the camera sees no wall
+            val p = plan ?: return
+            val s = desk ?: SimPlace(p).also { desk = it }
+            if (t != null && l != null && l.running) l.saw(s.see(t))
+            return
+        }
+        desk = null
         val e = eyes ?: return
         if (t == null || l == null || !l.running || !video.isAvailable || !busyLooking.compareAndSet(false, true)) return
         val w = 640; val h = 360        // the Mini 2's live video is 16:9, whatever shape the view is
@@ -214,10 +230,10 @@ class MainActivity : Activity() {
         if (d.real) return say("Already confirmed for this session.")
         val p = plan ?: return say("Choose an approved flight first.")
         val word = EditText(this).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS; hint = "FLY" }
-        val near = p.rules.nearest_plane_m
+        val near = p.rules.clear_m
         AlertDialog.Builder(this).setTitle("Fly for real?")
             .setMessage("The motors will turn and the drone will move by itself, as near as $near m to the rock" +
-                (if (near < 2.0) " (under 2 m: the Mini 2 can't see ahead and its GPS is off by a metre or more)" else "") +
+                (if (near < Nearer.WARN_M) " (under 2 m: the Mini 2 can't see ahead and its GPS is off by a metre or more)" else "") +
                 ". Keep it in sight with your thumbs on the sticks: moving a stick, or STOP, takes it back at once. " +
                 "Take off with the controller and bring it to the start yourself. Type FLY to confirm, for this session only.")
             .setView(word)
@@ -229,6 +245,79 @@ class MainActivity : Activity() {
                 }
             }
             .setNegativeButton("No", null).show()
+    }
+
+    // ---- how near the rock ----------------------------------------------------------------------------------------
+    private fun distance(p: FlightPlan) = "Never nearer the rock than ${Trail.tenths(p.rules.clear_m)} m, " +
+        (if (p.rules.relief_m > 0) "with ${Trail.tenths(p.rules.relief_m)} m more for rock that stands out" else "the wall taken as flat")
+
+    /** The chosen plan's distances, changed on this phone (kept until the plan is approved anew): Nearer.kt has what moves. */
+    private fun askDistance() {
+        val asked = planned ?: return say("Choose an approved flight first.")
+        val now = plan ?: asked
+        if (loop?.holding == true) return say("Stop first: the distance can't change while the app is flying.")
+        fun number(v: Double) = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(v.toString()) }
+        fun label(t: String) = TextView(this).apply { text = t; textSize = 15f }
+        val clear = number(now.rules.clear_m); val relief = number(now.rules.relief_m)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(48, 16, 48, 0)
+            addView(label("Never nearer the rock than (metres, ${Nearer.LEAST_M} at the least)")); addView(clear)
+            addView(label("Rock may stand out from the flat wall by (metres)")); addView(relief)
+            addView(label("The two together are what's kept from the flat wall. Set nearer, the photos of holds come in; the rest stay where they were " +
+                "planned, as nearer they'd leave gaps. Approved: ${asked.rules.clear_m} m and ${asked.rules.relief_m} m."))
+        }
+        AlertDialog.Builder(this).setTitle("Distance from the rock").setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Set") { _, _ ->
+                val c = clear.text.toString().replace(',', '.').toDoubleOrNull(); val r = relief.text.toString().replace(',', '.').toDoubleOrNull()
+                if (c == null || r == null) return@setPositiveButton say("Not changed: that isn't a number.")
+                if (c < Nearer.WARN_M) AlertDialog.Builder(this).setTitle("$c m is very close")
+                    .setMessage("The Mini 2 can't see what's ahead of it, and its GPS can be off by a metre or more. Only the camera holds this distance. " +
+                        "Fly it with a hand on the sticks, in still air.")
+                    .setPositiveButton("Use $c m") { _, _ -> setDistance(asked, c, r) }.setNegativeButton("Leave it as it was", null).show()
+                else setDistance(asked, c, r)
+            }
+            .setNeutralButton("As approved") { _, _ -> setDistance(asked, null, null) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun setDistance(asked: FlightPlan, clear: Double?, relief: Double?) {
+        if (loop?.holding == true || planned !== asked) return say("Not changed: the flight has moved on.")
+        try {
+            val p = if (clear == null || relief == null) asked else Nearer.of(asked, clear, relief)
+            server.keepDistance(asked, clear, relief)
+            loop?.stop("The distance was changed.")
+            loop = null; desk = null; plan = p          // a new pilot is made for it, which lines up afresh
+            say(distance(p) + if (p === asked) ", as approved." else ", as set on this phone.")
+        } catch (e: IllegalArgumentException) { say("Not changed: ${e.message}") }
+    }
+
+    // ---- a lost drone ----------------------------------------------------------------------------------------------
+    /** The last places it was heard from (LastSeen.kt), the newest first, to look for it by. */
+    private fun find() {
+        if (loop?.holding == true) return say("Stop first: the app is flying the drone.")
+        val all = LastSeen.all()
+        val last = Trail.last(all)
+        val f = last.firstOrNull() ?: return say("The drone hasn't been heard from with a GPS place yet.")
+        val time = java.text.SimpleDateFormat("EEE d MMM HH:mm:ss", java.util.Locale.getDefault())
+        // where that flight began: back until it was last on the ground, or silent for ten minutes
+        var from = f
+        for (x in all.asReversed()) { if (from.wallMs - x.wallMs > 600_000) break; from = x; if (!x.flying && x.wallMs < f.wallMs) break }
+        val text = buildString {
+            append("Last heard from ${time.format(java.util.Date(f.wallMs))}, ${Trail.moving(f)}, ${Trail.tenths(f.heightM)} m above where it took off, battery ${f.battery}%.\n\n")
+            append("${Trail.coordinates(f)}\n")
+            val far = Trail.metres(from.lat, from.lng, f.lat, f.lng)
+            if (from !== f) append("${far.toInt()} m ${if (far >= 1) Trail.way(from.lat, from.lng, f.lat, f.lng) + " " else ""}of where it took off\n")
+            append("\nGPS can be a few metres out" + (if (f.satellites < 8) ", and more here (${f.satellites} satellites)" else "") + ". Before that, the newest first:\n")
+            last.drop(1).forEach { append("${(f.wallMs - it.wallMs) / 1000} s earlier: ${Trail.coordinates(it)}, ${Trail.tenths(it.heightM)} m up, ${Trail.moving(it)}\n") }
+        }
+        AlertDialog.Builder(this).setTitle("Find the drone").setMessage(text)
+            .setPositiveButton("Open in a map") { _, _ ->
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Trail.geo(f)))) }.onFailure { say("No map app: ${Trail.coordinates(f)}") }
+            }
+            .setNeutralButton("Share") { _, _ ->
+                runCatching { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Share")) }
+            }
+            .setNegativeButton("Close", null).show()
     }
 
     // ---- the server ------------------------------------------------------------------------------------------------
@@ -267,9 +356,10 @@ class MainActivity : Activity() {
         if (loop?.holding == true) return say("Stop first.")
         try {
             loop?.stop("Another flight was chosen.")
-            val p = server.plan(id)
-            eyes = null; loop = null; plan = p
-            say("Chosen: ${p.name}, ${p.waypoints.size} places.")
+            val asked = server.plan(id)
+            val p = server.distance(asked)?.let { (clear, relief) -> Nearer.of(asked, clear, relief) } ?: asked
+            eyes = null; desk = null; loop = null; plan = p; planned = asked
+            say("Chosen: ${p.name}, ${p.waypoints.size} places. " + distance(p) + if (p.rules != asked.rules) ", as set on this phone." else ".")
             val jpeg = server.photo(id)
             looking.execute {
                 try {
@@ -284,7 +374,7 @@ class MainActivity : Activity() {
                     // looking for a person costs time in every frame: only for a plan that follows one
                     val people = if (p.follow != null) People.load(this) else null
                     if (p.follow != null && people == null) say("The model that finds people couldn't be loaded: this plan's climber can't be followed.")
-                    if (plan === p) eyes = Wiring.eyes(p, grey, w, h, people)
+                    if (planned === asked) eyes = Wiring.eyes(p, grey, w, h, people)
                 } catch (e: Throwable) { say("Vision couldn't be made ready (${e.message}): the pilot will fly on GPS alone, and says when that's not enough.") }
             }
         } catch (e: Exception) { say("That plan can't be flown: ${e.message}") }

@@ -102,6 +102,12 @@ class Server(private val context: Context) {
     fun kept(): List<String> = File(context.filesDir, "flights").list()?.filter { File(folder(it), "plan.json").isFile }?.sorted() ?: emptyList()
 
     fun plan(id: String): FlightPlan = FlightPlan.parse(File(folder(id), "plan.json").readText())
+    /** The distances set on this phone for a plan, if any: for the plan as approved then (its key), not a later one. */
+    fun distance(p: FlightPlan): Pair<Double, Double>? = prefs.getString("distance-${p.flight}", null)?.split(' ')
+        ?.takeIf { it.size == 3 && it[0] == p.key }?.let { (_, c, r) -> (c.toDoubleOrNull() ?: return null) to (r.toDoubleOrNull() ?: return null) }
+    fun keepDistance(p: FlightPlan, clear: Double?, relief: Double?) {
+        prefs.edit().apply { if (clear == null || relief == null) remove("distance-${p.flight}") else putString("distance-${p.flight}", "${p.key} $clear $relief") }.apply()
+    }
     fun photo(id: String): ByteArray = File(folder(id), "photo.jpg").readBytes()
 
     companion object {

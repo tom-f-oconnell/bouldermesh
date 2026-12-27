@@ -53,7 +53,7 @@ class Drone(private val context: Context, private val say: (String) -> Unit) : C
                 if (registered) { DJISDKManager.getInstance().startConnectionToProduct(); say("Registered with DJI. Plug in the controller.") }
                 else say("DJI wouldn't register the app: ${e?.description}. Check the key is for sh.boulderme.flyer, and the internet.")
             }
-            override fun onProductDisconnect() { model = null; raw = raw.copy(linkOk = false); say("The drone is disconnected.") }
+            override fun onProductDisconnect() { model = null; raw = raw.copy(linkOk = false); say("The drone is disconnected. If it's not where you can see it: Find the drone.") }
             override fun onProductConnect(p: BaseProduct?) { attach() }
             override fun onProductChanged(p: BaseProduct?) { attach() }
             override fun onComponentChange(k: BaseProduct.ComponentKey?, old: BaseComponent?, new: BaseComponent?) { attach() }
@@ -78,6 +78,7 @@ class Drone(private val context: Context, private val say: (String) -> Unit) : C
                     altitude = s.aircraftLocation?.altitude ?: 0f, yaw = s.attitude?.yaw ?: 0.0,
                     latitude = s.aircraftLocation?.latitude ?: Double.NaN, longitude = s.aircraftLocation?.longitude ?: Double.NaN,
                     gpsLevel = s.gpsSignalLevel?.value() ?: 255, satellites = s.satelliteCount, flying = s.isFlying, linkOk = true)
+                LastSeen.heard(Sticks.telemetry(raw, heardMs), simulating)
             }
         }
         a.gimbal?.setStateCallback { g -> raw = raw.copy(gimbalPitch = g.attitudeInDegrees?.pitch ?: 0f) }

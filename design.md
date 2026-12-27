@@ -6458,6 +6458,12 @@ weren't used, though AGPL as this is: they'd stand in the way of the commercial 
 never unless DJI's simulator is running or flying for real was confirmed since the app was opened. Every axis and sign
 is in `Sticks.kt`: in velocity mode DJI's "roll" is speed ahead and "pitch" speed to the right.
 
+**On the phone.** The distances from the rock can be changed without the site, as there's often no signal at the rock
+(`Nearer.kt`). Set nearer, only the photos of holds come in, each along its own look: the face's and lines' are spaced
+for the distance they were planned at. Set further, what's now too near backs away. In DJI's simulator the camera sees a
+desk, so the pilot is given the simulator's own position in vision's place. Each second the drone's place is written out
+and synced, to find it by if it's lost, whatever dies.
+
 **Tried so far (Dec 27, 2026), all of it made up.** In `Sim.kt`'s world (gusts, lag, drifting speeds, lost video, rock 0.4 m
 nearer than planned), 40 flights of each of four plans kept every limit. In deliberately rough weather 4 of 40 crossed
 one, by 0.12 m at most. 12 random boulder plans from `flightplan.py`, flown twice each, kept their distance from the
