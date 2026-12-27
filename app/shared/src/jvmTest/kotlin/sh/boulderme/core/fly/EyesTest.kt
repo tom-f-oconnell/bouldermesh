@@ -23,6 +23,7 @@ import sh.boulderme.core.Vec3
  * A made-up wall: a flat plane with a rock-like pattern at every size from metres to a centimetre, seen from known
  * places through blur, noise, JPEG-like loss and other light. What PhotoEyes says is held against where the camera
  * really was. Each test prints its numbers (a line starting "EYES").
+ * On the JVM only: a minute there, but some 19 more of the iPhone job when these ran natively too (Dec 27).
  */
 class EyesTest {
     /** The pattern on a wall, by where on it (metres): 0..1. */
