@@ -136,8 +136,8 @@ class MainActivity : Activity() {
 
     private fun showReport(title: String, report: String, again: Boolean = false) {
         val box = AlertDialog.Builder(this).setTitle(title)
-            .setMessage("Planning flights works without DJI's part. To help fix it, share this report:\n\n" + report.take(1500))
-            .setPositiveButton("Share the report") { _, _ ->
+            .setMessage("Planning flights works without DJI's part. To help fix it, share this report:\n\n" + report.take(500) + "…")
+            .setPositiveButton("Share") { _, _ ->
                 startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "BoulderMesh Flyer crash")
                     .putExtra(Intent.EXTRA_TEXT, report), "Share the report"))
             }.setNegativeButton("Close", null)
