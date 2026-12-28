@@ -31,6 +31,12 @@ plan says (`backend/flightrock.py`). Approving draws pictures of the mesh (`asse
 drone's video is matched to in flight (`EyesMesh.kt`), so such a plan's distances are only changed in the planner.
 `python3 tests/test_flightrock.py` tests it without the site.
 
+**On a wall with no mesh:** **Scout a wall**, on the flying screen, records while you fly along it by hand, from 8 to 12 m back:
+up and down in columns 3 m apart, about 1 m a second, for 1 to 3 minutes, looking down once so that the ground is seen. Once
+the drone has landed the phone makes a rough shape of it, without signal (`Scouting.kt`; `Scout.kt`, `ScoutShape.kt` and
+`ScoutKeep.kt` in `core/fly`), which the planner then lists with the downloaded meshes. Flights on it go only where the
+scouting saw there was nothing. A recording stays on the phone until its shape is made: if that fails, **Scout a wall** offers to try again.
+
 ## Flying
 
 The screen is held sideways, either way up, like DJI's own app. **Flights** has the approved flights and the planner.

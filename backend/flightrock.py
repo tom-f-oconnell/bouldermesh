@@ -522,18 +522,25 @@ class Placed:
         points = [tuple(a), *(tuple(float(x) for x in p) for p in self.flight((np.array(by) + 0.5) * self.solid.empty_size + self.solid.empty_low)), tuple(b)]
         out, i = [], 0
         while i < len(points) - 1:      # on from each to the furthest that's straight ahead of it
-            j = next((j for j in range(len(points) - 1, i + 1, -1) if self.clear(points[i], points[j])), i + 1)
-            if j == i + 1 and not self.clear(points[i], points[j]):
+            ahead = np.flatnonzero(self.clears(points[i], points[i + 1:]))
+            if not len(ahead):
                 return None
-            out.append(points[j])
-            i = j
+            i += 1 + int(ahead[-1])
+            out.append(points[i])
         return out[:-1]
 
     def clear(self, a, b) -> bool:
         """Whether the straight way between two places keeps `least` from it."""
-        n = max(1, math.ceil(math.dist(a, b) / WAY_STEP))
-        a, b = np.asarray(a, float), np.asarray(b, float)
-        return bool((self.near([a + (b - a) * i / n for i in range(n + 1)], self.least - 0.02) >= self.least - 0.02).all())
+        return bool(self.clears(a, [b])[0])
+
+    def clears(self, a, others: list) -> np.ndarray:
+        """clear(), from one place to each of some."""
+        a, others = np.asarray(a, float), np.asarray(others, float)
+        steps = np.maximum(1, np.ceil(np.linalg.norm(others - a, axis=1) / WAY_STEP).astype(int))
+        which = np.repeat(np.arange(len(others)), steps + 1)
+        share = np.concatenate([np.arange(n + 1) / n for n in steps])[:, None]
+        bad = self.near(a + (others[which] - a) * share, self.least - 0.02) < self.least - 0.02
+        return np.bincount(which[bad], minlength=len(others)) == 0
 
     def way(self, a, b) -> list[tuple] | None:
         """Places to go by from a to b so that every leg is clear: out from the wall, along, and in again; [] where the

@@ -6432,6 +6432,29 @@ matching to one photo on a flat wall placed 11 of 95 drawn frames by themselves 
   photo's true place was itself found from it. No video from a drone has been tried, and an error in how wide its live
   picture is taken to be would put distances off by as much.
 
+### A wall scouted by hand (`Scout.kt`, `ScoutShape.kt`, `ScoutKeep.kt`, `Scouting.kt`; `Solid.scouted()`)
+
+Tom, Dec 28, 2026: there won't always be a mesh, nor a straight wall. One photo can't say how far rock stands out, so the
+person flies along it by hand first, and the phone makes a rough shape from the live video.
+
+- **Where the pictures were taken from** (`Scout`): up to 90 of them, their SIFT features matched between neighbours, and one
+  least-squares fit of cameras, features and lens, held to the drone's own speeds, height, compass and gimbal. Those alone give
+  the size. The fit creeps along size, which every camera and feature shares, so that's solved for by itself between rounds.
+- **The surface, and the empty air** (`ScoutShape`): how far each pixel of a small copy is, by sweeping planes and checking
+  between pictures; all put in one grid of voxels (12 cm or more). What was seen through is empty, and so is 0.8 m round where the drone went.
+- **It's kept as `rocks.py` keeps a mesh,** with `empty` beside it, so the planner, its checks and `EyesMesh` need nothing else.
+  The lens found goes in the plan (`live_hfov`), as the live video's own isn't given by DJI.
+- **Nothing is flown where nothing's known.** `Solid.safe()` takes 0.3 m off distances from a scouted surface, and says 0
+  outside what was seen to be empty or within 0.5 m of its edge. Ways between places go through its cells (`Placed._through()`).
+  So a flight can't go further back than the scouting did, and `document()` asks for the face from about where that was.
+- **How it did** (drawn video, made to look live, with the drone's words roughened as DJI's are; no real flight yet).
+  Johnny Can't Lead from about 6.5, 9 and 13 m back, for lenses of 68, 72 and 76 degrees all taken as 71.6 at first: size within 0.5%, and
+  lens within 0.1 degrees for the two looked at last; surface within 0.12 to 0.26 m of the mesh for 90% of it. Every place and way
+  of the plans kept its 3 m (2 m, once) from the real mesh. 27 of 27 frames of another flight were placed within 7 cm.
+  A 7 m boulder flown round in arcs: 0.4 m for 90%, size 0.6% small, plan clear, 12 of 13 planned places found, 0.2 to 0.35 m
+  off in the middling case and 0.5 at worst. From 6.5 m back a 3 m limit leaves little room to fly: two thirds of the photos are left out.
+- About 20 to 60 s and under 256 MB on four desktop cores.
+
 ### Sides, and how near
 
 A flight's sides are set like its top and bottom: the outline's edge, on while there's rock (by `side_m` at most), a

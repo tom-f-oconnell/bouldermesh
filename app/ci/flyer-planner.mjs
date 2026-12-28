@@ -1,5 +1,5 @@
 // Plans a flight through the page in the drone app's web view, over its devtools (adb forward tcp:9222 …), as someone
-// would: a photo, a line, how far away it was, Approve; then a climb's mesh, Approve, Choose it to fly. node flyer-planner.mjs <folder for pictures>
+// would: a photo, a line, how far away it was, Approve; then a climb's mesh, Approve, Choose it to fly. node flyer-planner.mjs <folder for pictures> [<the id of a mesh on the phone: only a flight on that>]
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 const OUT = process.argv[2], wait = ms => new Promise(r => setTimeout(r, ms));
@@ -24,6 +24,14 @@ const until = async (js, what, ms = 60000) => {
 };
 const timed = async (what, f) => { const t = Date.now(); await f(); console.log(`${what}: ${((Date.now() - t) / 1000).toFixed(1)} s`); };
 
+if (process.argv[3]) {       // only a flight on a mesh that's already there, whose id this is
+  const its = `[data-new="${process.argv[3]}"]`;
+  await until(`document.querySelector('${its}')`, 'the scouted wall to be read', 120000);
+  await run(`document.querySelector('${its}').click(); document.querySelector('#on-rock button.main').click();`);
+  await timed('a flight made on it', () => until(`document.querySelector('#f-approve') && !document.querySelector('#f-approve').disabled`, 'a plan on it that can be approved', 120000));
+  await wait(1000); picture('11-on-scouted');
+  process.exit(0);
+}
 await until(`document.querySelector('#flights') && !/Loading/.test(document.querySelector('#flights').textContent)`, 'the list of flights');
 await run(`const c = Object.assign(document.createElement('canvas'), { width: 2000, height: 1500 }), g = c.getContext('2d');
   g.fillStyle = '#8fb4dc'; g.fillRect(0, 0, 2000, 1500); g.fillStyle = '#867c70'; g.fillRect(200, 200, 1600, 1300);

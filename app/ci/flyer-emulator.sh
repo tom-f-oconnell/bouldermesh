@@ -47,7 +47,8 @@ picture 2-planner
 adb forward tcp:9222 "localabstract:webview_devtools_remote_$(planner)"
 node "$HERE/flyer-planner.mjs" "$OUT" || end 1 "the planner's page failed"
 sleep 5; picture 5-chosen
-screen | grep -qE "Chosen: |Getting the mesh ready|Ready: " || end 1 "the app didn't take the flight chosen"
+for i in $(seq 8); do now=$(screen); echo "$now" | grep -qE "Chosen: |Getting the mesh ready|Ready: " && break; sleep 2; done    # a screen that's changing can't always be read
+echo "$now" | grep -qE "Chosen: |Getting the mesh ready|Ready: " || { echo "on the screen: $(echo "$now" | grep -oE 'text="[^"]+"' | head -20)"; end 1 "the app didn't take the flight chosen"; }
 if screen | grep -qE "Getting the mesh ready|Ready: "; then      # planned on a mesh: its pictures are read for the drone to be placed by
     for i in $(seq 40); do screen | grep -q "Ready: " && break; sleep 3; done
     picture 5b-ready
@@ -60,4 +61,20 @@ screen | grep -q "Fly: " || end 1 "the approved flight wasn't kept"
 tap "(Plan flights|PLAN FLIGHTS)"; sleep 10; picture 7-offline
 [ -n "$(planner)" ] || end 1 "the app died offline"
 echo "planned, approved, chosen and kept, in the app"
+# a scouting flight recorded before (made up: flyer_scouting.py): its shape is made on the phone, and flights can be planned on it
+MADE=5c0075c0075c
+python3 "$HERE/flyer_scouting.py" "$OUT/scouting" && adb push "$OUT/scouting" /data/local/tmp/$MADE > /dev/null &&
+    adb shell "run-as $ID sh -c 'mkdir -p files/scouting && cp -r /data/local/tmp/$MADE files/scouting/'" || end 1 "the scouting flight couldn't be put on the phone"
+rm -rf "$OUT/scouting"
+adb shell am force-stop $ID; adb shell am start -W -n $ID/.MainActivity; sleep 4
+tap "Scout a wall"; sleep 2; picture 8-scout
+tap "(Make its shape|MAKE ITS SHAPE)" || end 1 "the scouting flight wasn't found"
+from=$(date +%s)
+for i in $(seq 100); do sleep 3; screen | grep -qE "shape is ready|No shape could|couldn.t be made" && break; done
+picture 9-shape
+screen | grep -q "shape is ready" || { screen | grep -oE 'text="[^"]+"' | head -20; end 1 "the wall's shape wasn't made"; }
+echo "a scouted wall's shape made in $(($(date +%s) - from)) s, the app using $(adb shell dumpsys meminfo $ID | grep -m1 'TOTAL' | xargs)"
+tap "Flights"; open_planner; picture 10-planner
+adb forward tcp:9222 "localabstract:webview_devtools_remote_$(planner)"
+node "$HERE/flyer-planner.mjs" "$OUT" "$MADE" || end 1 "no flight could be planned on the scouted wall"
 end 0
