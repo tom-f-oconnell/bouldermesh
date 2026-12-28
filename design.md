@@ -125,6 +125,7 @@ identical runs, so anything from one or two seeds is only suggestive.
   - [Round a boulder (`backend/flightaround.py`)](#round-a-boulder-backendflightaroundpy)
   - [Following a climber (`backend/flightfollow.py`)](#following-a-climber-backendflightfollowpy)
   - [The flying app (`app/flyer`, `core/fly`)](#the-flying-app-appflyer-corefly)
+  - [The carrier's app (`app/carrier`, `core/carrier`)](#the-carriers-app-appcarrier-corecarrier)
 
 </details>
 <!-- /contents -->
@@ -6535,3 +6536,11 @@ On the user's Mini 2 the app has connected, shown its video and taken off in DJI
 **Not tried:** a plan flown in it, a real flight, vision on real video. Known to be weak: rock that repeats itself (bands, blocks)
 gave confident poses 3 m out in a test; dry grass and buildings count as rock; the video's field of view is assumed.
 Try it in DJI's simulator, then far out from an open wall, before anything near rock or a climber.
+
+### The carrier's app (`app/carrier`, `core/carrier`)
+
+An experiment: an Android app that rides in a larger drone (the drone-carrier repository) and runs a Mini 3 from it: the dock, landing
+on printed marks, battery swaps, charging, and a link home over Starlink. `app/carrier/README.md` says how it's put together and what
+isn't done. It's a separate app because the Mini 3 needs DJI's SDK 5, and one app can't hold that and the flyer's SDK 4. It's only in
+the build with `BM_CARRIER=1`. The deciding is all in `core/carrier`, a state machine with no clock or threads, like the pilot's,
+and tested by flying whole visits against a made-up dock and Mini (`VisitTest`, `TagLandingTest`).

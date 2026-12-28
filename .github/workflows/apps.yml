@@ -249,3 +249,21 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with: { name: "flyer-planner-${{ github.sha }}", path: "${{ runner.temp }}/flyer", retention-days: 14 }
+
+  # the app that rides in the larger drone (app/carrier): an experiment, so it never fails a run
+  carrier:
+    if: inputs.only != 'ios' && github.ref != 'refs/heads/main'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build it
+        working-directory: app
+        env: { BM_CARRIER: "1", BM_DJI_CARRIER_KEY: "${{ secrets.DJI_CARRIER_KEY }}", BM_VERSION_CODE: "${{ github.run_number }}" }
+        run: ci/gradle-retry.sh --no-daemon :carrier:assembleDebug
+      - name: Keep the APK
+        uses: actions/upload-artifact@v7
+        with: { name: "carrier-debug-${{ github.sha }}", path: app/carrier/build/outputs/apk/debug/carrier-debug.apk, retention-days: 30 }
