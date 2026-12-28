@@ -24,6 +24,7 @@ env:
 jobs:
   flyer-planner:
     if: inputs.only != 'ios'
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5] } }
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -53,4 +54,4 @@ jobs:
       - name: Keep the pictures
         if: always()
         uses: actions/upload-artifact@v7
-        with: { name: "flyer-planner-${{ github.sha }}", path: "${{ runner.temp }}/flyer", retention-days: 14 }
+        with: { name: "flyer-planner-${{ matrix.n }}-${{ github.sha }}", path: "${{ runner.temp }}/flyer", retention-days: 14 }
