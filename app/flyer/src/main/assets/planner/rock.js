@@ -104,9 +104,9 @@ export function geometry(shapes){
   return out;
 }
 
-/** Draws a mesh's pictures. images: for each of the file's images, something to draw (an ImageBitmap); one left out is grey. */
+/** Draws a mesh's pictures. Each of the file's images is given by skin(), one at a time, as together they'd fill a phone's memory; one left out is grey. */
 export class Look {
-  constructor(shapes, images){
+  constructor(shapes){
     this.canvas = document.createElement('canvas');
     const gl = this.gl = this.canvas.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true, alpha: false });
     if (!gl) throw new Error('this phone\'s web view can\'t draw a mesh');
@@ -119,7 +119,7 @@ export class Look {
     };
     this.colour = make(VERTEX, COLOUR); this.depth = make(VERTEX, DEPTH);
     const most = gl.getParameter(gl.MAX_TEXTURE_SIZE), wide = gl.getExtension('EXT_texture_filter_anisotropic');
-    const skin = im => {
+    this.make = im => {
       const t = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, t);
       if (im && Math.max(im.width, im.height) <= most) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
@@ -129,15 +129,18 @@ export class Look {
       if (wide) gl.texParameterf(gl.TEXTURE_2D, wide.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(wide.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
       return t;
     };
-    const skins = images.map(skin), none = skin(null);
+    this.skins = []; this.none = this.make(null);
     this.shapes = shapes.map(s => {
       const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
       for (const [n, data, size] of [[0, s.at, 3], [1, s.uv, 2]]){ gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.enableVertexAttribArray(n); gl.vertexAttribPointer(n, size, gl.FLOAT, false, 0, 0); }
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, s.index, gl.STATIC_DRAW);
-      return { vao, n: s.index.length, skin: skins[s.image] || none, tint: s.tint, lay: s.lay };
+      return { vao, n: s.index.length, image: s.image, tint: s.tint, lay: s.lay };
     });
     gl.enable(gl.DEPTH_TEST);
   }
+
+  /** The n-th image, as something to draw (an ImageBitmap): it can be closed after. */
+  skin(n, im){ this.skins[n] = this.make(im); }
 
   draw(kind, c, w, h, most){
     const gl = this.gl, tx = Math.tan(c.hfov * Math.PI / 360), near = most / 5000, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -151,7 +154,7 @@ export class Look {
     gl.clearColor(...(kind === this.colour ? [.62, .72, .84, 1] : [0, 0, 0, 1])); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     for (const s of this.shapes){
       gl.uniformMatrix3fv(kind.of('lay'), false, s.lay); gl.uniform4fv(kind.of('tint'), s.tint);
-      gl.bindTexture(gl.TEXTURE_2D, s.skin); gl.bindVertexArray(s.vao); gl.drawElements(gl.TRIANGLES, s.n, gl.UNSIGNED_INT, 0);
+      gl.bindTexture(gl.TEXTURE_2D, this.skins[s.image] || this.none); gl.bindVertexArray(s.vao); gl.drawElements(gl.TRIANGLES, s.n, gl.UNSIGNED_INT, 0);
     }
   }
 
@@ -162,6 +165,7 @@ export class Look {
    */
   async look(c, most, unit){
     const gl = this.gl, dw = c.w >> 1, dh = c.h >> 1;
+    if (gl.isContextLost()) throw new Error('the phone ran out of what it draws with: close other apps and try again');
     this.canvas.width = c.w; this.canvas.height = c.h;
     this.draw(this.colour, c, c.w, c.h, most);
     const jpeg = await new Promise((yes, no) => this.canvas.toBlob(b => b ? yes(b) : no(new Error('the picture came out empty')), 'image/jpeg', .92));

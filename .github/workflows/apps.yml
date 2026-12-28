@@ -4,7 +4,7 @@
 name: Phone apps
 on:
   push:
-    paths: ["app/**", ".github/workflows/apps.yml", "tests/capture_fixture.py", "backend/flight*.py", "backend/topoline.py", "frontend/units.js"]
+    paths: ["app/**", ".github/workflows/apps.yml", "tests/capture_fixture.py", "backend/flight*.py", "backend/topoline.py", "backend/vendor/meshoptimizer/**", "frontend/units.js"]
   workflow_dispatch:
     inputs:
       only:
