@@ -29,7 +29,8 @@ val planner = layout.buildDirectory.dir("planner")
 val copyPlanner by tasks.registering(Sync::class) {
     into(planner)
     from(rootProject.file("../backend")) { include(plannerModules.map { "$it.py" }); into("python") }
-    from(rootProject.file("../frontend/units.js"), rootProject.file("../backend/vendor/meshoptimizer/meshopt_decoder.mjs")) { into("assets/planner") }
+    from(rootProject.file("../frontend/units.js")) { into("assets/planner") }
+    from(rootProject.file("../backend/vendor/meshoptimizer/meshopt_decoder.mjs")) { into("assets/planner") }
 }
 tasks.configureEach {       // whatever reads the app's assets or its Python
     if (name != "copyPlanner" && (name.endsWith("Assets") || "Python" in name || "lint" in name.lowercase())) dependsOn(copyPlanner)
