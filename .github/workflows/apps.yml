@@ -24,10 +24,12 @@ env:
 jobs:
   flyer-planner:
     if: inputs.only != 'ios'
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5] } }
+    strategy: { fail-fast: false, matrix: { n: [1, 2], emoji: [kept, removed] } }
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - if: matrix.emoji == 'kept'
+        run: sed -i '/EmojiCompatInitializer/d' app/flyer/src/main/AndroidManifest.xml
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "21" }
       - uses: actions/setup-python@v6
@@ -54,4 +56,4 @@ jobs:
       - name: Keep the pictures
         if: always()
         uses: actions/upload-artifact@v7
-        with: { name: "flyer-planner-${{ matrix.n }}-${{ github.sha }}", path: "${{ runner.temp }}/flyer", retention-days: 14 }
+        with: { name: "flyer-planner-${{ matrix.n }}-${{ matrix.emoji }}-${{ github.sha }}", path: "${{ runner.temp }}/flyer", retention-days: 14 }
