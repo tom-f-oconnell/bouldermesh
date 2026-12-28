@@ -74,7 +74,10 @@ def take_shape(root: Path, mid: str, data: bytes) -> None:
         raise ValueError("that isn't a mesh's shape")
     V = np.frombuffer(data, "<f4", 3 * int(points), 12).reshape(-1, 3)
     F = np.frombuffer(data, "<u4", 3 * int(faces), 12 + 12 * int(points)).reshape(-1, 3)
-    flightrock.Solid.of(V, F, rock["mpu"]).save(root / mid / "solid.npz")
+    solid, seen = flightrock.Solid.of(V, F, rock["mpu"]), rock.get("scouted")
+    if seen:
+        solid.scouted(np.frombuffer((root / mid / "empty").read_bytes(), np.uint8).reshape(seen["n"]), seen["low"], seen["cell"])
+    solid.save(root / mid / "solid.npz")
 
 
 def solid_of(root: Path, mid: str):
@@ -130,7 +133,9 @@ def flight_on(root: Path, rocks_root: Path, mid: str, data: bytes) -> dict:
     cam = said["cam"]
     depth = np.frombuffer(far, "<u2").reshape(int(said["fh"]), int(said["fw"])) / 1000.0
     part, where, notes = flightrock.document(solid, cam, depth, lines, holds, rock["heading"], rock["place"])
-    got = flights.create(root, jpeg, rock["name"], part, {"mesh": mid, "name": rock["name"]}, solid, where)
+    if rock.get("scouted"):
+        where["live_hfov"] = rock["scouted"]["hfov"]
+    got = flights.create(root, jpeg, rock["name"], part, {"mesh": mid, "name": rock["name"], **({"scouted": True} if rock.get("scouted") else {})}, solid, where)
     return {**got, "notes": notes}
 
 

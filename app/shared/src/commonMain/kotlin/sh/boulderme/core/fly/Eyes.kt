@@ -139,7 +139,7 @@ class PhotoEyes(
         frames++
         val (g, gw, gh) = PhoneLocate.shrink(grey, w, h, side = config.side)
         val sift = Sift.of(g, gw, gh, max = if (views.isEmpty()) config.features else config.meshFrameFeatures)
-        val lens = EyesLens(gw, gh, config.liveHfovDeg ?: videoHfov())
+        val lens = EyesLens(gw, gh, config.liveHfovDeg ?: plan.liveHfov ?: videoHfov())
         (if (views.isEmpty()) pose(sift, lens, t, about) else byMesh(sift, lens, t, about))?.let { seen.add(it) }
         range.look(sift, lens, t)?.let { seen.add(it) }
         val share = rgb?.let { rockFinder?.share(it, w, h) } ?: EyesRock.share(grey, rgb, w, h)

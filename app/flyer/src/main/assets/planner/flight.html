@@ -98,7 +98,8 @@
   <div class="card"><h2>Your flights</h2><div id="flights" class="mute">Loading…</div></div>
   <div class="card" id="onrock"><h2>New flight from a climb's mesh</h2>
     <p class="mute">Climbs with a mesh on boulderme.sh can be planned on it: its lines, holds and size are filled in, and every place the drone goes is
-      checked against the rock's real shape. Download them while there's signal: planning and flying then need none.</p>
+      checked against the rock's real shape. Download them while there's signal: planning and flying then need none. For a wall with no mesh, <b>Scout a wall</b> (on the flying screen) makes a
+      rough one from a flight by hand, and it's listed here.</p>
     <form id="find" class="row"><input type="text" id="find-q" aria-label="A climb's name" placeholder="A climb's name" maxlength="80"><button>Find</button></form>
     <div id="findmsg" role="status" class="mute"></div><div id="hits"></div>
     <h3>On this phone</h3><div id="rocks" class="mute">Loading…</div></div>
@@ -974,7 +975,7 @@ function approveDialog() {
     ${more.join('')}
     ${!mesh && (beyond || plan.wall?.open_top) ? `<p class="warn">${beyond ? plural(beyond, 'photo is', 'photos are') : 'Some of it is'} taken above what your photo shows, where nothing is known about the rock.</p>` : ''}
     ${(plan.warnings || []).length ? `<div class="warn"><ul>${plan.warnings.map(w => `<li>${esc(unitsIn(w))}</li>`).join('')}</ul></div>` : ''}
-    <h3>Only you can check these</h3><p class="mute">${mesh ? 'The plan is checked against the mesh, as the rock was when it was photographed. It knows nothing of trees, ropes or wires the mesh doesn\'t have.' : 'The plan is made from one photo. It knows nothing of what\'s in the air around the rock.'}</p>
+    <h3>Only you can check these</h3><p class="mute">${view.from?.scouted ? 'The plan is checked against the rough shape from your scouting flight, and keeps to where that flight saw there was nothing. Thin things (branches, ropes, wires) are easily missed by it, and what has come since isn\'t in it.' : mesh ? 'The plan is checked against the mesh, as the rock was when it was photographed. It knows nothing of trees, ropes or wires the mesh doesn\'t have.' : 'The plan is made from one photo. It knows nothing of what\'s in the air around the rock.'}</p>
     ${checks.map((c, i) => `<label><input type="checkbox" class="chk" id="chk${i}"><span>${c}</span></label>`).join('')}
     <p class="mute">Nothing flies from here: approving marks this plan as one you can choose to fly.</p>
     <div id="dlgmsg" role="alert" class="bad"></div>

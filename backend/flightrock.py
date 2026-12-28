@@ -7,6 +7,10 @@ from, to know where the drone is by (EyesMesh.kt).
 The mesh is kept here as a Solid: the middles of small cubes that its surface goes through. Distances from it are told a
 little short, by as much as a cube can hide.
 
+A wall with no mesh can be scouted instead: the app makes its shape from a flight along it by hand (Scout.kt). That shape
+is rougher, and says nothing of what no picture showed, so such a Solid also has what was seen to be empty, and nothing is
+flown outside it.
+
 A mesh's coordinates have +Y up; flight frame and camera frame are flightgeom.py's.
 """
 from __future__ import annotations
@@ -31,17 +35,69 @@ BACK_STEP, MOST_BACK = 0.25, 8.0        # a place too near the rock is moved off
 WAY_STEP = 0.4              # the way between two places is looked at every this many metres
 MOST_TURN, MOST_SLAB, MOST_ROOF = 60.0, -55.0, 45.0      # how a flight's wall may stand to its picture (flightplan.CAMERA)
 VIEW_W, VIEW_H = 1280, 720
+ROUGH_M = 0.3               # a scouted surface may be this much nearer than it's told
+UNSEEN_M = 0.5              # what a scouting flight didn't see is kept this far from, or LEAST_UNSEEN_M where the rock may be flown very near.
+LEAST_UNSEEN_M = 0.3        # No more, as the way the scouting drone went itself is only known to be empty 0.8 m round (ScoutShape.kt)
+CELL_SPARE_M = 0.18         # further than its least from the rock at a cell's middle, so that it's clear on the way to the next one's
+FLOWN = 2                   # in a Solid's `empty`: the scouting drone itself was there
 MOST_VIEWS = 20
 VIEW_M, VIEW_DEG = 2.0, 25.0            # a planned place this near a view, or looking this little apart from it, needs none of its own
 
 
+def _spread(some: np.ndarray, free: np.ndarray):
+    """Cells of a grid, then those of `free` next to them, and so on: each time those come to anew, until there are none."""
+    left = free & ~some
+    while some.any():
+        yield some
+        new = np.zeros_like(some)
+        new[1:] |= some[:-1]
+        new[:-1] |= some[1:]
+        new[:, 1:] |= some[:, :-1]
+        new[:, :-1] |= some[:, 1:]
+        new[:, :, 1:] |= some[:, :, :-1]
+        new[:, :, :-1] |= some[:, :, 1:]
+        some = new & left
+        left = left & ~some
+
+
 class Solid:
     """A mesh's surface as cubes. pts: their middles (N x 3, the mesh's own units); facing: which way the rock at each
-    faces; mpu: metres a unit; cell: their size in metres."""
+    faces; mpu: metres a unit; cell: their size in metres. A scouted one's `empty` (else None) is a grid of what was seen to
+    be empty: 0 not, 1 seen through, FLOWN where the drone was; its first corner, and its cells' size in the mesh's units."""
 
     def __init__(self, pts, facing, mpu: float, cell: float):
         self.pts, self.facing, self.mpu, self.cell = np.asarray(pts, np.float32), np.asarray(facing, np.float32), float(mpu), float(cell)
         self.nearest = None         # field()'s
+        self.empty = None
+        self._safe: dict[float, np.ndarray] = {}
+
+    def scouted(self, empty, low, size: float) -> "Solid":
+        self.empty, self.empty_low, self.empty_size = np.asarray(empty, np.uint8), np.asarray(low, float), float(size)
+        return self
+
+    def unseen(self, P, least: float) -> np.ndarray:
+        """Which places (the mesh's units) are outside, or too near the edge of, what a scouting flight saw to be empty."""
+        away = UNSEEN_M if least >= 1.5 else LEAST_UNSEEN_M
+        if away not in self._safe:
+            r = away / (self.empty_size * self.mpu)
+            safe, reach = self.empty > 0, math.ceil(r)
+            all_ = np.pad(safe, reach)
+            for step in np.ndindex(*(2 * reach + 1,) * 3):
+                if 0 < math.dist(step, (reach,) * 3) <= r:
+                    safe = safe & all_[tuple(slice(k, k + n) for k, n in zip(step, safe.shape))]
+            self._safe[away] = safe
+        safe, at = self._safe[away], np.floor((np.asarray(P, float).reshape(-1, 3) - self.empty_low) / self.empty_size).astype(int)
+        inside = ((at >= 0) & (at < safe.shape)).all(1)
+        return ~(inside & safe[tuple(np.where(inside[:, None], at, 0).T)])
+
+    def safe(self, P, least: float) -> np.ndarray:
+        """near(), for flying by: a scouted surface's roughness taken off, and 0 where nothing is known. Only which are
+        nearer than `least` metres is sure to be right."""
+        if self.empty is None:
+            return self.near(P, least)
+        got = np.maximum(self.near(P, least + ROUGH_M) - ROUGH_M, 0.0)
+        got[self.unseen(P, least)] = 0.0
+        return got
 
     @classmethod
     def of(cls, V, F, mpu: float) -> "Solid":
@@ -109,14 +165,15 @@ class Solid:
         if self.nearest is None:
             self.field()
         with open(path, "wb") as f:
-            np.savez(f, pts=self.pts, facing=self.facing, mpu=self.mpu, cell=self.cell, nearest=self.nearest, rows=self.rows, low=self.low, size=self.size)
+            np.savez(f, pts=self.pts, facing=self.facing, mpu=self.mpu, cell=self.cell, nearest=self.nearest, rows=self.rows, low=self.low, size=self.size,
+                     **({} if self.empty is None else {"empty": self.empty, "empty_low": self.empty_low, "empty_size": self.empty_size}))
 
     @classmethod
     def load(cls, path) -> "Solid":
         with np.load(path) as z:
             one = cls(z["pts"], z["facing"], float(z["mpu"]), float(z["cell"]))
             one.nearest, one.rows, one.low, one.size = z["nearest"], z["rows"], z["low"], float(z["size"])
-            return one
+            return one.scouted(z["empty"], z["empty_low"], z["empty_size"]) if "empty" in z else one
 
     def near(self, P, least: float | None = None) -> np.ndarray:
         """How far each of some places (the mesh's units) is from the surface, in metres, told short by what a cube can hide.
@@ -360,6 +417,16 @@ def document(solid: Solid, cam: dict, far, lines: list[dict], holds: list[dict],
                       "from": "beta", "out_m": round(float(normal @ ((T @ (np.asarray(h["p"], float) - C)) * mpu - on)), 3), "on": True} for i, h, at in marked],
            "camera": {"hfov": cam["hfov"], "pitch": 0.0, "roll": 0.0, "turn": round(turn, 2), "lean": round(lean, 2), "eye_m": round(eye_m, 3)},
            "settings": {"relief_m": min(max(0.0, math.ceil(stands_out * 10) / 10), 3.0)}, "place": None}
+    if solid.empty is not None:
+        # the face and lines from about where the scouting drone was: little is known of what's behind that
+        from flightplan import NUMBERS
+        flown = (((np.argwhere(solid.empty == FLOWN) + 0.5) * solid.empty_size + solid.empty_low - C) @ T.T * mpu - on) @ normal
+        far = math.floor(2 * float(np.percentile(flown, 40))) / 2 - doc["settings"]["relief_m"] if len(flown) else 0.0
+        for k in ("face_away_m", "line_away_m"):
+            usual, lo, _ = NUMBERS[k]
+            doc["settings"][k] = max(lo, min(far, usual))
+        notes.append("This is a rough shape from a scouting flight. The drone is kept to where that flight saw there was nothing, so parts it didn't see "
+                     "from nearby may be missing: check the pictures of the plan.")
     if heading_deg is not None and place and place[0] is not None and place[1] is not None:
         lat, lng = float(place[0]), float(place[1])
         off = (C - (solid.pts.min(0) + solid.pts.max(0)) / 2) * mpu
@@ -389,17 +456,78 @@ class Placed:
 
     def near(self, P, least: float | None = None) -> np.ndarray:
         """How far places (flight frame) are from the rock or the ground, in metres; `least`: as Solid.near()'s."""
-        return self.solid.near(self.mesh(P), least)
+        return self.solid.near(self.mesh(P)) if least is None else self.solid.safe(self.mesh(P), least)
 
     def nearest(self, P) -> float:
         """The least of near(), exactly."""
         rough = self.near(P)
         some = self.mesh(np.asarray(P, float)[np.argsort(rough)[:40]])
         d = np.sqrt(((some[:, None].astype(np.float32) - self.solid.pts[None]) ** 2).sum(2).min()) * self.mpu
-        return max(0.0, float(d) - self.cell * math.sqrt(3) / 2)
+        return max(0.0, float(d) - self.cell * math.sqrt(3) / 2 - (0 if self.solid.empty is None else ROUGH_M))
 
     def off(self, p) -> float:
-        return float(self.near([p])[0])
+        return float(self.near([p], self.least)[0])
+
+    def known(self, low_m: float, high_m: float) -> None:
+        """For a scouted mesh: finds the cells of what was seen to be empty (`go`) that can be flown to from where the scouting
+        drone was, `least` kept from the rock and from what wasn't seen, between two heights."""
+        s = self.solid
+        self.go = np.zeros(s.empty.shape, bool)
+        cells = np.argwhere(s.empty > 0)
+        at = self.flight((cells + 0.5) * s.empty_size + s.empty_low)
+        good = (at[:, 2] >= low_m) & (at[:, 2] <= high_m)
+        good[good] = self.near(at[good], self.least + CELL_SPARE_M) >= self.least + CELL_SPARE_M
+        free = np.zeros_like(self.go)
+        free[tuple(cells[good].T)] = True
+        left = free & (s.empty == FLOWN)
+        while left.any():       # where that's in parts with no way between, the biggest
+            one, part = np.zeros_like(free), np.zeros_like(free)
+            one[tuple(np.argwhere(left)[0])] = True
+            for some in _spread(one, free):
+                part |= some
+            left &= ~part
+            if part.sum() > self.go.sum():
+                self.go = part
+
+    def flight(self, M) -> np.ndarray:
+        """Places in the mesh's coordinates, in the flight frame."""
+        return (((np.asarray(M, float).reshape(-1, 3) - self.C) * self.mpu) @ self.T.T - self.O) @ self.B.T
+
+    def _cells(self, P) -> tuple[np.ndarray, np.ndarray]:
+        """The cells places (flight frame) are in, and whether each is one of `go`."""
+        cell = np.floor((self.mesh(P) - self.solid.empty_low) / self.solid.empty_size).astype(int)
+        inside = ((cell >= 0) & (cell < self.go.shape)).all(1)
+        return cell, inside & self.go[tuple(np.where(inside[:, None], cell, 0).T)]
+
+    def _through(self, a, b) -> list[tuple] | None:
+        """way(), for a scouted mesh: the shortest through `go`'s cells, then straightened."""
+        cell, good = self._cells([a, b])
+        if not good.all():
+            return None
+        first, last = tuple(cell[0]), tuple(cell[1])
+        begin = np.zeros_like(self.go)
+        begin[last] = True
+        steps = np.full(self.go.shape, -1, np.int32)
+        for n, some in enumerate(_spread(begin, self.go)):
+            steps[some] = n
+            if some[first]:
+                break
+        else:
+            return None
+        at, by = first, [first]
+        while steps[at] > 0:
+            near = [tuple(at[k] + (d if k == axis else 0) for k in range(3)) for axis in range(3) for d in (1, -1)]
+            at = next(q for q in near if all(0 <= x < n for x, n in zip(q, steps.shape)) and steps[q] == steps[at] - 1)
+            by.append(at)
+        points = [tuple(a), *(tuple(float(x) for x in p) for p in self.flight((np.array(by) + 0.5) * self.solid.empty_size + self.solid.empty_low)), tuple(b)]
+        out, i = [], 0
+        while i < len(points) - 1:      # on from each to the furthest that's straight ahead of it
+            j = next((j for j in range(len(points) - 1, i + 1, -1) if self.clear(points[i], points[j])), i + 1)
+            if j == i + 1 and not self.clear(points[i], points[j]):
+                return None
+            out.append(points[j])
+            i = j
+        return out[:-1]
 
     def clear(self, a, b) -> bool:
         """Whether the straight way between two places keeps `least` from it."""
@@ -410,6 +538,8 @@ class Placed:
     def way(self, a, b) -> list[tuple] | None:
         """Places to go by from a to b so that every leg is clear: out from the wall, along, and in again; [] where the
         straight way is clear, None where none was found. As flightplan._Round's."""
+        if self.solid.empty is not None:
+            return [] if self.clear(a, b) else self._through(a, b)
         by = self.round.way(a, b) if self.round else []
         if by is None or all(self.clear(p, q) for p, q in zip([a, *by], [*by, b])):
             return by
@@ -432,16 +562,21 @@ class Placed:
             (how many were moved, how many dropped)
         """
         self.least, moved, lost = st["clear_m"], 0, 0
-        reach = self.solid.open(self.least, self.C[1] + (self.O[1] + st["low_m"] - 0.5) / self.mpu)
+        if self.solid.empty is not None:
+            self.known(st["low_m"], st["high_m"])
+        else:
+            reach = self.solid.open(self.least, self.C[1] + (self.O[1] + st["low_m"] - 0.5) / self.mpu)
 
         def ok(P):
+            if self.solid.empty is not None:
+                return self._cells(P)[1] & (self.near(P, self.least) >= self.least)
             at = self.mesh(P)
             cell = np.floor((at - self.solid.low) / self.solid.size).astype(int)
             most = np.array(reach.shape) - 1
             out = ((cell < 0) | (cell >= most)).any(1)      # further off than the grid goes
             for step in np.ndindex(2, 2, 2):
                 out |= reach[tuple(np.clip(cell + step, 0, most).T)]
-            return out & (self.solid.near(at, self.least) >= self.least)
+            return out & (self.solid.safe(at, self.least) >= self.least)
         flat = st["clear_m"] + st["relief_m"]
         shots = [q for p in passes for q in p["shots"]]
         bad = set(np.flatnonzero(~ok([(q["x"], q["y"], q["z"]) for q in shots])).tolist()) if shots else set()
@@ -454,8 +589,11 @@ class Placed:
             p = (q["x"], q["y"], q["z"])
             aim = q.get("target") or (self.wall.flight(*q["at"]) if q.get("at") else fg.add(p, ahead, 5.0))
             lo, hi = drone["tilt"]
+            ways = [tuple(-x for x in ahead), (0.0, 1.0, 0.0), (0.0, 0.7071, 0.7071), (0.0, 0.0, 1.0)]
+            if self.solid.empty is not None:        # what's behind may not have been seen: nearer, or lower, may be where it's known to be empty
+                ways += [ahead, (0.0, 0.0, -1.0), (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0)]
             tries = [(k * BACK_STEP, fg.add(p, way, k * BACK_STEP)) for k in range(1, int(MOST_BACK / BACK_STEP) + 1)
-                     for way in (tuple(-x for x in ahead), (0.0, 1.0, 0.0), (0.0, 0.7071, 0.7071), (0.0, 0.0, 1.0))]
+                     for way in ways]
             tries = [t for t in tries if st["low_m"] <= t[1][2] <= st["high_m"] and self.wall.off(t[1]) >= flat]
             for (_, at), good in zip(tries, ok([t[1] for t in tries]) if tries else []):
                 turn, tilt = fg.aim(at, aim)
@@ -480,7 +618,12 @@ class Placed:
         if aims:
             middle = tuple(float(x) for x in np.median(np.array(aims, float), 0))
         self.least, self.mid = st["clear_m"], middle[:2]
-        for k in range(200):
+        p = (start["x"], start["y"], start["z"])
+        if self.solid.empty is not None:
+            if len(cells := np.argwhere(self.go)):
+                at = self.flight((cells + 0.5) * self.solid.empty_size + self.solid.empty_low)
+                p = tuple(float(x) for x in at[((at - p) ** 2).sum(1).argmin()])
+        for k in range(200 if self.solid.empty is None else 0):
             p = (start["x"], start["y"] + 0.25 * k, start["z"])
             if self.off(p) >= self.least:
                 break

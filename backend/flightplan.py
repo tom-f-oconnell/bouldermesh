@@ -746,7 +746,8 @@ def plan(doc: dict, aspect: float, photo: str, mesh: tuple | None = None) -> dic
             if moved:
                 warnings.append(f"{moved:,} of its places were nearer the rock or the ground, as the mesh has them, than {st['clear_m']:g} m: they're moved off it.")
             if dropped:
-                warnings.append(f"{dropped:,} photos have no place clear of the rock or the ground to be taken from: they're left out.")
+                warnings.append(f"{dropped:,} photos have no place clear of the rock or the ground to be taken from: they're left out."
+                                + (" Allowing it nearer the rock, or scouting again from further back, may let it take more." if mesh[0].empty is not None else ""))
             if follow and any(placed.off(_at(p)) < st["clear_m"] - 0.02 for p in follow.get("rail") or []):
                 raise ValueError(f"following the climber as asked would take the drone within {st['clear_m']:g} m of the rock or the ground, as the mesh has "
                                  "them: follow from further away, or higher")

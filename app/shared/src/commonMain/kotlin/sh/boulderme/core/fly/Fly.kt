@@ -1,5 +1,6 @@
 package sh.boulderme.core.fly
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -87,6 +88,7 @@ data class FlightPlan(
     val waypoints: List<Waypoint> = emptyList(),
     val follow: Follow? = null,
     val views: List<View> = emptyList(),
+    @SerialName("live_hfov") val liveHfov: Double? = null,      // the live video's field of view, where a scouting flight measured it
 ) {
     /** For a flight planned on a mesh: a picture of the mesh from near the flight's places (EyesMesh.kt). Its files are beside the plan: a JPEG, and
      *  how far ahead the rock is in a picture dw x dh, two bytes each (millimetres, the low byte first; 0: none). */

@@ -161,6 +161,35 @@ for name, over in {"the line": {}, "most angles": {"settings": {**part["settings
         assert any("moved off it" in w for w in made["warnings"])
 print("every place and way clear of the mesh OK")
 
+# ---- a wall that was scouted: nothing goes where the scouting flight didn't see there was nothing --------------------
+size = 0.36 / MPU
+low = V.min(0) - 1.0
+grid = np.stack(np.meshgrid(*(np.arange(math.ceil(n / size)) for n in V.max(0) + 1.0 - low), indexing="ij"), -1)
+mid = (grid.reshape(-1, 3) + 0.5) * size + low
+s_, h_, o_ = ((mid - FOOT) @ ALONG) * MPU, ((mid - FOOT) @ [0, 1.0, 0]) * MPU, ((mid - FOOT) @ OUT) * MPU
+known = (np.abs(s_) < 9) & (h_ > 0.5) & (h_ < 13.5) & (o_ < 13) & (off(mid) > 0.3) & (o_ > h_ * math.tan(math.radians(LEAN)))
+known &= ~((s_ > 5) & (s_ < 6) & (o_ > 6) & (o_ < 7))        # a tree nobody saw through
+flown = known & (o_ > 11) & (o_ < 12)
+cells = (known.astype(np.uint8) + flown).reshape(grid.shape[:3])
+rough = fr.Solid.of(V, F, MPU).scouted(cells, low, size)
+with tempfile.TemporaryDirectory() as d:
+    rough.save(pathlib.Path(d) / "solid.npz")
+    rough = fr.Solid.load(pathlib.Path(d) / "solid.npz")
+assert (rough.empty == cells).all() and fr.Solid.of(V, F, MPU).empty is None
+part2, where2, notes = fr.document(rough, cam, seen, [], [])
+assert any("scouting" in x for x in notes) and part2["settings"]["face_away_m"] <= 8.0
+for least in (3.0, 1.0):
+    doc = flightplan.clean({**part2, "settings": {**part2["settings"], "clear_m": least}})
+    made = flightplan.plan(doc, cam["w"] / cam["h"], "x", (rough, where2))
+    assert not made["problems"] and made["stats"]["shots"] > 10, (made["problems"], made["warnings"])
+    placed = fr.Placed(rough, where2, flightplan.wall_of(doc, cam["w"] / cam["h"]))
+    A = np.array([[q["x"], q["y"], q["z"]] for q in [made["start"], *(q for p in made["passes"] for q in p["shots"]), made["start"]]])
+    dense = placed.mesh(np.concatenate([np.linspace(a, b, max(2, int(np.linalg.norm(b - a) / 0.1))) for a, b in zip(A, A[1:])]))
+    assert off(dense).min() >= least, off(dense).min()
+    at_ = np.floor((dense - low) / size).astype(int)
+    assert (cells[tuple(at_.T)] > 0).all(), "a way goes where nothing's known"
+print("a scouted wall's flights kept to what was seen to be empty OK")
+
 # ---- the app's planner and a made-up boulderme.sh -------------------------------------------------------------------
 MID, CLIMB = "ab" * 6, "cd" * 6
 glb_doc = json.dumps({"images": [{"uri": "skin 0.jpg"}]}).encode()

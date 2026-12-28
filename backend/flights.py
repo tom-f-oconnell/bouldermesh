@@ -281,6 +281,8 @@ def approve(root: Path, fid: str, key, by: str | None) -> dict:
         said = {"at": time.time(), "by": by, "key": key}
         plan = flightplan.to_fly(flight, flight["doc"], got["plan"], said, flight["w"] / flight["h"])
         if flight.get("solid"):
+            if flight["solid"].get("live_hfov"):
+                plan["live_hfov"] = flight["solid"]["live_hfov"]
             _, asked = views(root, fid)
             d = _folder(root, fid) / "views"
             if not all((d / key / f"{n}.{kind}").is_file() for n in range(len(asked)) for kind in ("jpg", "far")):

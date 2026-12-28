@@ -8,8 +8,10 @@ Each is a folder of its own:
   image<n>      its textures, in the GLB's order, made smaller where there are many
   labels        which piece each face is of, where an editor has hidden pieces
   solid.npz     its surface as flightrock.Solid, once the page has read it
+  empty         only of a wall scouted with the drone (ScoutKeep.kt makes those folders): what was seen to be empty
   rock.json     {id, name, area, climbs, at, bytes, mpu: metres a unit, heading, place, images, hidden: [piece], label_bytes,
-                lines: [{name, climb, p}], sets: [{id, name, holds: [{id, p, role, r_m}]}]}, written last
+                lines: [{name, climb, p}], sets: [{id, name, holds: [{id, p, role, r_m}]}],
+                scouted: only of a scouted one, {low, cell, n: empty's grid, hfov: the live video's, measured}}, written last
 """
 from __future__ import annotations
 
@@ -98,7 +100,7 @@ def listed(root: Path) -> dict:
     for f in root.glob(f"*/{ROCK}") if root.is_dir() else []:
         try:
             r = json.loads(f.read_text())
-            out.append({**{k: r.get(k) for k in ("id", "name", "area", "at", "bytes", "climbs")}, "sized": bool(r.get("mpu")), "ready": (f.parent / "solid.npz").is_file(),
+            out.append({**{k: r.get(k) for k in ("id", "name", "area", "at", "bytes", "climbs")}, "sized": bool(r.get("mpu")), "scouted": bool(r.get("scouted")), "ready": (f.parent / "solid.npz").is_file(),
                         "lines": [{"name": x["name"], "asked": x.get("climb") in r["climbs"]} for x in r["lines"]], "sets": [{"id": s["id"], "name": s["name"], "holds": len(s["holds"])} for s in r["sets"]]})
         except (OSError, ValueError, KeyError):
             continue

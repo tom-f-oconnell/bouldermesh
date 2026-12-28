@@ -32,6 +32,7 @@ import sh.boulderme.core.fly.Nearer
 import sh.boulderme.core.fly.PhotoEyes
 import sh.boulderme.core.fly.Place
 import sh.boulderme.core.fly.Press
+import sh.boulderme.core.fly.ScoutFailed
 import sh.boulderme.core.fly.Seen
 import sh.boulderme.core.fly.SimPlace
 import sh.boulderme.core.fly.Telemetry
@@ -64,6 +65,13 @@ class MainActivity : Activity() {
     private lateinit var said: TextView
     private lateinit var practice: PracticeView
     private lateinit var practiceButton: Button
+    private lateinit var scoutButton: Button
+    private lateinit var scouting: Scouting
+    @Volatile private var recording: Scouting.Recording? = null
+    private var pictured = 0L                   // when the last picture of it was taken
+    private val picturing = AtomicBoolean(false)
+    private var toMake: String? = null          // a recording whose shape is to be made once the drone's down
+    @Volatile private var making: String? = null          // what's said of the one being made
     private var practising = false              // the simulator was on when last looked at
 
     private fun say(text: String) { ui.post { said.text = text } }
@@ -98,6 +106,7 @@ class MainActivity : Activity() {
         super.onCreate(saved)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         kept = Flights(this)
+        scouting = Scouting(this)
         LastSeen.open(this)
         video = TextureView(this)
         practice = PracticeView(this).apply { visibility = View.GONE }
@@ -105,6 +114,7 @@ class MainActivity : Activity() {
         status = over(12f)
         said = over(15f).apply { gravity = Gravity.CENTER_HORIZONTAL }
         practiceButton = button("Practice") { practise() }
+        scoutButton = button("Scout a wall") { scout() }
         val picture = object : FrameLayout(this) {      // always 16:9, as the drone's video is: vision reads the view back whole
             override fun onMeasure(w: Int, h: Int) {
                 val most = MeasureSpec.getSize(w); val high = MeasureSpec.getSize(h)
@@ -116,7 +126,7 @@ class MainActivity : Activity() {
         val stage = FrameLayout(this).apply {
             addView(picture, FrameLayout.LayoutParams(match, match, Gravity.CENTER))
             addView(practice, match, match)
-            addView(column(button("Flights") { pick() } to 1f, practiceButton to 1f, button("Distance from rock") { askDistance() } to 1f,
+            addView(column(button("Flights") { pick() } to 1f, scoutButton to 1f, practiceButton to 1f, button("Distance from rock") { askDistance() } to 1f,
                 button("Find the drone") { find() } to 1f, button("Fly for real…") { askReal() } to 1f),
                 FrameLayout.LayoutParams(dp(130), match).apply { topMargin = dp(56); bottomMargin = dp(4) })
             addView(status, FrameLayout.LayoutParams(match, wrap, Gravity.TOP))
@@ -201,9 +211,12 @@ class MainActivity : Activity() {
                 val c = l.last.command
                 append("\n${if (l.holding) "THE APP IS FLYING" else if (l.running) "you have the sticks" else "ended"}: forward %.1f right %.1f up %.1f m/s, turn %.0f deg/s, %d photos."
                     .format(c.forward, c.right, c.up, c.yawRate, l.shots))
-                append("\nPilot: ${l.last.says}")
+                if (recording == null) append("\nPilot: ${l.last.says}")
             }
+            making?.let { append("\n$it") }
         }
+        recording?.let { return record(it, d, t) }
+        toMake?.let { id -> if (d?.connected != true || t?.flying != true) { toMake = null; makeShape(id) } }
         val sim = d?.simulating == true && !d.real
         if (sim != practising) {
             practising = sim; practice.clear(); desk = null; loose = null
@@ -255,6 +268,7 @@ class MainActivity : Activity() {
     private fun practise() {
         val d = drone ?: return say("No drone: plug in the controller and turn the drone on.")
         if (!d.connected) return say("No drone: plug in the controller and turn the drone on.")
+        if (recording != null) return say("End scouting first.")
         if (d.real) return say("This session was confirmed as flying for real: close the app and open it again to practise.")
         if (d.simulating) return endPractice(d)
         if (flying(d)) return say("Land first: practice starts with the drone on the ground.")
@@ -361,6 +375,8 @@ class MainActivity : Activity() {
     /** The one green button: Start (after the checks), Go (once lined up), or Resume, whichever the pilot takes now. */
     private fun go() {
         val d = drone ?: return say("No drone.")
+        if (recording != null) return say("End scouting first: it's flown by hand.")
+        if (making != null) return say("Wait until the scouted wall's shape is made: the phone is busy with it.")
         if (plan == null) return say("Choose an approved flight first (under Flights).")
         d.mayNot()?.let { return say("Not flying: $it. Press Practice, or confirm flying for real.") }
         if (d.simulating && !flying(d)) return practiceTakeOff(3)
@@ -408,6 +424,93 @@ class MainActivity : Activity() {
                 say("Confirmed: flying for real, until the app is closed.")
             }
             .setNegativeButton("No", null).show()
+    }
+
+    // ---- scouting a wall with no mesh -----------------------------------------------------------------------------
+    private fun scout() {
+        if (recording != null) return endScouting("Recorded.")
+        if (making != null) return say("The last scouting's shape is still being made.")
+        if (loop?.holding == true) return say("Stop first: the app is flying the drone.")
+        val left = scouting.waiting()
+        if (left.isEmpty() || toMake != null) return askScout()
+        val (id, name) = left.first()
+        AlertDialog.Builder(this).setTitle("$name has no shape yet")
+            .setMessage("It was recorded, but its shape isn't made: that was stopped, or failed. Try it again, or scout anew.")
+            .setPositiveButton("Make its shape") { _, _ -> if (drone?.let { flying(it) } == true) { toMake = id; say("Its shape is made once the drone has landed.") } else makeShape(id) }
+            .setNeutralButton("Delete it") { _, _ -> scouting.delete(id); say("Deleted: $name.") }
+            .setNegativeButton("Scout anew") { _, _ -> askScout() }.show()
+    }
+
+    private fun askScout() {
+        val d = drone
+        val name = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setText("Scouted " + java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.getDefault()).format(java.util.Date())); setSelectAllOnFocus(true)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(48, 8, 48, 0)
+            addView(TextView(this@MainActivity).apply { textSize = 15f; text = "For a wall that has no mesh. You fly, the app only watches, and makes a rough shape of the wall to plan flights on.\n\n" +
+                "1. Take off with the controller, face the wall from 8 to 12 m back, and start recording.\n" +
+                "2. Tilt the camera down for a moment, so that the ground in front of the wall is seen, then level it.\n" +
+                "3. Fly slowly (1 m a second) straight up to the top, about 3 m to the side, down again, and so on, facing the wall all the while and with rock filling most of the picture. " +
+                "At each end, turn a little to look back along the wall.\n" +
+                "4. End scouting after 1 to 3 minutes, and land. The shape takes a few minutes, with no signal needed.\n\n" +
+                "Later flights go only where this one saw there was nothing in the way." })
+            addView(name)
+        }
+        AlertDialog.Builder(this).setTitle("Scout a wall").setView(ScrollView(this).apply { addView(box) }).setNegativeButton("Cancel", null)
+            .setPositiveButton("Start recording") { _, _ ->
+                if (d == null || !d.connected) return@setPositiveButton say("No drone: plug in the controller and turn the drone on.")
+                if (d.simulating) return@setPositiveButton say("End practice first: scouting needs the real wall in the picture.")
+                if (!video.isAvailable) return@setPositiveButton say("There's no video yet.")
+                if (loop?.holding == true || recording != null) return@setPositiveButton
+                val r = runCatching { scouting.Recording(name.text.toString().trim().ifEmpty { "A scouted wall" }.take(80)) }.getOrElse { return@setPositiveButton say("Recording can't start: ${it.message}") }
+                recording = r; pictured = 0
+                scoutButton.text = "End scouting"
+                Thread {        // the drone's words, ten times a second
+                    while (recording === r) { runCatching { d.telemetry(System.currentTimeMillis())?.let { r.heard(it) } }; Thread.sleep(100) }
+                    r.end()
+                }.apply { this.name = "scouting"; start() }
+            }.show()
+    }
+
+    /** While a scouting is recorded, five times a second: a picture of the video when it's time for one. */
+    private fun record(r: Scouting.Recording, d: Drone?, t: Telemetry?) {
+        val now = System.currentTimeMillis()
+        if (d?.connected != true) return endScouting("The drone is disconnected: scouting ended.")
+        if (now - r.from > Scouting.MOST_MS) return endScouting("That's ${Scouting.MOST_MS / 60_000} minutes, the most one scouting takes: it ended.")
+        val fast = t != null && kotlin.math.hypot(kotlin.math.hypot(t.vNorth, t.vEast), t.vUp) > 1.8
+        said.text = "RECORDING ${(now - r.from) / 1000} s, ${r.pictures} pictures. " + if (fast) "SLOWER: about 1 m a second." else "Up and down the wall, 3 m apart, facing it."
+        if (!video.isAvailable || t == null || t.videoAgeMs > 500 || now - pictured < Scouting.EVERY_MS || !picturing.compareAndSet(false, true)) return
+        val bitmap = video.getBitmap(Scouting.WIDE, Scouting.HIGH) ?: return picturing.set(false)
+        pictured = now
+        looking.execute {
+            try { r.saw(now, bitmap) } catch (e: Exception) { ui.post { if (recording === r) endScouting("Recording failed (${e.message}).") } } finally { bitmap.recycle(); picturing.set(false) }
+        }
+    }
+
+    private fun endScouting(why: String) {
+        val r = recording ?: return
+        recording = null
+        scoutButton.text = "Scout a wall"
+        toMake = r.id
+        say("$why Its shape is made once the drone has landed: leave the app open.")
+    }
+
+    private fun makeShape(id: String) {
+        making = "Making the wall's shape…"
+        say("Making the scouted wall's shape: a few minutes. Leave the app open.")
+        Thread {
+            Thread.sleep(500)       // for the last words and picture to be written
+            val end = try {
+                scouting.make(id) { share -> making = "Making the wall's shape: ${(share * 100).toInt()}%" }
+                "The wall's shape is ready: Flights, then Plan flights, has it under New flight from a climb's mesh."
+            } catch (e: ScoutFailed) { "No shape could be made. ${e.message}" } catch (e: Throwable) {
+                android.util.Log.e("flyer", "the shape failed", e); "The shape couldn't be made ($e). Scout a wall tries it again."
+            }
+            making = null
+            say(end)
+        }.apply { name = "shape"; start() }
     }
 
     // ---- how near the rock ----------------------------------------------------------------------------------------
@@ -549,7 +652,11 @@ class MainActivity : Activity() {
         } catch (e: Exception) { say("That plan can't be flown: ${e.message}") }
     }
 
-    override fun onPause() { super.onPause(); stop("Stopped: the app was left.") }
+    override fun onPause() {
+        super.onPause()
+        stop("Stopped: the app was left.")
+        endScouting("The app was left: scouting ended.")
+    }
     override fun onDestroy() { super.onDestroy(); drone?.hideVideo(); looking.shutdown() }
 
     private companion object { const val PLAN = 2 }
