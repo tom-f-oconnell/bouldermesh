@@ -13,15 +13,8 @@ tap() {     # tap <a button's text>
     [ -n "$at" ] || { echo "no \"$1\" on the screen"; return 1; }
     set -- $at; adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))
 }
-play_restarts() {       # play_restarts <when>: Google Play services restart to update whenever they like, and the app must live through it
-    local was play; was=$(adb shell pidof $ID); play=$(adb shell pidof com.google.android.gms.persistent)
-    adb shell dumpsys activity provider com.google.android.gms/.fonts.provider.FontsProvider | grep -E "$ID" | head -5
-    [ -n "$play" ] || { echo "::warning::no Play services running to restart $1"; return; }
-    adb shell su 0 kill -9 $play; sleep 4
-    [ "$(adb shell pidof com.google.android.gms.persistent)" != "$play" ] || { echo "::warning::Play services couldn't be stopped $1"; return; }
-    [ -n "$was" ] && [ "$(adb shell pidof $ID)" = "$was" ] || end 1 "the app died with Play services $1"
-    echo "lived through Play services restarting $1"
-}
+flying() { adb shell pidof $ID; }                # the process that flies the drone, and the planner's
+planner() { adb shell pidof $ID:planner; }
 end() {
     adb logcat -d > "$OUT/logcat.txt"
     [ "$1" = 0 ] || { echo "::error::$2"; picture failed; grep -E "AndroidRuntime: |python|chromium|planner|F DEBUG|F libc|lmkd|lowmemorykiller|has died|Killing|$ID" "$OUT/logcat.txt" | grep -vE "avc: |AppsFilter" | cut -c1-300 | tail -90; }
@@ -33,13 +26,25 @@ adb shell settings put secure immersive_mode_confirmations confirmed     # else 
 adb shell am start -W -n $ID/.MainActivity; sleep 4; picture 1-open
 for i in $(seq 10); do tap "Flights" && break; tap "Wait"; sleep 3; done     # an emulator just started is slow, and may say its launcher is too
 [ "$i" -lt 10 ] || end 1 "the app didn't open"
-play_restarts "at the first screen"
-for j in $(seq 10); do sleep 2; tap "(Plan flights|PLAN FLIGHTS)" && break; tap "Wait"; done
-[ "$j" -lt 10 ] || end 1 "the flights didn't show"
-sleep 15; picture 2-planner
-pid=$(adb shell pidof $ID); [ -n "$pid" ] || end 1 "the app died opening the planner"
-play_restarts "in the planner"
-adb forward tcp:9222 "localabstract:webview_devtools_remote_$pid"
+open_planner() {
+    for j in $(seq 10); do sleep 2; tap "(Plan flights|PLAN FLIGHTS)" && break; tap "Wait" || tap "Flights"; done
+    [ "$j" -lt 10 ] || { screen | grep -oE 'text="[^"]+"' | head -30; end 1 "the flights didn't show"; }
+    sleep 15; [ -n "$(planner)" ] || end 1 "the app died opening the planner"
+}
+open_planner
+# Google Play services restart to update whenever they like, and Android then kills whoever has fonts of theirs, as a web
+# view has: the planner may go with them, the flying mustn't
+was=$(flying); play=$(adb shell pidof com.google.android.gms.persistent); had=$(planner)
+if [ -n "$play" ]; then
+    adb shell su 0 kill -9 $play; sleep 5
+    [ -n "$was" ] && [ "$(flying)" = "$was" ] || end 1 "the flying died with Play services"
+    echo "Play services restarted: the flying lived on, the planner $([ "$(planner)" = "$had" ] && echo did too || echo "didn't")"
+else echo "::warning::no Play services running to restart"; fi
+# and off for the rest, as a new emulator's restart about a minute in, on whichever step that is
+adb shell pm disable-user --user 0 com.google.android.gms; sleep 3
+if [ -z "$(planner)" ] || [ "$(planner)" != "$had" ]; then tap "Flights"; open_planner; fi
+picture 2-planner
+adb forward tcp:9222 "localabstract:webview_devtools_remote_$(planner)"
 node "$HERE/flyer-planner.mjs" "$OUT" || end 1 "the planner's page failed"
 sleep 5; picture 5-chosen
 screen | grep -qE "Chosen: |Getting the mesh ready|Ready: " || end 1 "the app didn't take the flight chosen"
@@ -53,6 +58,6 @@ adb shell cmd connectivity airplane-mode enable; adb shell am force-stop $ID; ad
 tap "Flights"; sleep 1; picture 6-flights
 screen | grep -q "Fly: " || end 1 "the approved flight wasn't kept"
 tap "(Plan flights|PLAN FLIGHTS)"; sleep 10; picture 7-offline
-[ -n "$(adb shell pidof $ID)" ] || end 1 "the app died offline"
+[ -n "$(planner)" ] || end 1 "the app died offline"
 echo "planned, approved, chosen and kept, in the app"
 end 0

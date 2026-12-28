@@ -29,7 +29,8 @@ class PhotoProvider : FileProvider()
 
 /**
  * The planner's page (planner.py, on this phone): flights are made from a photo taken now or already on the phone, drawn
- * on and approved here. It ends with the id of the flight chosen to fly (FLIGHT), if one was.
+ * on and approved here. It ends with the id of the flight chosen to fly (FLIGHT), if one was. It's in a process of its own
+ * (the manifest says why), so what it leaves for flying is in files alone.
  */
 class PlannerActivity : Activity() {
     private lateinit var web: WebView
@@ -39,6 +40,7 @@ class PlannerActivity : Activity() {
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         val wait = TextView(this).apply { text = "Opening the planner…"; textSize = 18f; gravity = Gravity.CENTER }
+        if (Build.VERSION.SDK_INT >= 28 && !named) { WebView.setDataDirectorySuffix("planner"); named = true }      // two processes can't share a web view's data
         if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)     // ci/flyer-planner.mjs drives the page through it
         web = WebView(this)
         setContentView(FrameLayout(this).apply {
@@ -144,6 +146,7 @@ class PlannerActivity : Activity() {
     companion object {
         const val FLIGHT = "flight"
         private const val PHOTO = 1
+        private var named = false       // once a process
         private val KEPT = listOf(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, ExifInterface.TAG_GPS_LATITUDE, ExifInterface.TAG_GPS_LATITUDE_REF,
             ExifInterface.TAG_GPS_LONGITUDE, ExifInterface.TAG_GPS_LONGITUDE_REF, ExifInterface.TAG_GPS_IMG_DIRECTION,
             ExifInterface.TAG_GPS_IMG_DIRECTION_REF, ExifInterface.TAG_DATETIME_ORIGINAL)

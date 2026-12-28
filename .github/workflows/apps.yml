@@ -217,6 +217,7 @@ jobs:
   # the planner as it is in the app (Python, its page in a web view, a plan chosen to fly), in an emulator: no key, no drone
   flyer-planner:
     if: inputs.only != 'ios'
+    continue-on-error: ${{ github.ref != 'refs/heads/main' }}       # tried over and over on a branch: no email for each time
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

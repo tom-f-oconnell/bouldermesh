@@ -41,7 +41,7 @@ object Crash {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         return runCatching {
             c.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(null, 0, 10)
-                .firstOrNull { it.reason in listOf(ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_ANR) }
+                .firstOrNull { it.processName == c.packageName && it.reason in listOf(ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_ANR) }
         }.getOrNull()
     }
 
