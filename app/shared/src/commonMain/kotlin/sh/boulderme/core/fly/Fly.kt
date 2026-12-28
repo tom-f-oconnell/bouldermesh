@@ -86,7 +86,18 @@ data class FlightPlan(
     val batteries: List<Battery> = emptyList(),
     val waypoints: List<Waypoint> = emptyList(),
     val follow: Follow? = null,
+    val views: List<View> = emptyList(),
 ) {
+    /** For a flight planned on a mesh: a picture of the mesh from near the flight's places (EyesMesh.kt). Its files are beside the plan: a JPEG, and
+     *  how far ahead the rock is in a picture dw x dh, two bytes each (millimetres, the low byte first; 0: none). */
+    @Serializable
+    data class View(
+        val picture: String, val far: String, val w: Int, val h: Int, val dw: Int, val dh: Int, val hfov: Double,
+        val x: Double, val y: Double, val z: Double, val turn: Double = 0.0, val tilt: Double = 0.0,
+    ) {
+        val place: Place get() = Place(x, y, z, turn, tilt)
+    }
+
     /** The drone's camera: 35 mm-equivalent focal length and the still's pixels. */
     @Serializable
     data class Camera(val f35: Double = 24.0, val width: Int = 4000, val height: Int = 3000)

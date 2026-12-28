@@ -109,6 +109,8 @@ object EyesPose {
     /** How far, in pixels of a frame 640 wide, a match may be from where the place found puts it. */
     const val INLIER_PX = 2.5
     private const val ROUNDS = 400
+    /** How far the gimbal's tilt and level are off, degrees: about this. */
+    const val LEVEL_SD = 1.0
 
     /** Only the features of `f` for which `keep` is true. */
     fun only(f: Sift, keep: (Int) -> Boolean): Sift {
@@ -241,26 +243,36 @@ object EyesPose {
         return EyesCamera(at, right, down, ahead)
     }
 
+    /** refine(), for places on the wall's plane. */
+    private fun refine(start: EyesCamera, plane: EyesPlane, ix: List<Int>, s: DoubleArray, h: DoubleArray, x: DoubleArray, y: DoubleArray, f: Double) =
+        refine(start, ix, { plane.at(s[it], h[it]) }, x, y, f)
+
     /**
-     * The camera moved and turned to fit the matches best, and how far off its place is likely to be, in metres,
+     * The camera moved and turned to fit the matches `ix` best, and how far off its place is likely to be, in metres,
      * for each pixel the matches are off by (from how well they pin it down).
+     *
+     * @param at where each match is. tilt: the gimbal's, degrees, which the picture's own tilt, and no roll, are held to
+     *   within about LEVEL_SD degrees; null: only the matches count.
      */
-    private fun refine(start: EyesCamera, plane: EyesPlane, ix: List<Int>, s: DoubleArray, h: DoubleArray, x: DoubleArray, y: DoubleArray, f: Double): Pair<EyesCamera, Double>? {
+    internal fun refine(start: EyesCamera, ix: List<Int>, at: (Int) -> Vec3, x: DoubleArray, y: DoubleArray, f: Double, tilt: Double? = null): Pair<EyesCamera, Double>? {
         var cam = start
         var spread = 0.0
-        val res = DoubleArray(ix.size * 2)
+        val places = ix.map(at)
+        val res = DoubleArray(ix.size * 2 + 2)
+        val held = if (tilt == null) 0.0 else 1 / LEVEL_SD
         fun residuals(c: EyesCamera, out: DoubleArray): Boolean {
             for ((n, i) in ix.withIndex()) {
-                val p = c.see(plane.at(s[i], h[i]))
+                val p = c.see(places[n])
                 if (p.z <= 1e-6) return false
                 out[2 * n] = (p.x / p.z - x[i]) * f; out[2 * n + 1] = (p.y / p.z - y[i]) * f
             }
+            out[2 * ix.size] = (c.tilt - (tilt ?: 0.0)) * held; out[2 * ix.size + 1] = c.roll * held
             return true
         }
         fun moved(c: EyesCamera, d: DoubleArray) = c.turned(Vec3(d[0], d[1], d[2]), Vec3(d[3], d[4], d[5]))
         for (pass in 0 until 4) {
             if (!residuals(cam, res)) return null
-            val jac = Array(6) { DoubleArray(ix.size * 2) }
+            val jac = Array(6) { DoubleArray(res.size) }
             val d = DoubleArray(6)
             for (k in 0 until 6) {
                 val eps = if (k < 3) 1e-6 else 1e-5

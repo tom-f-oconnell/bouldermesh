@@ -1,5 +1,5 @@
 // Plans a flight through the page in the drone app's web view, over its devtools (adb forward tcp:9222 …), as someone
-// would: a photo, a line, how far away it was, Approve, Choose it to fly. node flyer-planner.mjs <folder for pictures>
+// would: a photo, a line, how far away it was, Approve; then a climb's mesh, Approve, Choose it to fly. node flyer-planner.mjs <folder for pictures>
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 const OUT = process.argv[2], wait = ms => new Promise(r => setTimeout(r, ms));
@@ -39,6 +39,26 @@ await run('scrollTo(0, 0)'); await wait(500); picture('3-drawn');
 await run(`document.querySelector('#f-approve').click(); for (const c of document.querySelectorAll('#dlg .chk')) c.click(); document.querySelector('#dlg-yes').click();`);
 await until(`document.querySelector('#f-fly')`, 'the approval');
 await run(`document.querySelector('#approval').scrollIntoView()`); await wait(500); picture('4-approved');
+// one planned on a climb's mesh, downloaded from boulderme.sh: drawn in this web view, and chosen in place of the photo's
+await run(`location.href = '/flights'`).catch(() => {});
+await until(`document.querySelector('#rocks') && !/Loading/.test(document.querySelector('#rocks').textContent)`, 'the meshes kept');
+await run(`document.querySelector('#find-q').value = "Johnny Can't Lead"; document.querySelector('#find button').click();`);
+await until(`document.querySelector('#hits button') || document.querySelector('#findmsg.bad')`, 'the climb to be found');
+if (await run(`return !!document.querySelector('#findmsg.bad')`)) {
+  console.log('::warning::boulderme.sh can\'t be reached from here, so no flight on a mesh was tried: ' + await run(`return document.querySelector('#findmsg').textContent`));
+  await run(`location.href = [...document.querySelectorAll('.flight a.n')][0].href`).catch(() => {});
+  await until(`document.querySelector('#f-fly')`, 'the photo\'s flight again');
+} else {
+  await run(`document.querySelector('#hits button').click()`);
+  await timed('a mesh downloaded and read', () => until(`document.querySelector('[data-new]') || document.querySelector('#rocks .bad')`, 'the mesh', 240000));
+  await run(`document.querySelector('[data-new]').click(); document.querySelector('#on-rock').scrollIntoView();`); await wait(500); picture('4b-mesh');
+  await run(`document.querySelector('#on-rock button.main').click()`);
+  await timed('a flight made on it', () => until(`document.querySelector('#plansec') || document.querySelector('#rockmsg.bad')`, 'the flight on the mesh', 120000));
+  await until(`!document.querySelector('#f-approve').disabled`, 'a plan on the mesh that can be approved');
+  await wait(1000); picture('4c-on-mesh');
+  await run(`document.querySelector('#f-approve').click(); for (const c of document.querySelectorAll('#dlg .chk')) c.click(); document.querySelector('#dlg-yes').click();`);
+  await timed('its pictures drawn and approved', () => until(`document.querySelector('#f-fly')`, 'the approval of the flight on the mesh', 240000));
+}
 run(`document.querySelector('#f-fly').click()`).catch(() => {});       // the page goes with it
 await wait(1000);
 process.exit(0);

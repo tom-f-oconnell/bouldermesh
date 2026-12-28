@@ -30,7 +30,12 @@ pid=$(adb shell pidof $ID); [ -n "$pid" ] || end 1 "the app died opening the pla
 adb forward tcp:9222 "localabstract:webview_devtools_remote_$pid"
 node "$HERE/flyer-planner.mjs" "$OUT" || end 1 "the planner's page failed"
 sleep 5; picture 5-chosen
-screen | grep -q "Chosen: " || end 1 "the app didn't take the flight chosen"
+screen | grep -qE "Chosen: |Getting the mesh ready|Ready: " || end 1 "the app didn't take the flight chosen"
+if screen | grep -qE "Getting the mesh ready|Ready: "; then      # planned on a mesh: its pictures are read for the drone to be placed by
+    for i in $(seq 40); do screen | grep -q "Ready: " && break; sleep 3; done
+    picture 5b-ready
+    screen | grep -q "Ready: " || end 1 "the mesh's pictures weren't made ready"
+fi
 # with no signal, and the app started afresh: the approved flight is still there to fly
 adb shell cmd connectivity airplane-mode enable; adb shell am force-stop $ID; adb shell am start -W -n $ID/.MainActivity; sleep 4; picture 6-again
 tap "Flights"; sleep 1; picture 6-flights

@@ -24,6 +24,13 @@ With no key the build still works, and the app opens to say this (planning fligh
 `backend/flightplan.py` and its neighbours, copied in by the build (`copyPlanner`). Building needs a Python 3.10 on the
 computer. `python3 app/flyer/src/main/python/planner.py` serves the same page on a computer, to try a change.
 
+**On a climb's mesh:** the planner finds climbs on boulderme.sh by name and keeps their meshes on the phone (`rocks.py`; the
+site's middle-sized copy, 2 to 11 MB for those tried), with their lines, beta sets' holds and real size. That needs signal, and
+planning, approving and flying then need none. Every place, and the way between, is kept as far from the mesh itself as the
+plan says (`backend/flightrock.py`). Approving draws pictures of the mesh (`assets/planner/rock.js`, in the web view) that the
+drone's video is matched to in flight (`EyesMesh.kt`), so such a plan's distances are only changed in the planner.
+`python3 tests/test_flightrock.py` tests it without the site.
+
 ## Flying
 
 The screen is held sideways, either way up, like DJI's own app. **Flights** has the approved flights and the planner.

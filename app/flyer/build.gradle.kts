@@ -24,12 +24,12 @@ val signingPassword = System.getenv("BM_SIGNING_PASSWORD")?.takeIf { it.isNotBla
 // The flight planner is the site's own Python (planner.py says how it's run here): these of backend/'s modules, copied in
 // as it's built, so there's one of each. tests/test_flights.py tries it with these alone.
 val plannerModules = listOf("flights", "flightplan", "flightgeom", "flightholds", "flightscenery", "flightaround", "flightfollow",
-    "topoline", "heading", "orientation", "phonedata", "declination")
+    "flightrock", "flightmesh", "topoline", "heading", "orientation", "phonedata", "declination")
 val planner = layout.buildDirectory.dir("planner")
 val copyPlanner by tasks.registering(Sync::class) {
     into(planner)
     from(rootProject.file("../backend")) { include(plannerModules.map { "$it.py" }); into("python") }
-    from(rootProject.file("../frontend/units.js")) { into("assets/planner") }
+    from(rootProject.file("../frontend/units.js"), rootProject.file("../backend/vendor/meshoptimizer/meshopt_decoder.mjs")) { into("assets/planner") }
 }
 tasks.configureEach {       // whatever reads the app's assets or its Python
     if (name != "copyPlanner" && (name.endsWith("Assets") || "Python" in name || "lint" in name.lowercase())) dependsOn(copyPlanner)
@@ -38,7 +38,7 @@ tasks.configureEach {       // whatever reads the app's assets or its Python
 chaquopy {
     defaultConfig {
         version = "3.10"        // the newest but one for 32-bit phones; building needs a Python 3.10 on the computer too
-        pip { install("numpy"); install("Pillow") }
+        pip { install("numpy"); install("Pillow"); install("certifi") }
     }
     sourceSets { getByName("main") { srcDir(planner.map { it.dir("python") }) } }
 }

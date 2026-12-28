@@ -81,7 +81,7 @@ NUMBERS = {
 FOLLOW = {"turn": (30.0, -80.0, 80.0), "up": (10.0, -15.0, 60.0), "away_m": (6.0, 4.0, 40.0)}
 CHOICES = {"drone": ("mini2", tuple(fg.DRONES)), "line_views": ("few", ("few", "more", "most")), "face_views": (1, (1, 3))}
 CAMERA = {"hfov": (66.0, 5.0, 130.0), "pitch": (0.0, -60.0, 60.0), "roll": (0.0, -45.0, 45.0), "turn": (0.0, -70.0, 70.0),
-          "lean": (0.0, -60.0, 45.0), "eye_m": (fg.EYE_M, -30.0, 100.0)}
+          "lean": (0.0, -60.0, 45.0), "eye_m": (fg.EYE_M, -30.0, 200.0)}
 FACE_TURNS = {1: (0.0,), 3: (0.0, -25.0, 25.0)}
 # from its right by the first, from above by the second (degrees): a gimbal looks up 20 at most
 LINE_VIEWS = {
@@ -704,11 +704,13 @@ def _rounded(v, places: int = 3):
     return [_rounded(x, places) for x in v] if isinstance(v, (list, tuple)) else v
 
 
-def plan(doc: dict, aspect: float, photo: str) -> dict:
+def plan(doc: dict, aspect: float, photo: str, mesh: tuple | None = None) -> dict:
     """The plan a document (clean()'s) gives.
 
     Args:
         aspect: the photo's width over its height. photo: its hash.
+        mesh: for a flight planned on a mesh, its flightrock.Solid and where the flight is in it (flightrock.document()'s):
+            every place, and the way between, is kept clear_m from the mesh itself, not only from a flat wall.
 
     Returns:
         {key, problems, warnings, passes, wall, limits, flights, stats, start, photographer, follow}: problems each stop
@@ -734,6 +736,20 @@ def plan(doc: dict, aspect: float, photo: str) -> dict:
             face.only_outline()
         passes, box, round_ = _passes(doc, face, wall, drone, st, lines, holds, warnings)
         follow = _following(doc, face, wall, drone, st, warnings, round_)
+        placed = None
+        if mesh:
+            import flightrock
+            placed = flightrock.Placed(*mesh, wall)
+            placed.round = round_
+            moved, dropped = placed.back_off(passes, drone, st)
+            passes = [p for p in passes if p["shots"]]
+            if moved:
+                warnings.append(f"{moved:,} of its places were nearer the rock or the ground, as the mesh has them, than {st['clear_m']:g} m: they're moved off it.")
+            if dropped:
+                warnings.append(f"{dropped:,} photos have no place clear of the rock or the ground to be taken from: they're left out.")
+            if follow and any(placed.off(_at(p)) < st["clear_m"] - 0.02 for p in follow.get("rail") or []):
+                raise ValueError(f"following the climber as asked would take the drone within {st['clear_m']:g} m of the rock or the ground, as the mesh has "
+                                 "them: follow from further away, or higher")
     except ValueError as e:
         problems.append(str(e)[:1].upper() + str(e)[1:] + ".")
         return out
@@ -754,8 +770,15 @@ def plan(doc: dict, aspect: float, photo: str) -> dict:
     start = {"x": 0.0, "y": ahead + max(0.0, z * fg.tan(wall.lean)), "z": z, "turn": 0.0, "tilt": 0.0}
     while wall.off(_at(start)) < least or round_ and round_.off(_at(start)) < least:       # off a wall that overhangs, or a boulder that stands out
         start["y"] += 0.25
-    flights, length, flown, stuck = batteries(shots, start, drone, st, round_)
-    if stuck:
+    if placed:
+        start = placed.start(start, box, shots, drone, st)
+        if placed.off(_at(start)) < st["clear_m"]:
+            problems.append(f"No place to start from is {st['clear_m']:g} m clear of the rock and the ground.")
+    flights, length, flown, stuck = batteries(shots, start, drone, st, placed or round_)
+    if stuck and placed:
+        problems.append(f"{stuck} of the ways between its places pass within {st['clear_m']:g} m of the rock or the ground, and no way round was found: cover less "
+                        "of it, or from further away.")
+    elif stuck:
         problems.append("The straight way between some of its places passes too near the boulder, and no way round was found: check the boulder's "
                         "footprint and how near the rock it may go.")
     if len(flown) > len(shots):       # places to go by round a boulder: each with the pass of the shot it's on the way to or from
@@ -766,16 +789,20 @@ def plan(doc: dict, aspect: float, photo: str) -> dict:
         for i, q in flown:
             owner[i]["shots"].append(q)
         shots = [q for _, q in flown]
+    if placed and shots:        # as the mesh has it, not the flat wall
+        near = placed.nearest([_at(q) for q in shots])
     if len(shots) and st["battery_min"] > 0.7 * drone["minutes"]:
         warnings.append(f"{st['battery_min']:.0f} minutes a battery is most of the {drone['minutes']:.0f} the {drone['name']} has in still air: leave more to come back on.")
     longest = max((f["minutes"] for f in flights), default=0)
     if longest > st["battery_min"] + 0.01:
         problems.append("Even one photo there and back takes more than a battery: check the wall's size.")
     past = {q.get("beyond") for q in shots} - {None}
+    if placed:
+        past = set()        # the mesh goes on past its picture, and every place was checked against it
     if "up" in past and doc["top"]["kind"] == "rock":
         warnings.append(f"The rock goes on above the photo, so columns carry on up to {st['high_m']:.0f} m. Those photos are only to be taken while the drone still "
                         "sees rock. If you know about how high it is, set a height: the count and the time will be nearer the truth.")
-    followed = [w for w in ("left", "right") if w in past and doc[w]["kind"] == "rock"]
+    followed = [w for w in ("left", "right") if w in past and doc[w]["kind"] == "rock" and not placed]
     if followed:
         warnings.append(f"The rock is followed on to the {' and to the '.join(followed)}, up to {st['side_m']:.0f} m past {'the outline' if doc['outline'] else 'the photo'}. "
                         "Those photos are only to be taken while the drone still sees rock: once it doesn't, the rest that way are left out. If you know "
@@ -787,7 +814,7 @@ def plan(doc: dict, aspect: float, photo: str) -> dict:
                         "for it: look before flying it.")
     if st["clear_m"] < NEAR_M and (shots or follow):
         warnings.append(f"This lets the drone come within {st['clear_m']:g} m of the rock"
-                        + (f" (the nearest it's planned to is {near - st['relief_m']:.1f} m)" if near is not None else "")
+                        + (f" (the nearest it's planned to is {near - (0 if placed else st['relief_m']):.1f} m)" if near is not None else "")
                         + f". The {drone['name']} senses nothing ahead of it and its GPS is out by a metre or more, so nearer than {NEAR_M:g} m is only "
                           "for flying with the app's vision holding the distance and a hand on the sticks.")
     if not drone["obstacle_sensing"]:
@@ -805,7 +832,7 @@ def plan(doc: dict, aspect: float, photo: str) -> dict:
     seen = [q for p in passes if p["kind"] != "scenery" for q in p["shots"] if not q.get("via")]
     out["stats"] = {"shots": len(shots), "minutes": sum(f["minutes"] for f in flights), "batteries": len(flights), "length_m": length if shots else 0.0,
                     "highest_m": max((q["z"] for q in shots), default=None), "lowest_m": min((q["z"] for q in shots), default=None),
-                    "nearest_m": near - st["relief_m"] if near is not None else None,
+                    "nearest_m": near - (0 if placed else st["relief_m"]) if near is not None else None,
                     "face_mm": mm(st["face_away_m"]) if kinds & {"face", "around"} else None, "line_mm": mm(st["line_away_m"]) if "line" in kinds else None,
                     "hold_mm": max((p["mm_px"] for p in passes if p["kind"] == "hold"), default=None),
                     "covered": covered(face, wall, seen, drone) if kinds & {"face", "around"} else None,

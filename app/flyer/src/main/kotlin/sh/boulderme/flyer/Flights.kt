@@ -1,15 +1,19 @@
 package sh.boulderme.flyer
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import sh.boulderme.core.fly.EyesPicture
 import sh.boulderme.core.fly.FlightPlan
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
  * The flights planned on this phone. The planner (planner.py, opened by PlannerActivity) keeps each in a folder of its
- * own, and in it a plan.json only while the flight is approved as it is now: that file and photo.jpg are all that
- * flying needs, so nothing here starts Python but opening the planner does.
+ * own, and in it a plan.json only while the flight is approved as it is now: that file and photo.jpg (and views/, for a
+ * flight planned on a mesh) are all that flying needs, so nothing here starts Python but opening the planner does.
  */
 class Flights(private val context: Context) {
     private val prefs = context.getSharedPreferences("flyer", Context.MODE_PRIVATE)
@@ -26,6 +30,17 @@ class Flights(private val context: Context) {
     fun plan(id: String): FlightPlan = FlightPlan.parse(file(id, "plan.json").readText())
     fun photo(id: String): ByteArray = file(id, "photo.jpg").readBytes()
 
+    /** A view of the mesh a flight was planned on, for the drone to be placed by. */
+    fun view(id: String, v: FlightPlan.View): EyesPicture {
+        fun one(path: String) = file(id, path).also { require(".." !in path) { "not a flight's file" } }.readBytes()
+        val jpeg = one(v.picture)
+        val bmp = requireNotNull(BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)) { "a picture of the mesh can't be read" }
+        val grey = Wiring.grey(bmp)
+        val far = ShortArray(v.dw * v.dh)
+        ByteBuffer.wrap(one(v.far)).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(far)
+        return EyesPicture(v.place, v.hfov, v.w, v.h, grey, far, v.dw, v.dh, v.picture)
+    }
+
     /** The distances set while flying a plan, if any: for the plan as approved then (its key), not a later one. */
     fun distance(p: FlightPlan): Pair<Double, Double>? = prefs.getString("distance-${p.flight}", null)?.split(' ')
         ?.takeIf { it.size == 3 && it[0] == p.key }?.let { (_, c, r) -> (c.toDoubleOrNull() ?: return null) to (r.toDoubleOrNull() ?: return null) }
@@ -38,7 +53,7 @@ class Flights(private val context: Context) {
         address ?: run {
             if (!Python.isStarted()) Python.start(AndroidPlatform(context.applicationContext))
             fun asset(name: String) = context.assets.open("planner/$name").use { it.readBytes().decodeToString() }
-            Python.getInstance().getModule("planner").callAttr("start", root.path, asset("flight.html"), asset("units.js")).toString()
+            Python.getInstance().getModule("planner").callAttr("start", root.path, asset("flight.html"), asset("units.js"), 0, asset("rock.js"), asset("meshopt_decoder.mjs")).toString()
         }.also { address = it }
     }
 

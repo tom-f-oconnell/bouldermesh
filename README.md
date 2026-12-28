@@ -3252,6 +3252,7 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/flightfollow.py        where the drone keeps to while following a climber
     backend/flightmesh.py          starting a flight from a mesh's own photo (not used yet: the app's planner has no meshes)
     backend/flights.py             flights kept, and their approval, by the flying app's planner (app/flyer's planner.py; its page is flight.html there)
+    backend/flightrock.py          a flight planned on a mesh kept on the phone: where it's drawn from to plan on, places and ways kept clear of it
     backend/topoline.py            the wall's outline (not used yet: it needs a model the app hasn't) and lines drawn on it, found in a photo
     backend/vendor/lightglue/      ALIKED and LightGlue (Apache 2.0, BSD 3-Clause), which joinmodels.py matches with
     backend/devintake.py           meshes made outside the queue, taken in as a project's; deploy/intake.py sends one
@@ -3537,6 +3538,7 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
     python3 tests/test_flightaround.py  # offline: the way round made-up boulders, and between its photos, clear of them; every side seen
     python3 tests/test_flightfollow.py  # offline: following a climber: never too near them or the rock, no jumps
     python3 tests/test_flightmesh.py  # offline: a flight started from a made-up mesh's photo, whichever way up it's stored
+    python3 tests/test_flightrock.py  # offline: flights on a made-up mesh: every place and way clear of it; the app's downloads from a made-up site, then no signal
     python3 tests/test_topoline.py    # offline: lines drawn on made-up photos found and traced, the wall's outline
     python3 tests/test_replica_server.py  # offline: a climb set in a fixture gym by the server, asked for and read as its page does; holds described by hand; some holds; sharing
     python3 tests/test_tnuts.py       # offline: T-nuts and a hold's bolt hole found in made-up photos of a wall

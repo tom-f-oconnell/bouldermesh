@@ -93,9 +93,15 @@
 <div id="msg" class="bar" role="status" hidden></div>
 
 <main id="list" hidden>
-  <p>Plan a drone flight from one photo of a rock face: mark what to cover, check the plan, and approve it. It all stays on
-    this phone and needs no signal. Nothing flies from this page.</p>
+  <p>Plan a drone flight from a climb's mesh or one photo of a rock face: mark what to cover, check the plan, and approve it. Your flights stay on
+    this phone, and planning needs no signal. Nothing flies from this page.</p>
   <div class="card"><h2>Your flights</h2><div id="flights" class="mute">Loading…</div></div>
+  <div class="card" id="onrock"><h2>New flight from a climb's mesh</h2>
+    <p class="mute">Climbs with a mesh on boulderme.sh can be planned on it: its lines, holds and size are filled in, and every place the drone goes is
+      checked against the rock's real shape. Download them while there's signal: planning and flying then need none.</p>
+    <form id="find" class="row"><input type="text" id="find-q" aria-label="A climb's name" placeholder="A climb's name" maxlength="80"><button>Find</button></form>
+    <div id="findmsg" role="status" class="mute"></div><div id="hits"></div>
+    <h3>On this phone</h3><div id="rocks" class="mute">Loading…</div></div>
   <div class="card"><h2>New flight from a photo</h2>
     <div id="drop"><label>Take or choose a photo of the wall <input type="file" id="file" accept="image/*"></label></div>
     <div id="upmsg" role="status" class="mute"></div></div>
@@ -170,9 +176,135 @@ async function listPage() {
   for (const n of ['dragleave', 'drop']) drop.addEventListener(n, ev => { ev.preventDefault(); drop.classList.remove('over'); });
   drop.addEventListener('drop', ev => upload(ev.dataTransfer.files[0]));
   addEventListener('paste', ev => { const f = [...(ev.clipboardData?.files || [])].find(x => x.type.startsWith('image/')); if (f) { ev.preventDefault(); upload(f); } });
+  rockList();
   try { flights = (await api('/api/flights')).flights || []; draw(); }
   catch (e) { box.className = 'bad'; box.textContent = e.message; }
 
+}
+/* meshes from boulderme.sh, kept on this phone (rocks.py), and new flights on them */
+// what a mesh's page of parts is packed as for planner.py: each part after its length, four bytes, the low one first
+const pack = parts => new Blob(parts.flatMap(p => { const n = new DataView(new ArrayBuffer(4)); n.setUint32(0, p.size ?? p.byteLength, true); return [n.buffer, p]; }));
+async function send(u, body) {
+  const r = await fetch(u, { method: 'POST', body }), j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText || 'It failed');
+  return j;
+}
+const FAR_M = 65;            // the furthest a picture of distances tells, in metres: two bytes of millimetres
+// a kept mesh read for drawing: {rock, shapes, look()}; close() it, as a phone has few of what it draws with
+async function openRock(id) {
+  const { read, Look } = await import('/static/rock.js');
+  const rock = await api('/api/rocks/' + id), got = async n => { const r = await fetch(`/api/rocks/${id}/${n}`); if (!r.ok) throw new Error('part of this mesh is missing: download it again'); return r; };
+  const glb = await (await got('mesh.glb')).arrayBuffer();
+  const labels = rock.hidden.length ? new (rock.label_bytes === 1 ? Uint8Array : rock.label_bytes === 4 ? Uint32Array : Uint16Array)(await (await got('labels')).arrayBuffer()) : null;
+  const shapes = await read(glb, labels, new Set(rock.hidden));
+  let look = null;
+  return { rock, shapes, close: () => look?.close(), async see(cam) {
+    if (!look) {
+      const images = [];
+      for (const n of rock.images) images.push(await createImageBitmap(await (await got(n)).blob()));
+      look = new Look(shapes, images);
+      for (const im of images) im.close();
+    }
+    return look.look(cam, FAR_M / rock.mpu, .001 / rock.mpu);
+  } };
+}
+async function readShape(id) {       // once for each mesh: what flights on it are kept clear of
+  const { geometry } = await import('/static/rock.js'), r = await openRock(id);
+  try { return await send(`/api/rocks/${id}/shape`, geometry(r.shapes)); } finally { r.close(); }
+}
+async function rockList() {
+  const box = $('#rocks'), msg = $('#findmsg'), reading = new Set();
+  let got = { rocks: [], doing: {} }, open = null, asking = null, busy = '', trouble = {};
+  const mb = b => b >= 1e6 ? `${Math.round(b / 1e6)} MB` : `${Math.max(1, Math.round(b / 1e3))} kB`;
+  const row = r => `<div class="flight"><span class="n">${esc(r.name)}<br><small>${esc(r.area || '')}</small></span><span class="mute">${mb(r.bytes)}</span>`
+    + (asking === r.id ? `<span role="alert">Delete it from this phone? <button class="danger" data-yes="${r.id}">Delete</button> <button data-no>Keep</button></span>`
+      : (!r.sized ? '<span class="warn">Its real size isn\'t known on boulderme.sh, so it can\'t be planned on.</span>' : trouble[r.id] ? `<span class="bad">${esc(trouble[r.id])}</span> <button data-again="${r.id}">Try again</button>`
+        : !r.ready ? '<span class="mute">Reading its shape…</span>' : `<button class="${open === r.id ? '' : 'main'}" data-new="${r.id}" aria-expanded="${open === r.id}">New flight</button>`)
+        + ` <button data-del="${r.id}" aria-label="Delete ${esc(r.name)}">Delete</button>`) + '</div>'
+    + (open === r.id ? `<form class="card" id="on-rock"><h3>What to cover</h3>
+        ${r.lines.map((l, i) => `<label class="row"><input type="checkbox" name="line" value="${i}" ${l.asked || i === 0 && !r.lines.some(x => x.asked) ? 'checked' : ''}>${esc(l.name)}</label>`).join('') || '<div class="mute">No climb\'s line is known on it: the whole face is covered, or draw one after.</div>'}
+        ${r.sets.length ? `<label class="f"><span>Holds, covered very close</span><select name="set"><option value="">None</option>${r.sets.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select></label>` : ''}
+        <div class="row"><button class="main" ${busy ? 'disabled' : ''}>Make the flight</button><span id="rockmsg" role="status" class="mute">${esc(busy)}</span></div></form>` : '');
+  const draw = () => {
+    const doing = Object.entries(got.doing);
+    box.className = '';
+    box.innerHTML = doing.map(([id, d]) => `<div class="flight"><span class="n">${esc(d.name || 'A mesh')}</span>${d.error ? `<span class="bad">${esc(d.error)}</span> <button data-del="${id}">Dismiss</button>`
+      : `<span class="mute">Downloading… ${d.of ? `${mb(d.done)} of ${mb(d.of)}` : ''}</span>`}</div>`).join('') + got.rocks.map(row).join('') || '<span class="mute">None yet.</span>';
+  };
+  // each mesh's shape read once it's here; then what's asked again while something's downloading
+  let timer = 0;
+  const more = async () => {
+    clearTimeout(timer);
+    for (const r of got.rocks) if (r.sized && !r.ready && !reading.has(r.id) && !trouble[r.id]) {
+      reading.add(r.id);
+      try { got = await readShape(r.id); } catch (e) { trouble[r.id] = 'Couldn\'t read it: ' + e.message; }
+      reading.delete(r.id); draw();
+    }
+    if (Object.values(got.doing).some(d => !d.error)) timer = setTimeout(async () => { try { got = await api('/api/rocks'); if (!open) draw(); } catch {} more(); }, 700);
+  };
+  const take = g => { got = g; draw(); more(); };
+  const download = async (id, climb) => { try { take(await api(`/api/rocks/${id}/download`, { climb })); msg.textContent = ''; $('#hits').innerHTML = ''; } catch (e) { msg.textContent = e.message; } };
+  $('#find').onsubmit = async ev => {
+    ev.preventDefault();
+    const q = $('#find-q').value.trim(); if (!q) return;
+    msg.className = 'mute'; msg.textContent = 'Looking on boulderme.sh…'; $('#hits').innerHTML = '';
+    try {
+      const { climbs } = await api('/api/find?q=' + encodeURIComponent(q));
+      msg.textContent = climbs.length ? '' : 'No climb by that name has a mesh there.';
+      $('#hits').innerHTML = climbs.map(c => `<div class="flight"><span class="n">${esc(c.name)} <small>${esc(c.grade)}</small><br><small>${esc(c.area)}</small></span><button data-climb="${esc(c.id)}">Download</button></div>`).join('');
+    } catch (e) { msg.className = 'bad'; msg.textContent = e.message; }
+  };
+  $('#hits').onclick = async ev => {
+    const b = ev.target.closest('button'); if (!b) return;
+    if (b.dataset.mesh) return download(b.dataset.mesh, b.dataset.of);
+    b.disabled = true;
+    try {
+      const { meshes } = await api('/api/find/' + b.dataset.climb);
+      if (!meshes.length) { msg.textContent = 'That climb has no mesh to download now.'; return; }
+      if (meshes.length === 1) return download(meshes[0].id, b.dataset.climb);
+      $('#hits').innerHTML = '<div class="mute">It has more than one mesh:</div>' + meshes.map(m => `<div class="flight"><span class="n">${esc(m.name)}</span><button data-mesh="${esc(m.id)}" data-of="${esc(b.dataset.climb)}">Download</button></div>`).join('');
+    } catch (e) { msg.className = 'bad'; msg.textContent = e.message; b.disabled = false; }
+  };
+  box.onclick = async ev => {
+    const b = ev.target.closest('button'); if (!b) return;
+    if (b.dataset.new) { open = open === b.dataset.new ? null : b.dataset.new; draw(); }
+    else if (b.dataset.again) { delete trouble[b.dataset.again]; draw(); more(); }
+    else if ('no' in b.dataset) { asking = null; draw(); }
+    else if (b.dataset.del && !got.doing[b.dataset.del]) { asking = b.dataset.del; draw(); box.querySelector('[data-no]')?.focus(); }
+    else if (b.dataset.yes || b.dataset.del) { asking = null; try { take(await api('/api/rocks/' + (b.dataset.yes || b.dataset.del), null, 'DELETE')); } catch (e) { say('Couldn\'t delete it: ' + e.message); } }
+  };
+  box.onsubmit = async ev => {
+    ev.preventDefault();
+    const id = open, f = new FormData(ev.target), want = { lines: f.getAll('line').map(Number), set: f.get('set') || null };
+    const tell = t => { busy = t; const el = $('#rockmsg'); if (el) { el.className = 'mute'; el.textContent = t; } };
+    ev.target.querySelector('button.main').disabled = true; tell('Drawing the mesh…');
+    let r = null;
+    try {
+      const cam = await api(`/api/rocks/${id}/stand`, want);
+      r = await openRock(id);
+      const p = await r.see(cam);
+      tell('Planning…');
+      const v = await send(`/api/rocks/${id}/flight`, pack([new Blob([JSON.stringify({ ...want, cam, fw: p.dw, fh: p.dh })]), p.jpeg, p.depth]));
+      try { sessionStorage.setItem('bm_flight_notes_' + v.id, (v.notes || []).join(' ')); } catch {}
+      location.href = '/flight/' + v.id;
+    } catch (e) { busy = ''; draw(); const el = $('#rockmsg'); if (el) { el.className = 'bad'; el.textContent = e.message; } }
+    finally { r?.close(); }
+  };
+  try { take(await api('/api/rocks')); } catch (e) { box.className = 'bad'; box.textContent = e.message; }
+}
+// a flight planned on a mesh: the pictures of it that the drone will find its place by, drawn as it's approved
+async function drawViews(tell) {
+  const { key, views } = await api(`/api/flights/${fid}/views`);
+  let r = null;
+  try {
+    r = await openRock(view.from.mesh);
+    for (let i = 0; i < views.length; i++) {
+      tell(`Drawing the mesh for the drone to find its place by: ${i + 1} of ${views.length}…`);
+      const p = await r.see(views[i]);
+      await send(`/api/flights/${fid}/views/${key}/${i}`, pack([p.jpeg, p.depth]));
+    }
+  } catch (e) { throw e.status === 404 ? new Error('This flight\'s mesh is no longer on this phone: download it again to approve it.') : e; }
+  finally { r?.close(); }
 }
 /* ───────────────────────── the editor (/flight/<id>) ───────────────────────── */
 // The settings a plan takes and what they're called here: [key, label, unit, least, most, step]. Units: m (a length, shown
@@ -193,7 +325,7 @@ const BASIC = [['face_away_m', 'Distance from the rock, whole face', 'm', 2, 60,
   ['side', 'Overlap between photos side by side', 'pct', 40, 95, 5], ['speed_ms', 'Flying speed', 'ms', .3, 8, .1]];
 const CAMERA = [['pitch', 'Camera tilted up by', 'deg', -60, 80, 1], ['roll', 'Camera turned clockwise by', 'deg', -45, 45, 1],
   ['turn', 'Wall turned: right side further off by', 'deg', -70, 70, 1], ['lean', 'Wall overhangs by (below 0: a slab)', 'deg', -60, 60, 1],
-  ['hfov', 'Photo\'s field of view, side to side', 'deg', 10, 140, 1], ['eye_m', 'Camera\'s height above the ground', 'm', 0, 10, .1]];
+  ['hfov', 'Photo\'s field of view, side to side', 'deg', 10, 140, 1], ['eye_m', 'Camera\'s height above the ground', 'm', 0, 200, .1]];
 const LIMITS = [['low_m', 'Lowest flying height', 'm', .5, 30, .5], ['high_m', 'Highest flying height', 'm', 2, 120, 1], ['margin_m', 'Margin around what\'s covered', 'm', 0, 10, .5],
   ['hold_away_m', 'Distance from the rock, at holds', 'm', .5, 20, .5], ['scenery_out_m', 'Surroundings: how far out', 'm', 3, 80, 1],
   ['battery_min', 'Minutes flown on one battery', 'min', 5, 31, 1]];
@@ -685,7 +817,7 @@ function panel() {
     <h3>Holds, covered very close for fine detail</h3>${doc.holds.map((h, i) => item('hold', h, i)).join('') || '<div class="mute">None yet. Mark one with the hold tool.</div>'}
     ${boulderRows()}
     <h3>Around the rock</h3><div class="row"><label><input type="checkbox" id="f-scenery" ${doc.scenery ? 'checked' : ''}>The surroundings, for the scenery</label></div></section>`;
-  s += `<section id="size" class="${need ? 'need' : ''}"><h2>Size of the wall ${need ? '<span class="tag warn">Needed first</span>' : ''}</h2>
+  if (!view.from?.mesh) s += `<section id="size" class="${need ? 'need' : ''}"><h2>Size of the wall ${need ? '<span class="tag warn">Needed first</span>' : ''}</h2>
     <p class="mute">A photo shows directions, not distances. Say one of these, or the plan is only a preview.</p>
     <div class="row"><label><input type="radio" name="scale" id="f-scale-away" ${kind === 'away' ? 'checked' : ''}>I know how far away I stood</label></div>
     ${kind === 'away' ? num('f-away-m', 'Distance to the wall\'s foot', doc.scale.m, 'm', 1, 500, .5) : ''}
@@ -702,8 +834,7 @@ function panel() {
     ${BASIC.map(([k, l, u, a, b, d]) => num('s-' + k, l, S(k), u, a, b, d, `data-set="${k}"`)).join('')}
     <label class="f"><span>Angles around each line</span><select id="s-line_views" data-set="line_views">${[['few', 'A few (5)'], ['more', 'More (9)'], ['most', 'Most (15)']].map(([v, t]) => `<option value="${v}" ${S('line_views') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
     <label class="f"><span>The face is photographed</span><select id="s-face_views" data-set="face_views"><option value="1" ${+S('face_views') === 1 ? 'selected' : ''}>Square on</option><option value="3" ${+S('face_views') === 3 ? 'selected' : ''}>Square on, and from each side</option></select></label>
-    <details id="adv" ${advOpen ? 'open' : ''}><summary>Advanced</summary><h3>How the photo was taken</h3>
-      ${CAMERA.map(([k, l, u, a, b, d]) => num('c-' + k, l, doc.camera?.[k] ?? (k === 'hfov' ? 66 : k === 'eye_m' ? 1.6 : 0), u, a, b, d, `data-cam="${k}"`)).join('')}
+    <details id="adv" ${advOpen ? 'open' : ''}><summary>Advanced</summary>${view.from?.mesh ? '' : '<h3>How the photo was taken</h3>' + CAMERA.map(([k, l, u, a, b, d]) => num('c-' + k, l, doc.camera?.[k] ?? (k === 'hfov' ? 66 : k === 'eye_m' ? 1.6 : 0), u, a, b, d, `data-cam="${k}"`)).join('')}
       <h3>Limits</h3>${LIMITS.map(([k, l, u, a, b, d]) => num('s-' + k, l, S(k), u, a, b, d, `data-set="${k}"`)).join('')}
       <button id="f-defaults" ${Object.keys(doc.settings || {}).length ? '' : 'disabled'}>Back to the usual settings</button></details></section>`;
   // the plan
@@ -727,7 +858,7 @@ function panel() {
       fol ? '<span style="white-space:nowrap;margin-right:10px"><span class="sw" style="background:var(--follow)"></span>Following a climber</span>' : ''}${
       past.up + past.left + past.right ? '<span style="white-space:nowrap"><span class="sw" style="background:none;border:1.5px solid var(--fg)"></span>Past the photo</span>' : ''}</div>
     <canvas id="sketch" tabindex="0" role="img" aria-label="A sketch of the flight in 3D: the wall, where you stood, the path with its shots${around.length ? ', the way round the boulder' : ''}${fol ? ', and the drone\'s way beside the climber' : ''}. Drag or use the arrow keys to turn it."></canvas>
-    <small>Drag to turn. The grey figure is where the photo was taken from.${around.length ? ' The boulder\'s back is a guess: the photo doesn\'t show it.' : ''}</small>`) + '</section>';
+    <small>Drag to turn.${view.from?.mesh ? '' : ' The grey figure is where the photo was taken from.'}${around.length ? ' The boulder\'s back is a guess: the photo doesn\'t show it.' : ''}</small>`) + '</section>';
   // approval
   const why = !plan ? 'There\'s no plan yet.' : plan.problems?.length ? 'Fix the problems above first.' : conflict || saveError ? 'It isn\'t saved.' : seq !== savedSeq || saving ? 'Saving…' : !st.shots && !fol ? 'There\'s nothing to fly.' : '';
   s += `<section id="approval"><h2>Approval</h2><p>Nothing flies from this page: the approved plan is what the flying app follows.</p>`
@@ -830,10 +961,10 @@ function approveDialog() {
   const checks = ['Drones are allowed to fly there, and I may fly one there.', 'No people, ropes, trees or wires are in the way of the path.',
     'Someone will keep the drone in sight the whole time.', 'That person is ready to take over the controls at any moment.'];
   // what this plan asks for besides: each is said, and each has a check of its own
-  const more = [];
+  const more = [], mesh = view.from?.mesh;
   if (round) { more.push('<p class="warn" id="dlg-round"><b>It flies round the back of the boulder</b>, out of sight from where the photo was taken, and where the photo shows nothing of the rock or of what stands behind it.</p>');
     checks.push('I\'ve walked all the way round the boulder: nothing is in the way behind it, and the drone will be seen there too.'); }
-  if (sides) more.push(`<p class="warn" id="dlg-sides">${plural(sides, 'photo is', 'photos are')} taken past the photo's ${past.left && past.right ? 'left and right edges' : past.left ? 'left edge' : 'right edge'}, where nothing is known about the rock: the drone goes on there only while its camera still shows rock.</p>`);
+  if (sides && !mesh) more.push(`<p class="warn" id="dlg-sides">${plural(sides, 'photo is', 'photos are')} taken past the photo's ${past.left && past.right ? 'left and right edges' : past.left ? 'left edge' : 'right edge'}, where nothing is known about the rock: the drone goes on there only while its camera still shows rock.</p>`);
   if (fol) { more.push(`<p class="warn" id="dlg-follow"><b>It flies near a person:</b> ${esc(followText(fol))} of a climber${fol.name ? ' on ' + esc(fol.name) : ''}, as they climb. They must agree to it.</p>`);
     checks.push(`The climber knows a drone will fly ${fmtLen(fol.away_m, 1)} from them, and has agreed to it.`); }
   if (near) { more.push(`<p class="bad" id="dlg-near"><b>It flies very close to the rock:</b> as near as ${fmtLen(S('clear_m'), 1)} (${fmtLen(S('clear_m') + S('relief_m'), 1)} from the wall's flat plane). The Mini 2 can't see ahead of it, and its GPS can be off by a metre or more.</p>`);
@@ -843,9 +974,9 @@ function approveDialog() {
       .map(([l, v]) => `<span>${l}</span><b>${esc(v ?? '')}</b>`).join('')}</div>
     ${plan.passes.length ? `<p>${plan.passes.map(p => `${esc(p.name)} (${p.shots.length})`).join(', ')}.</p>` : ''}
     ${more.join('')}
-    ${beyond || plan.wall?.open_top ? `<p class="warn">${beyond ? plural(beyond, 'photo is', 'photos are') : 'Some of it is'} taken above what your photo shows, where nothing is known about the rock.</p>` : ''}
+    ${!mesh && (beyond || plan.wall?.open_top) ? `<p class="warn">${beyond ? plural(beyond, 'photo is', 'photos are') : 'Some of it is'} taken above what your photo shows, where nothing is known about the rock.</p>` : ''}
     ${(plan.warnings || []).length ? `<div class="warn"><ul>${plan.warnings.map(w => `<li>${esc(unitsIn(w))}</li>`).join('')}</ul></div>` : ''}
-    <h3>Only you can check these</h3><p class="mute">The plan is made from one photo. It knows nothing of what's in the air around the rock.</p>
+    <h3>Only you can check these</h3><p class="mute">${mesh ? 'The plan is checked against the mesh, as the rock was when it was photographed. It knows nothing of trees, ropes or wires the mesh doesn\'t have.' : 'The plan is made from one photo. It knows nothing of what\'s in the air around the rock.'}</p>
     ${checks.map((c, i) => `<label><input type="checkbox" class="chk" id="chk${i}"><span>${c}</span></label>`).join('')}
     <p class="mute">Nothing flies from here: approving marks this plan as one you can choose to fly.</p>
     <div id="dlgmsg" role="alert" class="bad"></div>
@@ -855,10 +986,13 @@ function approveDialog() {
   $('#dlg-no').onclick = () => d.close();
   $('#dlg-yes').onclick = async () => {
     $('#dlg-yes').disabled = true;
-    try { take(await api(`/api/flights/${fid}/approve`, { key: plan.key })); d.close(); render(); }
+    try {
+      if (view.from?.mesh) await drawViews(t => { $('#dlgmsg').className = 'mute'; $('#dlgmsg').textContent = t; });
+      $('#dlgmsg').className = 'bad'; $('#dlgmsg').textContent = '';
+      take(await api(`/api/flights/${fid}/approve`, { key: plan.key })); d.close(); render(); }
     catch (e) {
       if (e.status === 409 && e.data?.view) { take(e.data.view); d.close(); note = 'The plan changed while you were looking. Check it and approve again.'; render(); }
-      else { $('#dlgmsg').textContent = e.message; $('#dlg-yes').disabled = !all(); }
+      else { $('#dlgmsg').className = 'bad'; $('#dlgmsg').textContent = e.message; $('#dlg-yes').disabled = !all(); }
     }
   };
   d.showModal();
@@ -885,7 +1019,8 @@ function sketch() {
   const high = round.length ? Math.max(w.top, ...round.flatMap(p => p.shots.map(x => x.target?.[2] ?? 0))) : 0;
   let you = null;
   const ph = plan.stats?.photographer_m, st = plan.start, eye = doc.camera?.eye_m ?? 1.6;
-  if (plan.photographer) you = [plan.photographer.x, plan.photographer.y, plan.photographer.z ?? eye];
+  if (view.from?.mesh) you = null;       // its picture was drawn, not taken
+  else if (plan.photographer) you = [plan.photographer.x, plan.photographer.y, plan.photographer.z ?? eye];
   else if (Array.isArray(ph) && st) {      // the start's place as the photographer has it (right, ahead), turned back into the flight frame
     const t = (doc.camera?.turn || 0) * Math.PI / 180, c = Math.cos(t), sn = Math.sin(t);
     you = [st.x - (c * ph[0] + sn * ph[1]), st.y - (sn * ph[0] - c * ph[1]), eye];
@@ -1010,6 +1145,8 @@ async function editPage() {
     inp.onkeydown = ev => { ev.stopPropagation(); if (ev.key === 'Enter') end(true); else if (ev.key === 'Escape') end(false); };
     inp.onblur = () => end(true);
   };
+  try { const n = sessionStorage.getItem('bm_flight_notes_' + fid); if (n) { sessionStorage.removeItem('bm_flight_notes_' + fid); note = n; tools(); } } catch {}
+  if (view.from?.mesh) return;       // its lines are the mesh's own
   // a new flight: look once for lines drawn on the photo
   let looked = false; try { looked = !!localStorage.getItem('bm_flight_looked_' + fid); } catch {}
   if (!doc.outline && !doc.lines.length && !looked) {

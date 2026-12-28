@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.math.atan
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sqrt
 import kotlin.math.tan
 import kotlin.random.Random
@@ -16,7 +17,7 @@ import sh.boulderme.core.Vec3
  *
  *   Pose     the frame's SIFT features matched to the plan's photo, whose every point is taken to lie on the plan's
  *            wall (EyesPlane.kt). Too close for the photo to match, to earlier frames that were placed: sdM adds up
- *            along such a chain.
+ *            along such a chain. A flight planned on a mesh is placed by the mesh's own shape instead (EyesMesh.kt).
  *   Range    EyesRange.kt: parallax between frames, from the drone's own speeds.
  *   Rock     EyesRock.kt: colours, or a RockFinder (a model) if the app gives one.
  *   Climber  EyesClimber.kt: a PersonDetector the app gives (an ONNX model on Android), followed by ClimberTrack.
@@ -52,6 +53,10 @@ data class EyesConfig(
     /** The matches' own sd is multiplied by this: neighbouring features err together. */
     val sdFactor: Double = 2.5,
     val keyframes: Int = 8,
+    /** With a mesh: features found in a frame and in each picture of the mesh, and how many pictures a frame is matched to. */
+    val meshFrameFeatures: Int = 1000,
+    val meshFeatures: Int = 3000,
+    val meshPictures: Int = 3,
     /** The person detector runs on every this-many-th frame. */
     val detectEvery: Int = 1,
     val seed: Int = 1,
@@ -61,11 +66,13 @@ data class EyesConfig(
  * @param plan the approved plan: its wall, its photo's camera, its drone's camera.
  * @param photoGrey the plan's photo (photo.jpg), decoded to grey, pw*ph bytes, upright as shown;
  *   null (or a plan with no wall): no pose is ever given.
+ * @param pictures reads one of the plan's views (FlightPlan.views): with any, the drone is placed by them alone, not by the photo.
  * @param detector finds people; null: no climber is ever told of.
  */
 class PhotoEyes(
     private val plan: FlightPlan, photoGrey: ByteArray?, pw: Int, ph: Int,
     private val detector: PersonDetector? = null, private val rockFinder: RockFinder? = null, private val config: EyesConfig = EyesConfig(),
+    private val pictures: ((FlightPlan.View) -> EyesPicture)? = null,
 ) : Eyes {
     private val random = Random(config.seed)
     private val plane: EyesPlane?
@@ -74,6 +81,9 @@ class PhotoEyes(
     private val range = EyesRange()
     private val track = ClimberTrack()
     private var frames = 0
+    private val views = if (pictures == null) emptyList() else plan.views
+    private val rocks = arrayOfNulls<EyesRock3>(views.size)
+    private var tried = 0       // which views to look by next while nothing says where the drone is
     private var lastAt: Vec3? = null
 
     /** What the last look() made of the pose, in a few words: for the app's log and the tests. */
@@ -89,7 +99,7 @@ class PhotoEyes(
             val along = Vec3.of(wall.along); val z = Vec3(0.0, 1.0, 0.0); val out = z cross along
             fun flight(v: Vec3) = Vec3(v dot along, v dot out, v dot z)
             plane = EyesPlane(flight(along), flight(Vec3.of(wall.up)))
-            photo = if (photoGrey != null && p != null && pw > 0 && ph > 0) photoRef(photoGrey, pw, ph, p, Vec3.of(wall.origin), ::flight) else null
+            photo = if (views.isEmpty() && photoGrey != null && p != null && pw > 0 && ph > 0) photoRef(photoGrey, pw, ph, p, Vec3.of(wall.origin), ::flight) else null
         } else { plane = null; photo = null }
     }
 
@@ -112,6 +122,11 @@ class PhotoEyes(
         return EyesRef(EyesPose.only(all) { ok[it] }, DoubleArray(ix.size) { s[ix[it]] }, DoubleArray(ix.size) { hh[ix[it]] }, 0.0, from, "photo")
     }
 
+    /** Finds the features of the plan's views, which takes a second or so each on a phone; `said`: told how many of how many are done. */
+    fun prepare(said: (Int, Int) -> Unit = { _, _ -> }) { for (i in views.indices) { rock(i); said(i + 1, views.size) } }
+
+    private fun rock(i: Int): EyesRock3 = rocks[i] ?: EyesRock3.of(pictures!!(views[i]), config.meshFeatures).also { rocks[i] = it }
+
     /** Telemetry between frames (ten a second): parallax adds the drone's movement up from all of it. */
     fun moved(t: Telemetry) = range.moved(t)
 
@@ -123,9 +138,9 @@ class PhotoEyes(
         val seen = ArrayList<Seen>()
         frames++
         val (g, gw, gh) = PhoneLocate.shrink(grey, w, h, side = config.side)
-        val sift = Sift.of(g, gw, gh, max = config.features)
+        val sift = Sift.of(g, gw, gh, max = if (views.isEmpty()) config.features else config.meshFrameFeatures)
         val lens = EyesLens(gw, gh, config.liveHfovDeg ?: videoHfov())
-        pose(sift, lens, t, about)?.let { seen.add(it) }
+        (if (views.isEmpty()) pose(sift, lens, t, about) else byMesh(sift, lens, t, about))?.let { seen.add(it) }
         range.look(sift, lens, t)?.let { seen.add(it) }
         val share = rgb?.let { rockFinder?.share(it, w, h) } ?: EyesRock.share(grey, rgb, w, h)
         seen.add(Seen.Rock(t.atMs, share.coerceIn(0.0, 1.0)))
@@ -138,6 +153,31 @@ class PhotoEyes(
     private fun videoHfov(): Double {
         val c = plan.camera
         return 2 * atan(43.2666 / 2 / c.f35 * c.width / hypot(c.width.toDouble(), c.height.toDouble())) * EyesCamera.DEG
+    }
+
+    private fun byMesh(sift: Sift, lens: EyesLens, t: Telemetry, about: Place?): Seen.Pose? {
+        val n = min(config.meshPictures, views.size)
+        // the views from nearest where the drone is thought to be, a way of looking 20 degrees off counting as a metre; with
+        // no idea, the first ones (the start's), then the rest by turns
+        val by = if (about != null) views.indices.sortedBy { i ->
+            val v = views[i].place
+            hypot(hypot(v.x - about.x, v.y - about.y), v.z - about.z) + hypot(v.turn - about.turn, v.tilt - t.tiltDeg) / 20
+        }.take(n) else List(n) { (tried + it) % views.size }
+        var why = ""
+        val p = EyesMesh.place(sift, lens, by.map(::rock), t.tiltDeg, config.least, random) { why = it }
+        if (p == null) { if (about == null) tried = (tried + n) % views.size; return null.also { said = "mesh: $why" } }
+        val rock = by.map(::rock).flatMap { r -> r.at.map { it.distance(p.camera.at) } }.minOrNull() ?: 0.0
+        val sd = sqrt((config.sdFactor * p.sdM).let { it * it } + (config.sdShare * rock).let { it * it })
+        val no = when {
+            sd > config.mostSdM -> "too unsure (${(sd * 100).toInt()} cm)"
+            abs(p.camera.roll) > config.mostRollDeg -> "the picture would be turned ${p.camera.roll.toInt()}°"
+            abs(p.camera.tilt - t.tiltDeg) > config.mostTiltOffDeg -> "the gimbal says ${t.tiltDeg.toInt()}°, this ${p.camera.tilt.toInt()}°"
+            about != null && p.camera.at.distance(Vec3(about.x, about.y, about.z)) > config.mostFromAboutM -> "far from where the drone is thought to be"
+            else -> ""
+        }
+        if (no.isNotEmpty()) return null.also { said = "mesh: $no" }
+        said = "mesh: ${p.inliers} of ${p.matches} agree, ${(p.rmsPx * 10).toInt() / 10.0} px"
+        return Seen.Pose(t.atMs, p.camera.place, sd, p.inliers)
     }
 
     private fun pose(sift: Sift, lens: EyesLens, t: Telemetry, about: Place?): Seen.Pose? {

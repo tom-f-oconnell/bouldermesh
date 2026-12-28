@@ -1,14 +1,18 @@
 """Drone flights kept (flightplan.py plans them; app/flyer's planner.py serves their page, on the phone): each a folder of its own
 
   photo.jpg     the photo it's planned on, upright, with nothing stored in it (where it was taken is in the document)
+  solid.npz     only for a flight planned on a mesh (flightrock.py): the mesh, as what its places are kept clear of
+  views/<key>/  only for one: pictures of the mesh from near the places of the plan with that key, drawn by the page as it's
+                approved, that the drone finds where it is by: <n>.jpg, and <n>.far, how far ahead each pixel of it is
   flight.json   {id, name, rev, created, updated, w, h, photo: its hash, doc: what the page edits, from: the mesh and photo it
-                came from, approved: {at, by, key, plan: the plan as approved, the file to download} or null}
+                came from, solid: only for one planned on a mesh, where the flight is in it (flightrock.document()'s), approved: {at, by, key, plan: the plan as approved, the file to download} or null}
 
 An approval is of one plan: it holds only while the document still gives the plan with that key, so any change makes the
 flight a draft again, and undoing the change makes it approved again.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import json
@@ -22,6 +26,9 @@ from pathlib import Path
 
 import flightgeom
 import flightplan
+
+VIEW_FAR = (640, 360)       # the size of the picture of distances in a view
+SOLID = "solid.npz"
 
 FLIGHT, PHOTO = "flight.json", "photo.jpg"
 MOST_SIDE = 4096            # pixels: the kept photo's longer side
@@ -64,9 +71,20 @@ def _save(root: Path, flight: dict) -> None:
     tmp.replace(f)
 
 
-def view(flight: dict) -> dict:
+@functools.lru_cache(maxsize=2)
+def _solid(path: str):
+    import flightrock
+    return flightrock.Solid.load(path)
+
+
+def _made(root: Path, flight: dict) -> dict:
+    mesh = (_solid(str(_folder(root, flight["id"]) / SOLID)), flight["solid"]) if flight.get("solid") else None
+    return flightplan.plan(flight["doc"], flight["w"] / flight["h"], flight["photo"], mesh)
+
+
+def view(root: Path, flight: dict) -> dict:
     """A flight as the page takes it, with its plan as its document gives it now."""
-    made = flightplan.plan(flight["doc"], flight["w"] / flight["h"], flight["photo"])
+    made = _made(root, flight)
     yes = flight.get("approved")
     return {**{k: flight.get(k) for k in ("id", "name", "rev", "created", "updated", "w", "h", "doc", "from")}, "plan": made,
             "status": "approved" if yes and yes["key"] == made["key"] else "draft",
@@ -153,12 +171,13 @@ def read_photo(data: bytes, tmp: Path) -> tuple[bytes, int, int, dict]:
     return out.getvalue(), *upright.size, said
 
 
-def create(root: Path, data: bytes, name: str = "", part: dict | None = None, source: dict | None = None) -> dict:
+def create(root: Path, data: bytes, name: str = "", part: dict | None = None, source: dict | None = None, solid=None, where: dict | None = None) -> dict:
     """A new flight on a photo.
 
     Args:
         part: what of its document is known already (flightmesh.start()'s), in place of what the photo says itself.
         source: the mesh and photo it's from.
+        solid, where: for one planned on a mesh, its flightrock.Solid and where the flight is in it.
 
     Returns:
         Its view.
@@ -176,6 +195,9 @@ def create(root: Path, data: bytes, name: str = "", part: dict | None = None, so
         now = time.time()
         flight = {"id": fid, "name": (name or "").strip()[:120] or "A flight", "rev": 1, "created": now, "updated": now, "w": w, "h": h,
                   "photo": hashlib.sha256(jpeg).hexdigest()[:24], "doc": doc, "from": source, "approved": None}
+        if solid is not None:
+            solid.save(d / SOLID)
+            flight["solid"] = where
         return _kept(root, flight)
     except BaseException:
         shutil.rmtree(d, ignore_errors=True)
@@ -184,7 +206,7 @@ def create(root: Path, data: bytes, name: str = "", part: dict | None = None, so
 
 def _kept(root: Path, flight: dict) -> dict:
     """Keep a flight as it is now, with its plan's sums for the list; its view."""
-    got = view(flight)
+    got = view(root, flight)
     flight["sums"] = {k: (got["plan"]["stats"] or {}).get(k) for k in ("shots", "minutes")}
     _save(root, flight)
     return got
@@ -200,7 +222,9 @@ def change(root: Path, fid: str, doc, rev) -> dict:
     with _lock:
         flight = load(root, fid)
         if rev != flight["rev"]:
-            raise Changed("this flight was changed somewhere else since", view(flight))
+            raise Changed("this flight was changed somewhere else since", view(root, flight))
+        if flight.get("solid"):     # where its picture was drawn from isn't the page's to change: it's what places the flight in the mesh
+            doc = {**doc, **{k: flight["doc"][k] for k in ("scale", "camera", "foot")}}
         flight.update(doc=doc, rev=flight["rev"] + 1, updated=time.time())
         return _kept(root, flight)
 
@@ -214,6 +238,33 @@ def rename(root: Path, fid: str, name) -> dict:
         return _kept(root, flight)
 
 
+def views(root: Path, fid: str) -> tuple[str, list[dict]]:
+    """Where the page is to draw a flight's mesh from: its plan's key and flightrock.Placed.views(). None for one planned on a photo."""
+    import flightrock
+    flight = load(root, fid)
+    made = _made(root, flight)
+    if not flight.get("solid") or made["problems"]:
+        return made["key"], []
+    wall = flightplan.wall_of(flight["doc"], flight["w"] / flight["h"])
+    return made["key"], flightrock.Placed(_solid(str(_folder(root, fid) / SOLID)), flight["solid"], wall).views(made, flightgeom.DRONES[flight["doc"]["settings"]["drone"]])
+
+
+def keep_view(root: Path, fid: str, key: str, n: int, jpeg: bytes, far: bytes) -> None:
+    """Keep a view the page drew.
+
+    Raises:
+        KeyError: no such flight. ValueError: it isn't one of that plan's.
+    """
+    flight = load(root, fid)
+    if not flight.get("solid") or key != flightplan.key(flight["doc"], flight["photo"]) or not 0 <= n < 100 or jpeg[:2] != b"\xff\xd8" \
+            or len(far) != 2 * VIEW_FAR[0] * VIEW_FAR[1]:
+        raise ValueError("that isn't a view of this flight's plan as it is now")
+    d = _folder(root, fid) / "views" / key
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{n}.jpg").write_bytes(jpeg)
+    (d / f"{n}.far").write_bytes(far)
+
+
 def approve(root: Path, fid: str, key, by: str | None) -> dict:
     """Approve the plan with that key, as whoever approves it saw it, and keep the file it's flown from.
 
@@ -222,13 +273,24 @@ def approve(root: Path, fid: str, key, by: str | None) -> dict:
     """
     with _lock:
         flight = load(root, fid)
-        got = view(flight)
+        got = view(root, flight)
         if key != got["plan"]["key"]:
             raise Changed("the plan has changed since it was shown: look at it again", got)
         if got["plan"]["problems"]:
             raise ValueError("it can't be approved yet: " + got["plan"]["problems"][0])
         said = {"at": time.time(), "by": by, "key": key}
-        flight["approved"] = {**said, "plan": flightplan.to_fly(flight, flight["doc"], got["plan"], said, flight["w"] / flight["h"])}
+        plan = flightplan.to_fly(flight, flight["doc"], got["plan"], said, flight["w"] / flight["h"])
+        if flight.get("solid"):
+            _, asked = views(root, fid)
+            d = _folder(root, fid) / "views"
+            if not all((d / key / f"{n}.{kind}").is_file() for n in range(len(asked)) for kind in ("jpg", "far")):
+                raise ValueError("the mesh hasn't been drawn for the drone to find its place by: approve it again")
+            plan["views"] = [{**{k: v[k] for k in ("x", "y", "z", "turn", "tilt")}, **{k: v["camera"][k] for k in ("w", "h", "hfov")},
+                              "dw": VIEW_FAR[0], "dh": VIEW_FAR[1], "picture": f"views/{key}/{n}.jpg", "far": f"views/{key}/{n}.far"} for n, v in enumerate(asked)]
+            for old in d.iterdir():
+                if old.name != key:
+                    shutil.rmtree(old, ignore_errors=True)
+        flight["approved"] = {**said, "plan": plan}
         return _kept(root, flight)
 
 

@@ -6410,6 +6410,28 @@ that photo sees. Lines are cut where the rock hides them. On a made-up leaning, 
 within 6 to 11 cm of the mesh's, in all four orientations. Untested on a real mesh: uneven ground, corners, and faces that
 aren't planes.
 
+### On a mesh kept on the phone (`backend/flightrock.py`, `rocks.py`, `rock.js`, `EyesMesh.kt`)
+
+Tom, Dec 28, 2026: match the video to a mesh's shape, check every plan against it, and download meshes in advance. A trial on
+Johnny Can't Lead said why. Taking the wall as flat, a plan at the usual 2 m lowest height came within 0.24 m of the mesh, and
+matching to one photo on a flat wall placed 11 of 95 drawn frames by themselves (41 with earlier frames), and not the start.
+
+- **Nothing new on the site.** `rocks.py` reads what any visitor may: the middle copy of the mesh (full where there's none), its
+  textures, which pieces are hidden, its size, lines, beta and heading.
+- **A drawn picture is the flight's photo.** The page draws the mesh from square in front of what's to be covered, so the camera
+  is known exactly, and all of the planner and its drawing tools work as on a photo. Its scale and camera can't be changed.
+- **`Solid`:** the surface as 15 cm cubes with a grid that knows the nearest, so a plan is checked in about a second here.
+  Distances are told short by what a cube hides, never long (tested against the triangles). A place too near is moved off, one
+  that can't be flown to (inside a boulder) or moved is left out, and a way too near goes round or stops approval.
+- **It knows only what was photographed:** no rope, no branch, nothing behind the camera, nor what has changed since.
+- **`EyesMesh`:** a frame's features are matched to up to 20 pictures of the mesh from near the plan's places, whose every pixel's
+  distance is known: places in 3D, with no plane. The gimbal's tilt is known and the picture is level, so two matches give a place.
+- **How it did** (Johnny Can't Lead, Dec 28, each frame alone, against the pictures a plan made in the app came with): 32 of 32
+  frames drawn from the mesh and made to look like live video, within 3 cm; 11 of 12 real ones (a Mountain Project photo and the
+  phone videos of climbers there, all from the ground) within 12 cm. The videos may have been used to make the mesh, and the
+  photo's true place was itself found from it. No video from a drone has been tried, and an error in how wide its live
+  picture is taken to be would put distances off by as much.
+
 ### Sides, and how near
 
 A flight's sides are set like its top and bottom: the outline's edge, on while there's rock (by `side_m` at most), a
@@ -6445,11 +6467,11 @@ SDK's own terms aren't the AGPL's: whoever but the author passes on a build of t
 
 **Planned in the app, not on the site** (the user, Dec 27, 2026: no flights page on boulderme.sh). The page and the planner
 were made for the site first, so they're run as they are: Chaquopy puts Python 3.10, numpy and Pillow in the app, the
-build copies in the twelve of backend/'s modules they need, and `planner.py` serves the page to the app's web view from the
+build copies in those of backend/'s modules they need, and `planner.py` serves the page to the app's web view from the
 phone itself. A rewrite in Kotlin would have been a second planner to keep the same as the tested one. The app flies a
 plan.json that `planner.py` leaves beside a flight only while it's approved as it is now. What went with the site: the
-outline found by itself (skyline.py's segmenter) and starting from a mesh; `topoline.face()` and `flightmesh.py` are kept
-for if either is wanted in the app.
+outline found by itself (skyline.py's segmenter; `topoline.face()` is kept for if it's wanted in the app) and starting from
+one of a mesh's own photos (`flightmesh.py`, whose plane fitting `flightrock.py` uses). Starting from the mesh itself is above.
 
 **The pilot** (`Pilot.kt`) is a state machine with no clock of its own, stepped 20 times a second with the drone's
 telemetry and what vision saw; it answers with stick speeds, whether it holds control at all, a photo to take and a

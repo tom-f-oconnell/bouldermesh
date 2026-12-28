@@ -418,6 +418,7 @@ class MainActivity : Activity() {
     private fun askDistance() {
         val asked = planned ?: return say("Choose an approved flight first (under Flights).")
         val now = plan ?: asked
+        if (asked.views.isNotEmpty()) return say("${distance(asked)}. This flight was planned on a mesh, and every place checked against it: change the distance in Plan flights, and approve it again.")
         if (loop?.holding == true) return say("Stop first: the distance can't change while the app is flying.")
         fun number(v: Double) = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(v.toString()) }
         fun label(t: String) = TextView(this).apply { text = t; textSize = 15f }
@@ -535,13 +536,15 @@ class MainActivity : Activity() {
                     while (maxOf(size.outWidth, size.outHeight) / (sample * 2) >= 1600) sample *= 2
                     val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: error("the photo isn't a picture")
                     val w = bitmap.width; val h = bitmap.height
-                    val px = IntArray(w * h); bitmap.getPixels(px, 0, w, 0, 0, w, h); bitmap.recycle()
-                    val grey = ByteArray(w * h) { i -> val c = px[i]; ((((c shr 16) and 255) * 77 + ((c shr 8) and 255) * 150 + (c and 255) * 29) shr 8).toByte() }
+                    val grey = Wiring.grey(bitmap)
                     // looking for a person costs time in every frame: only for a plan that follows one
                     val people = if (p.follow != null) People.load(this) else null
                     if (p.follow != null && people == null) say("The model that finds people couldn't be loaded: this plan's climber can't be followed.")
-                    if (planned === asked) eyes = Wiring.eyes(p, grey, w, h, people)
-                } catch (e: Throwable) { say("Vision couldn't be made ready (${e.message}): the pilot will fly on GPS alone, and says when that's not enough.") }
+                    val made = Wiring.eyes(p, grey, w, h, people) { kept.view(id, it) }
+                    made.prepare { n, of -> check(planned === asked) { "another flight was chosen" }; say("Getting the mesh ready to find the drone by: $n of $of.") }
+                    if (p.views.isNotEmpty()) say("Ready: ${p.name}, ${p.waypoints.size} places. The drone is placed by the mesh's own shape.")
+                    if (planned === asked) eyes = made
+                } catch (e: Throwable) { if (planned === asked) say("Vision couldn't be made ready (${e.message}): the pilot will fly on GPS alone, and says when that's not enough.") }
             }
         } catch (e: Exception) { say("That plan can't be flown: ${e.message}") }
     }
