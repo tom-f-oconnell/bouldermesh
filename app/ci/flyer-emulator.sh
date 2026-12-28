@@ -15,7 +15,7 @@ tap() {     # tap <a button's text>
 }
 end() {
     adb logcat -d > "$OUT/logcat.txt"
-    [ "$1" = 0 ] || { echo "::error::$2"; picture failed; grep -E "AndroidRuntime|python|chromium|planner" "$OUT/logcat.txt" | tail -60; }
+    [ "$1" = 0 ] || { echo "::error::$2"; picture failed; grep -E "AndroidRuntime: |python|chromium|planner|F DEBUG|F libc|lmkd|lowmemorykiller|has died|Killing|$ID" "$OUT/logcat.txt" | grep -v "avc: " | cut -c1-300 | tail -90; }
     exit "$1"
 }
 adb install -r "$APK" || end 1 "it doesn't install"
