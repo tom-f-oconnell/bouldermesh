@@ -200,10 +200,8 @@ async function openRock(id) {
   let look = null;
   return { rock, shapes, close: () => look?.close(), async see(cam) {
     if (!look) {
-      const images = [];
-      for (const n of rock.images) images.push(await createImageBitmap(await (await got(n)).blob()));
-      look = new Look(shapes, images);
-      for (const im of images) im.close();
+      look = new Look(shapes);
+      for (let i = 0; i < rock.images.length; i++) { const im = await createImageBitmap(await (await got(rock.images[i])).blob()); look.skin(i, im); im.close(); }
     }
     return look.look(cam, FAR_M / rock.mpu, .001 / rock.mpu);
   } };
