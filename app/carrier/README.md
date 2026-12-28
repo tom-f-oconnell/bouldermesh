@@ -20,7 +20,8 @@ All the deciding is in `app/shared`, `core/carrier`, with no Android in it:
 | `Mav.kt` | As much MAVLink as is needed to hear the carrier's autopilot and ask it to go home |
 
 Here: `Aboard.kt` (the service that runs it all ten times a second), `Mini.kt` (DJI's SDK), `Tags.kt` (OpenCV), `DockLink.kt`
-(Bluetooth to the dock's ESP32, which passes on the autopilot's MAVLink too), `Home.kt` (the relay).
+(Bluetooth to the dock's ESP32, which passes on the autopilot's MAVLink too), `Eyes.kt` (the two docking cameras'
+computer, over Wi-Fi: drone-carrier's `aboard/eyes.py`), `Home.kt` (the relay).
 
 ## What a person can and can't do from home
 
@@ -42,13 +43,12 @@ https://developer.dji.com/user/apps: Mobile SDK, Android, package name `sh.bould
    DJI's simulator on: ask for ahead, right, up and turn, one at a time, and read the simulated position.
 2. **The gripper and its interlocks** on the bench, with an old battery.
 3. **Landing** on the printed marks, on a table outdoors, someone holding the controller. Moving a stick or pressing pause takes it back.
-4. The whole visit on the bench, then with the dock in the parked carrier.
+4. **The docking cameras**: calibrated, then the Mini moved about over the tray by hand, watching what they say.
+5. The whole visit on the bench, then with the dock in the parked carrier.
 
 ## Not done yet
 
 - Photo flights: the errand is a 20-second hover. The flyer's `Pilot` fits (`Errand` is its shape), but its vision has to be fed from SDK 5.
 - The ESP32's program. It must refuse the same things as `Dock.mayNot()`, by itself. Its lines are `Wire.tell()` and `Wire.said()`.
-- The two cameras on the fins: something small aboard has to find the Mini in them and send `{"fins":{...}}`. Until then `Visit` won't land with
-  `needFins` on, which is how it's set: turn it off only on the bench.
 - The way home is taken as 380 Wh whatever the wind.
 - In gusts of about 0.3 m/s beyond what the Mini itself takes out, the simulated landing mostly gives up. The wind limit is there for that.

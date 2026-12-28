@@ -14,6 +14,8 @@ import sh.boulderme.core.carrier.Answer
 import sh.boulderme.core.carrier.DockSaid
 import sh.boulderme.core.carrier.Doing
 import sh.boulderme.core.carrier.Errand
+import sh.boulderme.core.carrier.Look
+import sh.boulderme.core.carrier.Looked
 import sh.boulderme.core.carrier.Mark
 import sh.boulderme.core.carrier.Mav
 import sh.boulderme.core.carrier.Power
@@ -55,6 +57,8 @@ class Aboard : Service() {
     private val looking = AtomicBoolean()
     @Volatile private var mark: Mark? = null
     @Volatile private var fins: Mark? = null
+    @Volatile private var looked: Pair<Long, Looked>? = null
+    private var eyes: Eyes? = null
     @Volatile private var dockSaid: DockSaid? = null
     @Volatile private var felt: Wire.Seen? = null
     private var start: Pair<Double, Double>? = null
@@ -88,6 +92,9 @@ class Aboard : Service() {
         val kept = getSharedPreferences("relay", MODE_PRIVATE)
         val relay = kept.getString("url", "") ?: ""
         if (relay.startsWith("https://")) home = Home(relay, kept.getString("key", "") ?: "").also { it.begin() } else say("No relay is set: nobody at home can see this.")
+        val key = kept.getString("key", "") ?: ""
+        if (key.length >= 16) eyes = Eyes(key) { l -> val now2 = System.currentTimeMillis(); looked = now2 to l; l.mark(now2)?.let { fins = it } }.also { it.begin() }
+        else say("No key is set: the docking cameras can't be heard, so it won't land by itself.")
         if (OpenCVLoader.initLocal()) {
             val tags = Tags()
             mini.onFrame = { grey, w, h, at -> if (looking.compareAndSet(false, true)) seeing.execute { try { tags.look(grey, w, h, at)?.let { mark = it } } finally { looking.set(false) } } }
@@ -96,12 +103,12 @@ class Aboard : Service() {
         return START_STICKY
     }
 
-    /** The dock's lines: how it stands, what the cameras on the fins see, or the wind that its small sensor feels. */
+    /** The dock's lines: how it stands, or the wind that its small sensor feels. */
     private fun dockSays(line: String) {
         val now = System.currentTimeMillis()
         val said = Wire.said(line)          // stamped here: its clock isn't ours
         if (said != null) dockSaid = said.copy(atMs = now)
-        else Wire.seen(line)?.let { s -> s.fins?.let { fins = it.copy(atMs = now) }; if (s.gustMs != null) felt = s }
+        else Wire.seen(line)?.let { s -> if (s.gustMs != null) felt = s }
     }
 
     private fun tick() {
@@ -112,8 +119,9 @@ class Aboard : Service() {
         val c = carrier.said?.takeIf { now - carrier.heardMs < 5_000 }
         val power = if (carrier.percent < 0) null else Power(FULL_WH * carrier.percent / 100, FULL_WH, HOME_WH, dockSaid?.carrierTempC ?: -99.0, dockSaid?.sunW ?: 0.0)      // not known: too cold to charge
         val weather = home?.weather()?.with(felt?.windMs, felt?.gustMs)
-        val d = visit.step(Words(now, now, dockSaid, power, weather, t, mark, fins, from, c, home?.taken() ?: emptyList(), home?.heard() ?: false))
+        val d = visit.step(Words(now, now, dockSaid, power, weather, t, mark, fins, looked?.let { (at, l) -> l.deck == "other" && now - at < 1_000 } ?: false, from, c, home?.taken() ?: emptyList(), home?.heard() ?: false))
         Aboard.now = d
+        eyes?.look = Look.at(d.stage, from?.let { kotlin.math.hypot(it.first, it.second) })
 
         mini.send(d.mini, now)
         if (d.takeOff) mini.takeOff()
@@ -136,7 +144,7 @@ class Aboard : Service() {
     override fun onDestroy() {
         running = false
         clock.shutdownNow(); seeing.shutdown()
-        mini.send(null, System.currentTimeMillis()); dock.close(); home?.end(); wake?.release()
+        mini.send(null, System.currentTimeMillis()); dock.close(); eyes?.end(); home?.end(); wake?.release()
         super.onDestroy()
     }
 }

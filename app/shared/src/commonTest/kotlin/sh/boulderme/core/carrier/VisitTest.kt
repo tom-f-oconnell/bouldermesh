@@ -17,6 +17,7 @@ class VisitTest {
         var now = 0L; val clock0 = 1_798_000_000_000L
         var weather: Weather? = Weather(2.0, 3.0, 5.0)
         var power: Power? = Power(1400.0, 1685.0, 380.0, 15.0, 60.0)
+        var blocked = false
         var heard = true; private var n = 0L
         var left = false
         val visit = Visit({ object : Errand {
@@ -30,7 +31,7 @@ class VisitTest {
         fun step(vararg asks: Ask, madeMsAgo: Long = 500): Doing {
             val clock = clock0 + now
             val orders = asks.map { Order(++n, it, clock - madeMsAgo) }
-            val d = visit.step(Words(now, clock, dock.said(now), power, weather, mini.says(now), mini.mark(now).takeIf { mini.flying }, mini.fins(now).takeIf { mini.flying },
+            val d = visit.step(Words(now, clock, dock.said(now), power, weather, mini.says(now), mini.mark(now).takeIf { mini.flying }, mini.fins(now).takeIf { mini.flying }, blocked,
                 mini.n to mini.e, null, orders, heard))
             d.move?.let { dock.ask(it) }
             if (dock.pressed > presses) { presses = dock.pressed; mini.on = !mini.on; if (mini.on) mini.battery = (dock.inMini ?: 0).toDouble() }
@@ -80,6 +81,25 @@ class VisitTest {
         }
         println("visits: $landed of 60 back in the dock; $stuck")
         assertTrue(landed >= 58, "$landed: $stuck")
+    }
+
+    @Test fun waitsAboveWhileSomethingIsOnTheTray() {
+        val s = Site(errandS = 10.0); s.dock.inMini = 96
+        s.ask(Ask.OPEN); s.until(Stage.READY); s.ask(Ask.FLY); s.until(Stage.LANDING)
+        s.blocked = true
+        repeat(300) { s.step() }
+        assertEquals(Stage.LANDING, s.visit.stage); assertTrue(s.mini.h > Visit.BLOCKED_M, "${s.mini.h}"); assertTrue("on the tray" in s.last!!.says)
+        s.blocked = false
+        s.until(Stage.READY); assertTrue(s.dock.mini)
+    }
+
+    @Test fun theDockingCamerasLinesAreRead() {
+        val l = Wire.looked("""{"n": 5, "ageMs": 80, "deck": "mini", "x": 0.05, "y": -0.02, "z": 0.3, "turn": 4.0}""")!!
+        val m = l.mark(1000)!!
+        assertEquals(920, m.atMs); assertEquals(0.3, m.below); assertTrue(hypot(m.forward, m.right) in 0.053..0.055 && m.right < 0)
+        assertNull(Wire.looked("""{"n": 6, "ageMs": 80, "deck": "other"}""")!!.mark(1000))
+        assertEquals("""{"eyes":"away","n":7}""", Wire.tell(Look.at(Stage.WORKING, 9.0), 7))
+        assertEquals(Look.WATCH, Look.at(Stage.LANDING, 0.2)); assertEquals(Look.OFF, Look.at(Stage.READY, null))
     }
 
     @Test fun comesBackByItselfWhenThePersonCantBeHeard() {

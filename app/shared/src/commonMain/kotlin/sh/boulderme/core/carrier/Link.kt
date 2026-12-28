@@ -62,13 +62,34 @@ object Wire {
     fun order(s: String): Order? = try { json.decodeFromString(Order.serializer(), s) } catch (e: IllegalArgumentException) { null }
     fun said(s: String): DockSaid? = try { json.decodeFromString(DockSaid.serializer(), s) } catch (e: IllegalArgumentException) { null }
     @Serializable private data class Told(@SerialName("do") val move: Move? = null, val charge: Charging? = null, val dish: Boolean? = null)
-    /** The dock's other lines: the Mini as the cameras on the fins see it, and the wind there. */
-    @Serializable data class Seen(val fins: Mark? = null, val gustMs: Double? = null, val windMs: Double? = null)
+    /** The dock's other lines: the wind there. */
+    @Serializable data class Seen(val gustMs: Double? = null, val windMs: Double? = null)
     fun seen(s: String): Seen? = try { json.decodeFromString(Seen.serializer(), s) } catch (e: IllegalArgumentException) { null }
+    /** What the docking cameras' computer says (drone-carrier's aboard/eyes.py), and what it's told: see Looked and Look. */
+    fun looked(s: String): Looked? = try { json.decodeFromString(Looked.serializer(), s) } catch (e: IllegalArgumentException) { null }
+    fun tell(l: Look, n: Long) = """{"eyes":"${l.name.lowercase()}","n":$n}"""
     fun weather(s: String): Weather? = try { json.decodeFromString(Weather.serializer(), s) } catch (e: IllegalArgumentException) { null }
     /** One line for the dock's controller: a movement, or what to have switched on. */
     fun tell(m: Move) = json.encodeToString(Told.serializer(), Told(move = m))
     fun tell(c: Charging, dish: Boolean) = json.encodeToString(Told.serializer(), Told(charge = c, dish = dish))
+}
+
+/** What the two docking cameras are to do: learn how the empty deck looks, look for the Mini over it, or rest. */
+enum class Look {
+    OFF, AWAY, WATCH;
+    companion object {
+        /** `away`: metres the Mini is from the dock, by its own reckoning. */
+        fun at(s: Stage, away: Double?): Look = when (s) {
+            Stage.WORKING, Stage.RETURNING -> if (away != null && away > 3.0) AWAY else if (s == Stage.RETURNING) WATCH else OFF
+            Stage.LANDING -> WATCH
+            else -> OFF
+        }
+    }
+}
+
+/** One look: `deck` is clear, mini, other (something else is on it) or unknown. With mini, where its feet are, metres from the tray's middle: x to the carrier's right, y to its nose. */
+@Serializable data class Looked(val n: Long, val ageMs: Long, val deck: String, val x: Double? = null, val y: Double? = null, val z: Double? = null, val turn: Double = 0.0) {
+    fun mark(nowMs: Long): Mark? = if (deck == "mini" && x != null && y != null && z != null) fromCarrier(nowMs - ageMs, x, y, z, turn) else null
 }
 
 /** Which orders still count: in number order, once each, not too old. The clocks at both ends are set by the internet; `slackMs` is how far apart they may be. */

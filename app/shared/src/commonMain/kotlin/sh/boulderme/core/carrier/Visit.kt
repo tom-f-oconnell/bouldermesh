@@ -37,6 +37,7 @@ data class Words(
     val mini: Telemetry?,               // null: DJI's SDK hasn't found it
     val mark: Mark? = null,             // the tray's marks, by the Mini's camera
     val fins: Mark? = null,             // the Mini, by the carrier's cameras
+    val blocked: Boolean = false,       // those cameras see something else on the tray
     val from: Pair<Double, Double>? = null,     // the Mini from the dock by its own reckoning: metres north, east
     val carrier: Report.Carrier? = null,
     val orders: List<Order> = emptyList(),
@@ -70,6 +71,8 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
         const val AWAKE_MS = 15 * 60_000L
         const val BACK_OFF_M = 4.0
         const val HOPS = 3
+        const val BLOCKED_M = 1.2           // above this it waits for the tray to be clear; lower, it's the Mini that's in the way
+        const val BLOCKED_MS = 1_500L       // for this long, not at one odd look
     }
 
     var stage = Stage.SHUT; private set
@@ -88,6 +91,7 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
     private var asleep = true               // the Mini is off
     private var landedMs = -1L
     private var hops = 0
+    private var blockedMs = -1L
 
     private fun to(s: Stage, now: Long, why: String, moves: List<Move>? = null) { stage = s; sinceMs = now; says = why; seq = moves?.let { Sequence(it) } }
     private fun stick(why: String, now: Long) { stuck = why; to(Stage.STUCK, now, why) }
@@ -228,6 +232,12 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
                 // no marks in view, and it reckons that it has strayed: nearer first
                 if (s.phase == Landing.SEARCH && w.from != null && hypot(w.from.first, w.from.second) > 0.4 && (w.mark == null || now - w.mark.atMs > 1000))
                     s = s.copy(command = back(t, w.from.first, w.from.second))
+                if (!w.blocked) blockedMs = -1 else if (blockedMs < 0) blockedMs = now
+                if (blockedMs >= 0 && now - blockedMs >= BLOCKED_MS && t.flying && t.heightM > BLOCKED_M) {
+                    // it starts over once it's clear. If it never is, DJI's own low-battery landing is what's left, as when it gives up
+                    landing = null
+                    s = s.copy(command = Command.HOLD.copy(tilt = -90.0), phase = Landing.SEARCH, says = "Something is on the tray: waiting for it to go.")
+                }
                 says = s.says
                 when (s.phase) {
                     Landing.LANDED -> {
