@@ -13,9 +13,18 @@ tap() {     # tap <a button's text>
     [ -n "$at" ] || { echo "no \"$1\" on the screen"; return 1; }
     set -- $at; adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))
 }
+play_restarts() {       # play_restarts <when>: Google Play services restart to update whenever they like, and the app must live through it
+    local was play; was=$(adb shell pidof $ID); play=$(adb shell pidof com.google.android.gms.persistent)
+    adb shell dumpsys activity provider com.google.android.gms/.fonts.provider.FontsProvider | grep -E "$ID" | head -5
+    [ -n "$play" ] || { echo "::warning::no Play services running to restart $1"; return; }
+    adb shell su 0 kill -9 $play; sleep 4
+    [ "$(adb shell pidof com.google.android.gms.persistent)" != "$play" ] || { echo "::warning::Play services couldn't be stopped $1"; return; }
+    [ -n "$was" ] && [ "$(adb shell pidof $ID)" = "$was" ] || end 1 "the app died with Play services $1"
+    echo "lived through Play services restarting $1"
+}
 end() {
     adb logcat -d > "$OUT/logcat.txt"
-    [ "$1" = 0 ] || { echo "::error::$2"; picture failed; grep -E "AndroidRuntime: |python|chromium|planner|F DEBUG|F libc|lmkd|lowmemorykiller|has died|Killing|$ID" "$OUT/logcat.txt" | grep -v "avc: " | cut -c1-300 | tail -90; }
+    [ "$1" = 0 ] || { echo "::error::$2"; picture failed; grep -E "AndroidRuntime: |python|chromium|planner|F DEBUG|F libc|lmkd|lowmemorykiller|has died|Killing|$ID" "$OUT/logcat.txt" | grep -vE "avc: |AppsFilter" | cut -c1-300 | tail -90; }
     exit "$1"
 }
 adb install -r "$APK" || end 1 "it doesn't install"
@@ -24,9 +33,12 @@ adb shell settings put secure immersive_mode_confirmations confirmed     # else 
 adb shell am start -W -n $ID/.MainActivity; sleep 4; picture 1-open
 for i in $(seq 10); do tap "Flights" && break; tap "Wait"; sleep 3; done     # an emulator just started is slow, and may say its launcher is too
 [ "$i" -lt 10 ] || end 1 "the app didn't open"
-sleep 1; tap "(Plan flights|PLAN FLIGHTS)" || end 1 "the flights didn't show"
+play_restarts "at the first screen"
+for j in $(seq 10); do sleep 2; tap "(Plan flights|PLAN FLIGHTS)" && break; tap "Wait"; done
+[ "$j" -lt 10 ] || end 1 "the flights didn't show"
 sleep 15; picture 2-planner
 pid=$(adb shell pidof $ID); [ -n "$pid" ] || end 1 "the app died opening the planner"
+play_restarts "in the planner"
 adb forward tcp:9222 "localabstract:webview_devtools_remote_$pid"
 node "$HERE/flyer-planner.mjs" "$OUT" || end 1 "the planner's page failed"
 sleep 5; picture 5-chosen
