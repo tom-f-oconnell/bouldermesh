@@ -6472,6 +6472,9 @@ phone itself. A rewrite in Kotlin would have been a second planner to keep the s
 plan.json that `planner.py` leaves beside a flight only while it's approved as it is now. What went with the site: the
 outline found by itself (skyline.py's segmenter; `topoline.face()` is kept for if it's wanted in the app) and starting from
 one of a mesh's own photos (`flightmesh.py`, whose plane fitting `flightrock.py` uses). Starting from the mesh itself is above.
+The planner has a process of its own: in the emulator the whole app was killed about a minute after each start, at
+whatever step, because Android's web view had taken fonts from Google Play services and those restarted to update. On a
+phone that could come in mid-flight. `ci/flyer-emulator.sh` restarts them on purpose and looks that the flying lives on.
 
 **The pilot** (`Pilot.kt`) is a state machine with no clock of its own, stepped 20 times a second with the drone's
 telemetry and what vision saw; it answers with stick speeds, whether it holds control at all, a photo to take and a
