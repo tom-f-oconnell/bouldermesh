@@ -52,6 +52,17 @@ yellow ring), which for real the person does. The same button lands it and ends 
 Flying for real is asked for with "Fly for real…", by typing FLY, each time the app is opened; take off and fly to the start
 with the controller. STOP, or moving a stick, gives the controller back at once and the drone hovers.
 
+**Warnings.** What the drone reports is shown over the video, as in DJI Fly; a tap, or **Drone's warnings**, gives DJI's
+text, advice and code for each, those that are over, and the drone's height over take-off (`Warnings.kt`).
+
+**When something's wrong.** Unsure of its place beside rock, or in wind DJI warns of, the pilot backs up to 3 m straight
+out, hovers, and goes on when it's placed again. On a low battery, or **Return home**, it flies back the way it came and
+hovers 2 m over where it took off; it lands there by itself only for a low battery, and **Land** lands it there. It needs a
+chosen flight that was started, and it's a metre or two out, as GPS is. With the link lost, or the phone or app dead, the
+app can do nothing: the drone does what its own setting says, shown under **Drone's warnings** and changed there (hover,
+land, or return at a height you set, which must clear everything around). All of it can be rehearsed in Practice; none of
+it has been tried on a drone. [design.md](../../design.md#the-flying-app-appflyer-corefly) has why.
+
 **Distance from rock** changes the chosen plan's distances on the phone, from 0.5 m, with a warning under 2 m (`Nearer`): set
 nearer, only the photos of holds come in. **Find the drone** shows the last places it was heard from, with a map: they're
 kept each second it's connected, and stay on the phone if the app or the phone dies (`LastSeen.kt`).

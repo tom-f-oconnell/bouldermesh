@@ -19,12 +19,14 @@ class LoopTest {
         override fun send(c: Command, speed: Double) { sent += c }
         override fun tilt(deg: Double) { tilts += deg }
         override fun shoot(done: (String?) -> Unit) { shots++; done(null) }
+        var landings = 0; val order = ArrayList<String>()
+        override fun land(done: (String?) -> Unit) { landings++; order += "land after sticks ${sticks.lastOrNull()}"; done(null) }
     }
     private val go = Command(1.0, 0.0, 0.0, 0.0, -20.0)
     private class Mind(val go: Command) : Brain {
-        var control = true; var shoot = false; var done = false; var fail = false
+        var control = true; var shoot = false; var done = false; var fail = false; var land = false
         val heard = ArrayList<Telemetry>()
-        override fun step(nowMs: Long, t: Telemetry, seen: List<Seen>): Step { heard += t; if (fail) error("boom"); return Step(go, control, shoot, "going", done) }
+        override fun step(nowMs: Long, t: Telemetry, seen: List<Seen>): Step { heard += t; if (fail) error("boom"); return Step(go, control, shoot, "going", done, land) }
     }
     private fun loop(c: Fake, b: Brain, said: ArrayList<String> = ArrayList()) = Loop(c, b, 1.5) { said += it }
 
@@ -65,6 +67,17 @@ class LoopTest {
         val c = Fake(); val m = Mind(go); val l = loop(c, m); l.start(); l.tick(10)
         c.t = c.t!!.copy(atMs = 100); l.tick(900); assertTrue(m.heard.last().linkOk); l.tick(1200); assertFalse(m.heard.last().linkOk)
         c.t = null; l.tick(1250); assertFalse(l.holding); assertEquals(false, c.sticks.last())
+    }
+
+    @Test fun landsOnlyWhenTheBrainSaysAndAfterGivingTheSticksBack() {
+        val c = Fake(); val m = Mind(go); val said = ArrayList<String>(); val l = loop(c, m, said); l.start(); l.tick(10)
+        assertEquals(0, c.landings)
+        m.control = false; m.land = true; l.tick(60)
+        assertEquals(1, c.landings); assertEquals(listOf("land after sticks false"), c.order); assertFalse(l.holding); assertTrue(said.any { "Landing" in it })
+        // a stick held that tick: the person has it, and it isn't told to land
+        val d = Fake(); val n = Mind(go); val k = loop(d, n); k.start(); k.tick(10)
+        d.t = d.t!!.copy(stickTouched = true); n.control = false; n.land = true; k.tick(60)
+        assertEquals(0, d.landings); assertFalse(k.holding)
     }
 
     @Test fun aFailingOrFinishedBrainEndsIt() {

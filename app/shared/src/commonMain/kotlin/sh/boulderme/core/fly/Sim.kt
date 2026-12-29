@@ -248,7 +248,7 @@ class Flown(
 
 /**
  * Flies a plan in the simulator with a user who does what they're told: starts, presses go when lined up, changes
- * batteries (and is back near the next waypoint with a full one), and follows nothing. `each` is called every step,
+ * batteries (and is back near the next waypoint with a full one), lets it land when it has come home, and follows nothing. `each` is called every step,
  * for tests that meddle. Stops when done or after maxS seconds.
  */
 fun simFly(pilot: Pilot, sim: Sim, maxS: Double = 3600.0, each: (Step?) -> Unit = {}): Flown {
@@ -260,14 +260,16 @@ fun simFly(pilot: Pilot, sim: Sim, maxS: Double = 3600.0, each: (Step?) -> Unit 
         each(last)
         val step = pilot.step(sim.nowMs, sim.telemetry(), sim.seen())
         last = step
+        if (step.land) { sim.flying = false; sim.advance(null, 100); continue }     // it lands, and the pilot hears that it has
         when (step.phase) {
             Phase.CHECKS -> pilot.press(Press.START)
             Phase.LINING_UP -> if (step.ready) pilot.press(Press.GO)
             Phase.BATTERY -> {
                 val w = plan.waypoints.getOrNull(step.waypoint)?.place ?: break
                 val off = Pilot.rockAway(r, w.x, w.y, w.z)         // flown back to a metre further from the rock, and to one side
-                sim.battery = 100.0; sim.put(Place(w.x + off.nx + 0.8 * off.ny, w.y + off.ny - 0.8 * off.nx, w.z + off.nz, w.turn, w.tilt)); pilot.press(Press.RESUME)
+                sim.battery = 100.0; sim.flying = true; sim.put(Place(w.x + off.nx + 0.8 * off.ny, w.y + off.ny - 0.8 * off.nx, w.z + off.nz, w.turn, w.tilt)); pilot.press(Press.RESUME)
             }
+            Phase.HOME -> pilot.press(Press.LAND)       // over where it took off: lands it
             Phase.DONE -> break
             else -> {}
         }
@@ -278,9 +280,11 @@ fun simFly(pilot: Pilot, sim: Sim, maxS: Double = 3600.0, each: (Step?) -> Unit 
             val at = "at ${sim.nowMs / 1000} s, waypoint ${step.waypoint}"
             if (c < r.clear_m) breaches.getOrPut("rock") { "within ${r.clear_m} m of the real rock ($at)" }
             if (p < r.nearest_plane_m) breaches.getOrPut("plane") { "within ${r.nearest_plane_m} m of the planned rock ($at)" }
-            if (sim.x < r.box.x0 || sim.x > r.box.x1 || sim.y < r.box.y0 || sim.y > r.box.y1) breaches.getOrPut("box") { "outside the box ($at)" }
-            outside = max(outside, max(max(r.box.x0 - sim.x, sim.x - r.box.x1), max(max(r.box.y0 - sim.y, sim.y - r.box.y1), max(r.lowest_m - sim.z, sim.z - r.highest_m))))
-            if (sim.z < r.lowest_m || sim.z > r.highest_m) breaches.getOrPut("height") { "outside the heights ($at)" }
+            // (coming home, the way it was flown here may leave the plan's box and heights: only the rock counts then)
+            val within = step.phase != Phase.RETURNING && step.phase != Phase.HOME
+            if (within && (sim.x < r.box.x0 || sim.x > r.box.x1 || sim.y < r.box.y0 || sim.y > r.box.y1)) breaches.getOrPut("box") { "outside the box ($at)" }
+            if (within) outside = max(outside, max(max(r.box.x0 - sim.x, sim.x - r.box.x1), max(max(r.box.y0 - sim.y, sim.y - r.box.y1), max(r.lowest_m - sim.z, sim.z - r.highest_m))))
+            if (within && (sim.z < r.lowest_m || sim.z > r.highest_m)) breaches.getOrPut("height") { "outside the heights ($at)" }
         }
         step.photo?.let { n ->
             val w = plan.waypoints.first { it.n == n }

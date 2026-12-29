@@ -1,6 +1,7 @@
 package sh.boulderme.flyer
 
 import sh.boulderme.core.fly.Command
+import sh.boulderme.core.fly.Own
 import sh.boulderme.core.fly.Telemetry
 
 /*
@@ -53,6 +54,10 @@ object Sticks {
         val satellites: Int = 0, val battery: Int = 0, val flying: Boolean = false,
         val leftH: Int = 0, val leftV: Int = 0, val rightH: Int = 0, val rightV: Int = 0,   // the controller's sticks
         val linkOk: Boolean = false, val videoAgeMs: Long = Long.MAX_VALUE,
+        val goingHome: Boolean = false,     // DJI's own return to home is flying it
+        val landingItself: Boolean = false, // or its own landing, which the app didn't ask for
+        val wind: Int = 0,                  // FlightWindWarning: 0 none, 1 take care, 2 too strong
+        val ground: Float = Float.NaN,      // metres to the ground by the downward sensor, when it's reading
     )
 
     fun telemetry(r: Raw, atMs: Long): Telemetry {
@@ -65,6 +70,8 @@ object Sticks {
             gps = if (r.gpsLevel in 0..10) minOf(5, r.gpsLevel) else 0, satellites = r.satellites, battery = r.battery,
             flying = r.flying, stickTouched = listOf(r.leftH, r.leftV, r.rightH, r.rightV).any { kotlin.math.abs(it) > STICK_TOUCHED },
             linkOk = r.linkOk, videoAgeMs = r.videoAgeMs,
+            own = if (r.goingHome) Own.GOING_HOME else if (r.landingItself) Own.LANDING else Own.NONE,
+            wind = r.wind.coerceIn(0, 2), groundM = if (r.ground.isNaN() || r.ground <= 0f) null else r.ground.toDouble(),
         )
     }
 

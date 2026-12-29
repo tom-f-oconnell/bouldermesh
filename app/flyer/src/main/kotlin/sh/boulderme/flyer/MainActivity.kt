@@ -63,6 +63,7 @@ class MainActivity : Activity() {
     private lateinit var video: TextureView
     private lateinit var status: TextView
     private lateinit var said: TextView
+    private lateinit var warn: TextView          // what the drone says is wrong, over the video
     private lateinit var practice: PracticeView
     private lateinit var practiceButton: Button
     private lateinit var scoutButton: Button
@@ -113,6 +114,7 @@ class MainActivity : Activity() {
         fun over(size: Float) = TextView(this).apply { textSize = size; setTextColor(Color.WHITE); setBackgroundColor(Color.argb(140, 0, 0, 0)); setPadding(dp(8), dp(3), dp(8), dp(3)) }
         status = over(12f)
         said = over(15f).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        warn = over(14f).apply { gravity = Gravity.CENTER_HORIZONTAL; visibility = View.GONE; setOnClickListener { droneSays() } }
         practiceButton = button("Practice") { practise() }
         scoutButton = button("Scout a wall") { scout() }
         val picture = object : FrameLayout(this) {      // always 16:9, as the drone's video is: vision reads the view back whole
@@ -127,16 +129,19 @@ class MainActivity : Activity() {
             addView(picture, FrameLayout.LayoutParams(match, match, Gravity.CENTER))
             addView(practice, match, match)
             addView(column(button("Flights") { pick() } to 1f, scoutButton to 1f, practiceButton to 1f, button("Distance from rock") { askDistance() } to 1f,
-                button("Find the drone") { find() } to 1f, button("Fly for real…") { askReal() } to 1f),
+                button("Find the drone") { find() } to 1f, button("Drone's warnings") { droneSays() } to 1f, button("Fly for real…") { askReal() } to 1f),
                 FrameLayout.LayoutParams(dp(130), match).apply { topMargin = dp(56); bottomMargin = dp(4) })
             addView(status, FrameLayout.LayoutParams(match, wrap, Gravity.TOP))
-            addView(said, FrameLayout.LayoutParams(match, wrap, Gravity.BOTTOM).apply { marginStart = dp(134) })
+            addView(LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; addView(warn, match, wrap); addView(said, match, wrap) },
+                FrameLayout.LayoutParams(match, wrap, Gravity.BOTTOM).apply { marginStart = dp(134) })
         }
         // Stop: always there, always the biggest
         val right = column(button("STOP", Color.rgb(200, 0, 0), 30) { stopPressed() } to 3f,
             button("Start / Go / Resume", Color.rgb(0, 110, 60)) { go() } to 1.3f,
             row(button("Pause") { press(Press.PAUSE, "Nothing to pause.") },
                 button("Follow climber") { press(Press.FOLLOW, "This plan has no climber to follow, or it isn't the moment.") }) to 1f,
+            row(button("Return home", Color.rgb(20, 80, 150)) { home() },
+                button("Land") { press(Press.LAND, "Land is for when it has come home and hovers over where it took off. Anywhere else, land it with the controller.") }) to 1.2f,
             button("Photo") { drone?.shoot { say(it?.let { e -> "No photo: $e" } ?: "Photo taken.") } ?: say("No drone.") } to 1f,
             row(button("Camera level") { drone?.tilt(0.0) ?: say("No drone.") }, button("Camera down 30°") { drone?.tilt(-30.0) ?: say("No drone.") }) to 1f)
         setContentView(LinearLayout(this).apply {
@@ -205,7 +210,8 @@ class MainActivity : Activity() {
         status.text = buildString {
             append(if (d == null) (if (BuildConfig.DJI_KEY_SET) "DJI is off. " else "No DJI key. ") else if (!d.connected) "No drone. " else "${d.model ?: "Drone"}: ")
             append(if (d?.real == true) "FOR REAL. " else if (d?.simulating == true) "PRACTICE, motors still. " else "")
-            if (t != null) append("%.1f m up, %d%% battery, %d satellites, heading %.0f, tilt %.0f. ".format(t.heightM, t.battery, t.satellites, t.yawDeg, t.tiltDeg))
+            if (t != null) append("%.1f m above take-off%s, %d%% battery, %d satellites, heading %.0f, tilt %.0f. ".format(t.heightM,
+                t.groundM?.let { ", ground %.1f m below".format(it) } ?: "", t.battery, t.satellites, t.yawDeg, t.tiltDeg))
             plan?.let { append("Plan: ${it.name}. ") }
             if (l != null) {
                 val c = l.last.command
@@ -214,6 +220,13 @@ class MainActivity : Activity() {
                 if (recording == null) append("\nPilot: ${l.last.says}")
             }
             making?.let { append("\n$it") }
+        }
+        val wrong = d?.takeIf { it.connected }?.warnings
+        val strip = wrong?.strip()
+        warn.visibility = if (strip == null) View.GONE else View.VISIBLE
+        if (strip != null) {
+            warn.text = "⚠ $strip"
+            warn.setBackgroundColor(if (wrong.now.any { it.serious }) Color.argb(225, 190, 20, 20) else Color.argb(225, 190, 120, 0))
         }
         recording?.let { return record(it, d, t) }
         toMake?.let { id -> if (d?.connected != true || t?.flying != true) { toMake = null; makeShape(id) } }
@@ -352,7 +365,7 @@ class MainActivity : Activity() {
     private fun begin() {
         val d = drone ?: return
         val p = plan ?: return
-        val b = Wiring.brain(p)
+        val b = Wiring.brain(p, d.way)
         b.pilot.notice?.let { say(it) }
         brain = b
         val l = Loop(d, b, p.rules.speed_ms, ::say)
@@ -380,8 +393,8 @@ class MainActivity : Activity() {
         if (plan == null) return say("Choose an approved flight first (under Flights).")
         d.mayNot()?.let { return say("Not flying: $it. Press Practice, or confirm flying for real.") }
         if (d.simulating && !flying(d)) return practiceTakeOff(3)
-        if (loop?.running != true) {            // a new pilot, which must hear the drone before it can start
-            loop = null; begin()
+        if (loop?.running != true || (brain as? Wiring.PilotBrain)?.over == true) {     // a new pilot, which must hear the drone before it can start
+            loop?.stop("The plan again."); loop = null; begin()
             ui.postDelayed({ if (loop?.running == true) go() }, 400)
             return
         }
@@ -391,12 +404,86 @@ class MainActivity : Activity() {
 
     private fun press(p: Press, otherwise: String) { if (loop?.press(p) != true) say(otherwise) }
 
+    /**
+     * Return home: the pilot flies it back the way it came (Pilot.kt) and hovers over where it took off. Also after STOP,
+     * or with the plan done, for which a new pilot is made: it goes by the way the drone has flown since it took off,
+     * which the drone keeps whatever pilot there is.
+     */
+    private fun home(again: Boolean = true) {
+        val d = drone ?: return say("No drone.")
+        if (recording != null) return say("End scouting first: it's flown by hand.")
+        if (plan == null) return say("Choose a flight first (under Flights): coming home is flown by its pilot. Without one, fly it back by hand.")
+        d.mayNot()?.let { return say("Not flying: $it.") }
+        if (!flying(d)) return say("The drone isn't in the air.")
+        if (loop?.running != true) {
+            if (!again) return say("The pilot didn't start: fly it back by hand.")
+            loop = null; begin()
+            ui.postDelayed({ home(false) }, 500)
+            return
+        }
+        climb = null
+        if (loop?.press(Press.HOME) != true) say(if (d.telemetry(System.currentTimeMillis())?.stickTouched == true) "Let go of the sticks, then press Return home." else "It's coming home already, or can't be told to now: " + (loop?.last?.says ?: ""))
+    }
+
+    // ---- what the drone says is wrong ------------------------------------------------------------------------------
+    private fun lostLinkWords(d: Drone) = when (d.lostLink) {
+        "GO_HOME" -> "returns to home by itself: a climb straight up to ${d.homeHeightM?.let { "$it m" } ?: "its return height"} above where it took off (if it's lower), then a straight line, then a landing"
+        "HOVER" -> "hovers where it is until the link is back, or the battery is so low that it lands there"
+        "LANDING" -> "lands where it is"
+        else -> "does what it's set to in DJI's own app (it didn't tell this app${d.lostLinkUnknown?.let { ": $it" } ?: ""})"
+    }
+
+    /** All the drone says is wrong, with DJI's advice and codes; and what it will do by itself where the app can't act. */
+    private fun droneSays() {
+        val d = drone ?: return say("No drone.")
+        val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+        val t = d.telemetry(System.currentTimeMillis())
+        val text = buildString {
+            append(d.warnings.text { time.format(java.util.Date(it)) })
+            if (t != null) append("Height: %.1f m above where it took off, by air pressure (it wanders by a metre or so). ".format(t.heightM) +
+                (t.groundM?.let { "Its downward sensor has the ground %.1f m below.".format(it) } ?: "Its downward sensor gives no distance to the ground now (it reads only within some metres of it).") + "\n\n")
+            append("If the link between the controller and the drone is lost, the app can do nothing, and the drone ${lostLinkWords(d)}.\n\n")
+            append("If the phone or the app dies, the drone stops and hovers, and the controller flies it (its mode switch or pause button takes it back if the sticks don't answer).\n\n")
+            append("When its battery is nearly empty, the drone lands by itself wherever it is; the app's pilot comes home well before that.")
+        }
+        AlertDialog.Builder(this).setTitle(if (d.warnings.now.isEmpty()) "The drone's warnings: none now" else "The drone's warnings").setMessage(text)
+            .setPositiveButton("Close", null)
+            .setNeutralButton("If the link is lost…") { _, _ -> askLostLink(d) }
+            .setNegativeButton("Share") { _, _ ->
+                runCatching { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Share")) }
+            }.show()
+    }
+
+    /** DJI's own setting, kept in the drone: what it does with no link to the controller. Beside rock, its return climbs straight up first. */
+    private fun askLostLink(d: Drone) {
+        if (!d.connected) return say("No drone.")
+        val choices = listOf("GO_HOME" to "Return to home (DJI's own: straight up to its return height, then straight back)", "HOVER" to "Hover where it is", "LANDING" to "Land where it is")
+        val height = "Set the return height (now ${d.homeHeightM?.let { "$it m" } ?: "unknown"})…"
+        AlertDialog.Builder(this).setTitle("With no link, the drone now ${lostLinkWords(d).substringBefore(":").substringBefore(" until")}. Change it to:")
+            .setItems((choices.map { it.second } + height).toTypedArray()) { _, n ->
+                if (n == choices.size) return@setItems askHomeHeight(d)
+                d.setLostLink(choices[n].first) { failed -> say(if (failed == null) "Set in the drone: with no link, it ${lostLinkWords(d).substringBefore(":")}." else "The drone wouldn't take that setting: $failed. Set it in DJI's own app.") }
+            }.setNegativeButton("Leave it", null).show()
+    }
+
+    private fun askHomeHeight(d: Drone) {
+        val box = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER; setText((d.homeHeightM ?: 30).toString()) }
+        AlertDialog.Builder(this).setTitle("Return height, metres")
+            .setMessage("How high above where it took off DJI's own return to home climbs before it comes back: higher than the top of the rock and the trees between. 20 to 500.")
+            .setView(box)
+            .setPositiveButton("Set") { _, _ ->
+                val m = box.text.toString().toIntOrNull()?.takeIf { it in 20..500 } ?: return@setPositiveButton say("Not changed: 20 to 500 metres.")
+                d.setHomeHeight(m) { failed -> say(if (failed == null) "Set in the drone: its own return climbs to $m m." else "The drone wouldn't take that height: $failed. Set it in DJI's own app.") }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
     private fun stopPressed() = stop(if (drone?.simulating == true) "Stopped: the practice drone hovers where it is. End practice turns the simulator off."
         else "Stopped by you: the sticks are yours, the drone hovers.")
 
     private fun stop(why: String) {
         climb = null
         loop?.let { it.press(Press.STOP); it.stop(why) }
+        drone?.way?.let { w -> synchronized(w) { w.near = false } }      // flown by hand from here
         // and whether or not a plan was flying: give the sticks back
         drone?.sticks(false)
         say(why)

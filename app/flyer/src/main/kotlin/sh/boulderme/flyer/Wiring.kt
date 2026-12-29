@@ -11,22 +11,27 @@ import sh.boulderme.core.fly.Place
 import sh.boulderme.core.fly.Press
 import sh.boulderme.core.fly.Seen
 import sh.boulderme.core.fly.Telemetry
+import sh.boulderme.core.fly.Way
 
 /*
  * The one place the shared pilot and vision (sh.boulderme.core.fly: Pilot, PhotoEyes) are made for a plan, and the
  * pilot's answers put as the loop wants them. Nothing here decides anything.
  */
 object Wiring {
+    /** The pilot's way home (Way) is added to by the drone's own thread too (Drone.kt): every use of either is under its lock. */
     class PilotBrain(val pilot: Pilot) : Brain {
-        override fun step(nowMs: Long, t: Telemetry, seen: List<Seen>): Step {
+        override fun step(nowMs: Long, t: Telemetry, seen: List<Seen>): Step = synchronized(pilot.way) {
             val s = pilot.step(nowMs, t, seen)
-            return Step(s.command, s.control, s.photo != null, s.phase.name.lowercase().replace('_', ' ') + ": " + s.say, s.phase == Phase.DONE)
+            // done in the air isn't the end: it can still be asked to come home. On the ground it is
+            Step(s.command, s.control, s.photo != null, s.phase.name.lowercase().replace('_', ' ') + ": " + s.say, s.phase == Phase.DONE && !t.flying, s.land)
         }
-        override fun press(p: Press): Boolean = pilot.press(p)
+        override fun press(p: Press): Boolean = synchronized(pilot.way) { pilot.press(p) }
         override fun about(): Place? = pilot.place
+        /** The plan is done with: Start means a new flight of it. */
+        val over: Boolean get() = pilot.phase == Phase.DONE
     }
 
-    fun brain(plan: FlightPlan): PilotBrain = PilotBrain(Pilot(plan))
+    fun brain(plan: FlightPlan, way: Way): PilotBrain = PilotBrain(Pilot(plan, way))
 
     /** `grey`: the plan's photo, upright, w*h bytes. `people`: null tells of no climber. Rock is told by colour alone. `view` reads a view of the plan's mesh. */
     fun eyes(plan: FlightPlan, grey: ByteArray, w: Int, h: Int, people: PersonDetector?, view: (FlightPlan.View) -> EyesPicture): PhotoEyes =

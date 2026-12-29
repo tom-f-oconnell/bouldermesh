@@ -33,7 +33,13 @@ data class Telemetry(
     val stickTouched: Boolean,      // the user moved a stick on the controller
     val linkOk: Boolean,
     val videoAgeMs: Long,           // how old the newest video frame is
+    val own: Own = Own.NONE,        // what the drone is doing of its own accord, which the app must not fight
+    val wind: Int = 0,              // the drone's own wind warning: 0 none, 1 take care, 2 too strong
+    val groundM: Double? = null,    // how far the ground is below, where its downward sensor says (some ten metres at most)
 )
+
+/** The drone flying itself: its own return to home (lost link, low battery, the controller's button), or its own landing. */
+enum class Own { NONE, GOING_HOME, LANDING }
 
 /** What the pilot asks: speeds in the drone's own frame (m/s), a turning rate (deg/s) and the gimbal's tilt (deg). */
 data class Command(val forward: Double, val right: Double, val up: Double, val yawRate: Double, val tilt: Double) {

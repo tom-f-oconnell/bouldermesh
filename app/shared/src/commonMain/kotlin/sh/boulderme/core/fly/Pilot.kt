@@ -28,15 +28,22 @@ import kotlin.math.tan
  * gives it back); come nearer the rock than rules.nearest_plane_m by its own estimate, or than rules.clear_m by range;
  * leave rules.box or lowest_m..highest_m; fly on blind (old video, lost link, poor GPS with no vision, an estimate
  * too unsure, a climber it can't see). No distance from the rock is written in this file: all come from the plan's rules.
+ *
+ * When something's wrong. Too unsure of its place, or the drone itself warns of strong wind: it backs straight out from
+ * the rock to BACK_TO_M from it (BACK_M at most), hovers there, and goes on when it's placed again. A low battery, or
+ * the user's asking: it comes home, first back the way the pilot itself flew beside the rock (its own places, by the
+ * picture: never blind), then back the way it was flown here from where it took off (Way.kt, by GPS), and hovers
+ * over that; it lands there by itself only for a low battery. The drone flying itself (its own return to home or
+ * landing): the app lets go at once. A lost link it can do nothing about: that's the drone's own setting.
  */
 
-enum class Phase { CHECKS, LINING_UP, WAYPOINTS, BATTERY, FOLLOWING, PAUSED, HANDED_BACK, DONE }
+enum class Phase { CHECKS, LINING_UP, WAYPOINTS, BATTERY, FOLLOWING, PAUSED, HANDED_BACK, RETURNING, HOME, DONE }
 
 /** Why it's hovering rather than flying on, when it is. */
-enum class Hover { LINK, VIDEO, GPS, UNSURE, CLIMBER_LOST, CLIMBER_NEAR }
+enum class Hover { LINK, VIDEO, WIND, GPS, UNSURE, CLIMBER_LOST, CLIMBER_NEAR }
 
 /** What the user can press. */
-enum class Press { START, GO, PAUSE, RESUME, FOLLOW, STOP }
+enum class Press { START, GO, PAUSE, RESUME, FOLLOW, STOP, HOME, LAND }
 
 /** A photo it asked for: the waypoint, where it thought it was, and whether it had stopped short of the waypoint. */
 data class Shot(val n: Int, val at: Place, val short: Boolean)
@@ -44,14 +51,15 @@ data class Shot(val n: Int, val at: Place, val short: Boolean)
 /**
  * One step's answer. `control` false means the app must not be sending stick commands at all: the user is flying.
  * `photo` is the waypoint number to photograph now (once), `at` and `sdM` where it thinks the drone is and how
- * unsure, `ready` (lining up only) that GO would be taken.
+ * unsure, `ready` (lining up only) that GO would be taken. `land` (once): the drone is over where it took off and is to
+ * land there now, by its own landing.
  */
 data class Step(
     val command: Command, val control: Boolean, val photo: Int?, val say: String, val phase: Phase,
-    val hover: Hover?, val at: Place?, val sdM: Double, val waypoint: Int, val ready: Boolean = false,
+    val hover: Hover?, val at: Place?, val sdM: Double, val waypoint: Int, val ready: Boolean = false, val land: Boolean = false,
 )
 
-class Pilot(val plan: FlightPlan) {
+class Pilot(val plan: FlightPlan, val way: Way = Way()) {
     companion object {
         // ---- when it won't fly on
         const val VIDEO_STALE_MS = 1000L        // video older than this is no video
@@ -111,6 +119,21 @@ class Pilot(val plan: FlightPlan) {
         const val NO_ROCK = 0.15                // less rock than this in the middle of the picture is no rock
         const val ROCK_WAIT_MS = 3000L          // with no word on rock for this long, it's taken as none
 
+        // ---- when something's wrong
+        const val BACK_TO_M = 4.0               // too unsure of its place, it backs out to this far from the rock
+        const val BACK_M = 3.0                  // but by no more than this
+        const val BACK_WAIT_MS = 1000L          // once it has been too unsure for this long
+        const val BACK_KEEP_MS = 5000L          // placed again for this long, the next time counts afresh
+        const val CRUMB_M = 0.5                 // its own places beside the rock are kept this far apart
+        const val CRUMB_SHORT_M = 1.0           // and flown between directly when this near each other
+        const val CRUMBS_MOST = 4000
+        const val RETURN_MS = 1.5               // the fastest it comes home
+        const val WAY_TOL_M = 0.6               // a place on the way home is reached when this near
+        const val HOME_M = 2.0                  // it hovers this high over where it took off
+        const val HOME_NEAR_M = 2.0             // and comes no lower than that within this of it
+        const val HOME_WAIT_MS = 5000L          // before landing there by itself, for a low battery
+        const val BACK_EVERY_MS = 3000L         // how often the way home is measured, for the battery
+
         // ---- battery
         const val LAND_PCT = 20.0               // what must be left on landing
         const val START_PCT = 30                // not started on less
@@ -127,7 +150,8 @@ class Pilot(val plan: FlightPlan) {
         const val PERSON_M = 1.7                // how tall a person is taken to be
         const val NEAR_SHARE = 0.6              // looking nearer than this share of away_m: hover
 
-        private val HOLDING = setOf(Phase.WAYPOINTS, Phase.FOLLOWING, Phase.PAUSED)
+        private val HOLDING = setOf(Phase.WAYPOINTS, Phase.FOLLOWING, Phase.PAUSED, Phase.RETURNING, Phase.HOME)
+        private val WORKING = setOf(Phase.WAYPOINTS, Phase.FOLLOWING, Phase.PAUSED)
 
         fun wrap(deg: Double): Double { var d = deg % 360.0; if (d > 180) d -= 360; if (d <= -180) d += 360; return d }
         private fun rad(deg: Double) = deg * kotlin.math.PI / 180.0
@@ -243,7 +267,18 @@ class Pilot(val plan: FlightPlan) {
     private var lowBattery = false
     private var from: Place? = null         // where the leg to waypoint i began
     private var lineAt: Place? = plan.start?.place ?: wps.firstOrNull()?.place ?: plan.follow?.rail?.firstOrNull()?.place
-    private var home: Place? = null         // where it first took over: what the battery must get it back to
+    // ---- coming home, and backing out
+    private val crumbs = ArrayList<Place>() // where the pilot itself has flown since it last took over, the first where it took over
+    private var hBackM = 0.0                // how far it is home from the first of them, by the way it was flown here
+    private var backM = 0.0; private var backAtMs = Long.MIN_VALUE / 2     // the way home from here, and when that was measured
+    private var unsureAt: Long? = null      // since when it has been too unsure to stay beside the rock
+    private var sureAt: Long? = null        // since when it's been placed again
+    private var backFrom: Place? = null; private var backWay = doubleArrayOf(0.0, 1.0, 0.0); private var backBy = 0.0
+    private var trace: List<Place> = emptyList(); private var traceI = 0       // its own places to go back through
+    private var wayBack: List<Way.At>? = null; private var wayLeft = DoubleArray(0); private var wayI = 0
+    private var homeWhy = ""; private var landAtHome = false; private var landNow = false
+    private var homeAt: Long? = null
+    private var landed = false              // it was told to land where it took off
     private var settledAt: Long? = null
     private var shotAt: Long? = null
     private var blockedAt: Long? = null
@@ -269,7 +304,8 @@ class Pilot(val plan: FlightPlan) {
         when (p) {
             Press.START -> if (phase == Phase.CHECKS && t != null && checks(t).isEmpty()) { phase = Phase.LINING_UP; return true }
             Press.GO -> if (phase == Phase.LINING_UP && t != null && ready(t.atMs, t) == null) {
-                if (home == null) home = place
+                crumbs.clear(); place?.let { crumbs += it }
+                hBackM = way.at(t)?.let { way.lengthBack(it) } ?: 0.0; backAtMs = Long.MIN_VALUE / 2
                 from = place; settledAt = null; shotAt = null; blockedAt = null; onRail = false
                 phase = if (wantFollow || next() >= wps.size) Phase.FOLLOWING.also { wantFollow = true } else Phase.WAYPOINTS
                 if (phase == Phase.FOLLOWING && plan.follow == null) phase = Phase.DONE
@@ -281,6 +317,8 @@ class Pilot(val plan: FlightPlan) {
                 // after the user has flown by hand: only with the sticks let go, and by lining up again from wherever it is now
                 Phase.HANDED_BACK -> if (t != null && !t.stickTouched) { lineUp(back); return true }
                 Phase.BATTERY -> { lowBattery = false; lineUp(Phase.WAYPOINTS); return true }
+                // over where it took off: on with the plan, by lining up again
+                Phase.HOME -> { lineUp(back); return true }
                 else -> {}
             }
             Press.FOLLOW -> if (plan.follow != null && problems.isEmpty() && phase in setOf(Phase.DONE, Phase.PAUSED, Phase.WAYPOINTS, Phase.LINING_UP)) {
@@ -289,6 +327,13 @@ class Pilot(val plan: FlightPlan) {
                 return true
             }
             Press.STOP -> if (phase != Phase.CHECKS) { phase = Phase.DONE; return true }
+            // home: from anything, as long as it's in the air and the sticks are let go
+            Press.HOME -> if (t != null && t.flying && !t.stickTouched && phase != Phase.RETURNING && phase != Phase.HOME) {
+                if (phase == Phase.WAYPOINTS || phase == Phase.FOLLOWING) back = phase
+                else if (phase != Phase.PAUSED && phase != Phase.HANDED_BACK && phase != Phase.BATTERY) back = Phase.WAYPOINTS
+                goHome("Coming home", false); return true
+            }
+            Press.LAND -> if (phase == Phase.HOME && t != null && t.flying) { landNow = true; return true }
         }
         return false
     }
@@ -296,6 +341,7 @@ class Pilot(val plan: FlightPlan) {
     private fun lineUp(to: Phase) {
         wantFollow = to == Phase.FOLLOWING || (to == Phase.PAUSED && back == Phase.FOLLOWING)
         lineAt = if (wantFollow) followPlace() else wps.getOrNull(next())?.place
+        landed = false; unsureAt = null; backFrom = null
         phase = Phase.LINING_UP
     }
 
@@ -330,8 +376,22 @@ class Pilot(val plan: FlightPlan) {
             val n = hypot(gustX, gustY); if (n > GUST_MAX_MS) { gustX *= GUST_MAX_MS / n; gustY *= GUST_MAX_MS / n }
             gustWorst = max(gustWorst, min(n, GUST_MAX_MS))
         } else { modelX = vx; modelY = vy; gustX = 0.0; gustY = 0.0 }      // the user's flying isn't wind
+        // where it has been: by GPS since it took off, and by its own reckoning where the pilot has flown it
+        way.near = mine && phase in WORKING
+        way.heard(t)
+        if (t.stickTouched) crumbs.clear()          // flown by hand from here: its own places no longer lead to where it is
+        else if (mine && has && phase in WORKING) place?.let { p ->
+            val last = crumbs.lastOrNull()
+            if (last == null || sqrt((p.x - last.x) * (p.x - last.x) + (p.y - last.y) * (p.y - last.y) + (p.z - last.z) * (p.z - last.z)) >= CRUMB_M) {
+                if (crumbs.size >= CRUMBS_MOST) { val keep = crumbs.filterIndexed { k, _ -> k == 0 || k % 2 == 1 }; crumbs.clear(); crumbs += keep }
+                crumbs += p
+            }
+        }
         sentX = 0.0; sentY = 0.0
         ranges.removeAll { nowMs - it.atMs > RANGE_KEEP_MS }
+        // the drone flying itself (its own return to home, its own landing): never fought
+        if (phase in HOLDING && t.own != Own.NONE) return handBack((if (t.own == Own.GOING_HOME) "The drone is returning to home by itself, straight and at its own height: " +
+            "the app has let go. The controller's return button stops it." else "The drone is landing by itself: the app has let go.") + " Press resume to give the flight back.")
         // a stick touched: theirs at once, whatever else is true, and it stays theirs until they press resume
         if (phase in HOLDING && t.stickTouched) return handBack("You have the sticks. Press resume to give the flight back.")
         if (phase in HOLDING && !t.flying) return handBack("The drone has landed.")
@@ -341,17 +401,22 @@ class Pilot(val plan: FlightPlan) {
             Phase.WAYPOINTS -> waypoints(nowMs, t)
             Phase.FOLLOWING -> follow(nowMs, t, dt)
             Phase.PAUSED -> out(Command.HOLD, true, "Paused: hovering. Press resume to go on.")
-            Phase.BATTERY -> out(Command.HOLD, false, if (lowBattery) "The battery is low: bring it back now. Press resume with a fresh one in the air." else
-                "That's this battery's part done. Bring it back, change the battery, take off and press resume.")
+            Phase.BATTERY -> out(Command.HOLD, false, if (landed) (if (t.flying) "Landing where it took off." else "Landed where it took off.") +
+                " For the rest of the plan: a fresh battery if it needs one, take off, fly near the next place and press resume."
+                else if (lowBattery) "The battery is low: bring it back now. Press resume with a fresh one in the air." else
+                "That's this battery's part done. Bring it back (or press Return home), change the battery, take off and press resume.")
+            Phase.RETURNING -> returning(nowMs, t)
+            Phase.HOME -> atHome(nowMs, t)
             Phase.HANDED_BACK -> out(Command.HOLD, false, "You're flying. Press resume to give the flight back.")
-            Phase.DONE -> out(Command.HOLD, false, "Done: ${shots.size} photos" + (if (skipped.size + inTheWay.size == 0) "" else ", ${skipped.size + inTheWay.size} left out") + ". Bring it back." +
+            Phase.DONE -> if (landed) out(Command.HOLD, false, if (t.flying) "Landing where it took off." else "Landed where it took off: ${shots.size} photos.")
+                else out(Command.HOLD, false, "Done: ${shots.size} photos" + (if (skipped.size + inTheWay.size == 0) "" else ", ${skipped.size + inTheWay.size} left out") + ". Bring it back" + (if (t.flying) ", or press Return home." else ".") +
                 if (plan.follow != null) " Or press follow for the climber." else "")
         }
     }
 
-    private fun out(c: Command, control: Boolean, say: String, hover: Hover? = null, photo: Int? = null, ready: Boolean = false): Step {
+    private fun out(c: Command, control: Boolean, say: String, hover: Hover? = null, photo: Int? = null, ready: Boolean = false, land: Boolean = false): Step {
         mine = control && hover != Hover.LINK
-        return Step(c, control, photo, say, phase, hover, place, sdM, i, ready)
+        return Step(c, control, photo, say, phase, hover, place, sdM, i, ready, land)
     }
 
     /**
@@ -364,8 +429,9 @@ class Pilot(val plan: FlightPlan) {
     private fun rangeLeast(nowMs: Long): Double? = ranges.filter { fresh(it.atMs, nowMs, RANGE_KEEP_MS) }.minOfOrNull { it.metres - RANGE_SDS * it.sdM }
 
     private fun handBack(say: String): Step {
-        if (phase != Phase.PAUSED) back = phase
+        if (phase in setOf(Phase.WAYPOINTS, Phase.FOLLOWING)) back = phase      // paused, or coming home: what it was doing before stands
         phase = Phase.HANDED_BACK
+        unsureAt = null; backFrom = null
         settledAt = null; shotAt = null; blockedAt = null
         return out(Command.HOLD, false, say)
     }
@@ -433,21 +499,67 @@ class Pilot(val plan: FlightPlan) {
     private fun hover(nowMs: Long, t: Telemetry): Hover? = when {
         !t.linkOk || nowMs - t.atMs > LINK_STALE_MS -> Hover.LINK
         t.videoAgeMs > VIDEO_STALE_MS -> Hover.VIDEO
+        t.wind >= 2 -> Hover.WIND
         t.gps < GPS_POOR && !fresh(lastPoseMs, nowMs, POSE_FRESH_MS) -> Hover.GPS
         !has || sdM > unsureM -> Hover.UNSURE
         else -> null
     }
 
-    private fun hovering(h: Hover): Step {
+    private fun hovering(h: Hover, before: String = "", after: String = ""): Step {
         settledAt = null; blockedAt = null
-        return out(Command.HOLD, true, when (h) {
+        return out(Command.HOLD, true, before + said(h) + after, h)
+    }
+
+    private fun said(h: Hover) = when (h) {
             Hover.LINK -> "The link to the drone is lost: it's hovering."
             Hover.VIDEO -> "The video has stopped: hovering until it's back."
+            Hover.WIND -> "The drone warns that the wind is too strong: hovering. Bring it down and back."
             Hover.GPS -> "GPS is poor and the picture isn't placing the drone: hovering."
             Hover.UNSURE -> "Not sure enough where the drone is for this near the rock: hovering until the picture places it."
             Hover.CLIMBER_LOST -> "Can't see the climber: hovering."
             Hover.CLIMBER_NEAR -> "The climber looks nearer than planned: hovering."
-        }, h)
+    }
+
+    /** It's placed and may fly on: the next time it isn't counts afresh, once this has lasted. */
+    private fun sure(nowMs: Long) {
+        unsureAt = null
+        if (backFrom == null) return
+        val since = sureAt ?: nowMs.also { sureAt = it }
+        if (nowMs - since >= BACK_KEEP_MS) { backFrom = null; sureAt = null }
+    }
+
+    /**
+     * It can't fly on. Hovers; and where that's for being too unsure of its place beside the rock, or for the wind,
+     * first backs straight out from the rock, by its own reckoning, to BACK_TO_M from it (BACK_M at most, and never out
+     * of the plan's bounds): hovering on GPS a metre from rock is how a drone comes to touch it.
+     */
+    private fun troubled(h: Hover, nowMs: Long, t: Telemetry, before: String = ""): Step {
+        sureAt = null
+        if (h == Hover.LINK || !has || !(h == Hover.WIND || sdM > unsureM || (h == Hover.GPS))) return hovering(h, before)
+        val since = unsureAt ?: nowMs.also { unsureAt = it }
+        if (nowMs - since < BACK_WAIT_MS) return hovering(h, before)
+        if (backFrom == null) {
+            val a = rockAway(rules, x, y, z)
+            backFrom = place; backWay = doubleArrayOf(a.nx, a.ny, a.nz); backBy = (BACK_TO_M - a.d).coerceIn(0.0, BACK_M)
+        }
+        val f = backFrom!!
+        val gone = (x - f.x) * backWay[0] + (y - f.y) * backWay[1] + (z - f.z) * backWay[2]
+        val v = if (gone >= backBy - 0.1) null else guard(RETREAT_MS * backWay[0], RETREAT_MS * backWay[1], RETREAT_MS * backWay[2], RETREAT_MS, nowMs, t)
+        settledAt = null; blockedAt = null
+        // done, or held by the plan's bounds: there it stays
+        if (v == null || sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) < 0.05) {
+            if (v != null) backBy = gone
+            return hovering(h, before, if (gone >= 0.3) " It has backed ${fmt(gone)} m out from the rock. Take the sticks if it doesn't go on." else "")
+        }
+        return out(asked(v, 0.0, t.tiltDeg), true, before + said(h).substringBefore(": hovering") + ": backing away from the rock.", h)
+    }
+
+    /** A velocity in the flight frame (over the ground) as what's asked of the drone: less the wind, in its own frame. */
+    private fun asked(v: DoubleArray, yawRate: Double, tilt: Double): Command {
+        val ax = v[0] - gustX; val ay = v[1] - gustY
+        sentX = ax; sentY = ay
+        val th = rad(turn)
+        return Command(forward = ax * sin(th) - ay * cos(th), right = ax * cos(th) + ay * sin(th), up = v[2], yawRate = yawRate, tilt = tilt)
     }
 
     /** Lining up: what's still wanted before GO, or null when ready. The user is flying; nothing is commanded. */
@@ -477,11 +589,107 @@ class Pilot(val plan: FlightPlan) {
 
     private fun fmt(v: Double): String = ((v * 10).toLong() / 10.0).toString()
 
-    /** The battery percent below which it must turn back: what landing wants, and the way back to where it took over. */
+    /**
+     * The battery percent below which it must turn back: what landing wants, and the way home as it would be flown
+     * (back through its own places, then the way it was flown here), measured every few seconds.
+     */
     fun reserve(): Double {
-        val h = home ?: return LAND_PCT
-        val way = sqrt((x - h.x) * (x - h.x) + (y - h.y) * (y - h.y)) / (0.7 * rules.speed_ms) + abs(z - h.z) / CLIMB_MS + RETURN_EXTRA_S
-        return LAND_PCT + way / 60.0 * ((100.0 - LAND_PCT) / rules.battery_min) * RETURN_SPARE
+        if (lastStepMs - backAtMs >= BACK_EVERY_MS || lastStepMs < backAtMs) { backAtMs = lastStepMs; backM = homeM() }
+        val secs = backM / (0.7 * min(rules.speed_ms, RETURN_MS)) + RETURN_EXTRA_S
+        return LAND_PCT + secs / 60.0 * ((100.0 - LAND_PCT) / rules.battery_min) * RETURN_SPARE
+    }
+
+    private fun homeM(): Double {
+        val here = place
+        val own = if (here == null) emptyList() else traced(here)
+        if (own.isEmpty()) return lastT?.let { way.at(it) }?.let { way.lengthBack(it) } ?: 0.0
+        var m = hBackM; var at = here!!
+        for (p in own) { m += sqrt((p.x - at.x) * (p.x - at.x) + (p.y - at.y) * (p.y - at.y) + (p.z - at.z) * (p.z - at.z)); at = p }
+        return m
+    }
+
+    // ---------------------------------------------------------------------------------------------------- coming home
+
+    /** The pilot's own places to go back through from here to where it took over; none if they don't lead here. */
+    private fun traced(here: Place): List<Place> = when {
+        !has || crumbs.isEmpty() -> emptyList()
+        // a flat wall's allowed space has no corners to go round: straight to where it took over
+        rules.around == null && plan.views.isEmpty() -> listOf(crumbs.first())
+        else -> Way.path(crumbs.map { Way.At(it.x, it.y, it.z) }, Way.At(here.x, here.y, here.z), CRUMB_SHORT_M).map { crumbs[it] }
+    }
+
+    private fun goHome(why: String, land: Boolean) {
+        if (shotAt != null && i < wps.size) advance(1)      // the photo just asked for is taken: not again when the plan's gone on with
+        homeWhy = why; landAtHome = land; landNow = false; landed = false
+        trace = place?.let { traced(it) } ?: emptyList(); traceI = 0
+        wayBack = null; wayI = 0; homeAt = null
+        from = place; settledAt = null; shotAt = null; blockedAt = null
+        phase = Phase.RETURNING
+    }
+
+    private fun returning(nowMs: Long, t: Telemetry): Step {
+        val lost = hover(nowMs, t)
+        val cap = min(rules.speed_ms, RETURN_MS)
+        if (traceI < trace.size) {
+            // beside the rock, back through its own places: only while the picture places it
+            if (lost != null) return troubled(lost, nowMs, t, "$homeWhy, but: ")
+            sure(nowMs)
+            val to = allowed(trace[traceI])
+            val cmd = flyTo(to, from, cap, nowMs, t)
+            if (off(to) <= WAY_TOL_M) { from = to; traceI++; blockedAt = null }
+            else if (blocked && still()) {
+                if (blockedAt == null) blockedAt = nowMs
+                if (nowMs - blockedAt!! >= STUCK_MS) { from = place; traceI++; blockedAt = null }
+            } else blockedAt = null
+            return out(cmd, true, "$homeWhy: back the way it came beside the rock. Touch a stick to take over.")
+        }
+        // then the way it was flown here, by GPS
+        if (lost == Hover.LINK) return hovering(lost, "$homeWhy, but: ")
+        val here = way.at(t); val home = way.home
+        if (here == null || home == null || t.gps < GPS_POOR) return out(Command.HOLD, true, "$homeWhy, but GPS is too poor to come back by: hovering. Take the sticks.", Hover.GPS)
+        val path = wayBack ?: way.back(here).map { Way.level(it, home, HOME_M, HOME_NEAR_M) }.also { p ->
+            wayBack = p; wayI = 0; blockedAt = null
+            wayLeft = DoubleArray(p.size); for (k in p.size - 2 downTo 0) wayLeft[k] = wayLeft[k + 1] + Way.apart(p[k], p[k + 1])
+        }
+        while (wayI < path.size && Way.apart(path[wayI], here) <= (if (wayI == path.size - 1) WAY_TOL_M / 2 else WAY_TOL_M)) wayI++
+        if (wayI >= path.size) { phase = Phase.HOME; homeAt = nowMs; return atHome(nowMs, t) }
+        val p = path[wayI]
+        // a stretch the pilot flew beside the rock isn't gone back through blind
+        if (p.near && has && lost != null) return troubled(lost, nowMs, t, "$homeWhy, but: ")
+        val d = Way.apart(p, here); val left = d + wayLeft[wayI]
+        val want = min(cap, max(CREEP_MS, GAIN * left))
+        val vN = want * (p.n - here.n) / d; val vE = want * (p.e - here.e) / d
+        // as the pilot's own frame has velocities (predict()), so that the same guard and lean into the wind serve
+        val yaw = rad(t.yawDeg); val th = rad(turn)
+        val fwd = vN * cos(yaw) + vE * sin(yaw); val right = -vN * sin(yaw) + vE * cos(yaw)
+        var v = doubleArrayOf(fwd * sin(th) + right * cos(th), -fwd * cos(th) + right * sin(th), (want * (p.u - here.u) / d).coerceIn(-CLIMB_MS, CLIMB_MS))
+        if (has && lost == null) {
+            // placed by the picture: never nearer the rock than the rules, wherever GPS says the way went
+            sure(nowMs)
+            v = guard(v[0], v[1], v[2], want, nowMs, t, bounds = false)
+            if (blocked && still()) {
+                if (blockedAt == null) blockedAt = nowMs
+                if (nowMs - blockedAt!! >= 2 * STUCK_MS) return out(Command.HOLD, true, "$homeWhy, but the way it came is nearer the rock than it may go now: hovering. Take the sticks.", Hover.UNSURE)
+            } else blockedAt = null
+        }
+        return out(asked(v, 0.0, t.tiltDeg), true, "$homeWhy: back the way it was flown here, ${fmt(left)} m to go. Touch a stick to take over.")
+    }
+
+    /** Over where it took off. It lands there by itself only for a low battery, and only where that's truly where it took off. */
+    private fun atHome(nowMs: Long, t: Telemetry): Step {
+        val since = homeAt ?: nowMs.also { homeAt = it }
+        val where = if (way.fromTakeOff) "where it took off" else "where the app first heard from it"
+        val must = landAtHome || t.battery <= LAND_PCT
+        if (landNow || (must && way.fromTakeOff && nowMs - since >= HOME_WAIT_MS)) {
+            landNow = false; landed = true
+            phase = if (i < wps.size || plan.follow != null) Phase.BATTERY else Phase.DONE
+            return out(Command.HOLD, false, "Landing $where.", land = true)
+        }
+        return out(Command.HOLD, true, "Over $where: " + when {
+            must && way.fromTakeOff -> "landing in ${((HOME_WAIT_MS - (nowMs - since)) / 1000 + 1)} s, as the battery is low. Touch a stick to stop it."
+            must -> "the battery is low. Land it."
+            else -> "hovering. Press Land, or take the sticks."
+        })
     }
 
     // ---------------------------------------------------------------------------------------------------- flying
@@ -491,14 +699,16 @@ class Pilot(val plan: FlightPlan) {
      * the heights, not towards rock that's as near as the rules let it be (by the estimate less its doubt, and by
      * range), backing out if it's nearer, and no faster than the plan's speed, less near the rock.
      */
-    private fun guard(wx: Double, wy: Double, wz: Double, cap: Double, nowMs: Long, t: Telemetry): DoubleArray {
+    private fun guard(wx: Double, wy: Double, wz: Double, cap: Double, nowMs: Long, t: Telemetry, bounds: Boolean = true): DoubleArray {
         var ax = wx; var ay = wy; var az = wz
         blocked = false
-        val b = rules.box
-        ax = ax.coerceIn(APPROACH * (b.x0 - x), APPROACH * (b.x1 - x))
-        ay = ay.coerceIn(APPROACH * (b.y0 - y), APPROACH * (b.y1 - y))
-        val sdZ = SD_MARGIN * min(sqrt(varZ), (rules.highest_m - rules.lowest_m) / 8)
-        az = az.coerceIn(APPROACH * (rules.lowest_m + sdZ - z), APPROACH * (rules.highest_m - sdZ - z))
+        if (bounds) {       // (the way home from the plan's space to where it took off leaves them)
+            val b = rules.box
+            ax = ax.coerceIn(APPROACH * (b.x0 - x), APPROACH * (b.x1 - x))
+            ay = ay.coerceIn(APPROACH * (b.y0 - y), APPROACH * (b.y1 - y))
+            val sdZ = SD_MARGIN * min(sqrt(varZ), (rules.highest_m - rules.lowest_m) / 8)
+            az = az.coerceIn(APPROACH * (rules.lowest_m + sdZ - z), APPROACH * (rules.highest_m - sdZ - z))
+        }
         val away = rockAway(rules, x, y, z)
         fun hold(room: Double, nx: Double, ny: Double, nz: Double = 0.0) {
             val most = max(APPROACH * room, -RETREAT_MS)        // below zero: it must be going the other way
@@ -551,13 +761,7 @@ class Pilot(val plan: FlightPlan) {
         val want = GAIN * max(toGo, min(aim, CARROT_M / 4))
         val v = guard(want * (tx - x) / aim, want * (ty - y) / aim, want * (tz - z) / aim, cap, nowMs, t)
         // the limits are on how it moves over the ground: what's asked of the drone is that less the wind, so that it does
-        val ax = v[0] - gustX; val ay = v[1] - gustY
-        sentX = ax; sentY = ay
-        val th = rad(turn)
-        return Command(
-            forward = ax * sin(th) - ay * cos(th), right = ax * cos(th) + ay * sin(th), up = v[2],
-            yawRate = (YAW_GAIN * wrap(to.turn - turn)).coerceIn(-YAW_MAX, YAW_MAX), tilt = to.tilt,
-        )
+        return asked(v, (YAW_GAIN * wrap(to.turn - turn)).coerceIn(-YAW_MAX, YAW_MAX), to.tilt)
     }
 
     private fun off(to: Place) = sqrt((to.x - x) * (to.x - x) + (to.y - y) * (to.y - y) + (to.z - z) * (to.z - z))
@@ -578,12 +782,13 @@ class Pilot(val plan: FlightPlan) {
     private fun waypoints(nowMs: Long, t: Telemetry): Step {
         if (next() >= wps.size) {
             phase = Phase.DONE
-            return out(Command.HOLD, false, "That's every waypoint. Take the sticks and bring it back.")
+            return out(Command.HOLD, false, "That's every waypoint. Take the sticks and bring it back, or press Return home.")
         }
         val w = wps[i]
         if (w.battery != battery) { battery = w.battery; return handBattery(false) }
-        if (t.battery <= reserve()) return handBattery(true)
-        hover(nowMs, t)?.let { return hovering(it) }
+        if (t.battery <= reserve()) return lowBattery(nowMs, t)
+        hover(nowMs, t)?.let { return troubled(it, nowMs, t) }
+        sure(nowMs)
         val to = allowed(w.place)
         val cmd = flyTo(to, from, rules.speed_ms, nowMs, t)
         val name = "${i + 1} of ${wps.size}"
@@ -644,7 +849,14 @@ class Pilot(val plan: FlightPlan) {
 
     private fun handBattery(low: Boolean): Step {
         lowBattery = low; phase = Phase.BATTERY; back = Phase.WAYPOINTS; settledAt = null; shotAt = null
-        return out(Command.HOLD, false, if (low) "The battery is low: take the sticks and bring it back now." else "Time for the next battery: take the sticks and bring it back.")
+        return out(Command.HOLD, false, if (low) "The battery is low: take the sticks and bring it back now." else "Time for the next battery: take the sticks and bring it back, or press Return home.")
+    }
+
+    /** The battery is down to what coming home wants: it comes home by itself, and lands where it took off. */
+    private fun lowBattery(nowMs: Long, t: Telemetry): Step {
+        lowBattery = true; back = phase
+        goHome("The battery is low", true)
+        return returning(nowMs, t)
     }
 
     // ---------------------------------------------------------------------------------------------------- following
@@ -671,8 +883,9 @@ class Pilot(val plan: FlightPlan) {
         val f = plan.follow
         val first = followPlace()
         if (f == null || first == null) { phase = Phase.DONE; return out(Command.HOLD, false, "There's no climber to follow in this plan.") }
-        if (t.battery <= reserve()) return handBattery(true).also { back = Phase.FOLLOWING }
-        hover(nowMs, t)?.let { return hovering(it) }
+        if (t.battery <= reserve()) return lowBattery(nowMs, t)
+        hover(nowMs, t)?.let { return troubled(it, nowMs, t) }
+        sure(nowMs)
         if (!onRail) {
             // first to where following starts, as to any waypoint
             if (f.rail == null && sheetH == 0.0) { sheetS = (f.sheet!!.s0 + f.sheet.s1) / 2; sheetH = f.sheet.h0 }

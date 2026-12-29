@@ -7,6 +7,11 @@ import android.os.Looper
 import dji.common.camera.SettingsDefinitions
 import dji.common.error.DJIError
 import dji.common.error.DJISDKError
+import dji.common.flightcontroller.BatteryThresholdBehavior
+import dji.common.flightcontroller.ConnectionFailSafeBehavior
+import dji.common.flightcontroller.FlightMode
+import dji.common.flightcontroller.FlightWindWarning
+import dji.common.flightcontroller.GoHomeExecutionState
 import dji.common.flightcontroller.simulator.InitializationData
 import dji.common.flightcontroller.virtualstick.FlightControlData
 import dji.common.flightcontroller.virtualstick.FlightCoordinateSystem
@@ -26,10 +31,14 @@ import dji.sdk.sdkmanager.DJISDKInitEvent
 import dji.sdk.sdkmanager.DJISDKManager
 import sh.boulderme.core.fly.Command
 import sh.boulderme.core.fly.Telemetry
+import sh.boulderme.core.fly.Way
 
 /**
  * The DJI drone: the only file but FlyApp.kt that names DJI's SDK (Mobile SDK 4.18). It registers the app, listens to
  * what the drone's parts say, and does what a Craft is asked. Signs and axes are Sticks.kt's, not this file's.
+ *
+ * It also keeps what the drone says is wrong (Warnings.kt), the way it has flown since it took off (Way, for coming
+ * home by), and what the drone is set to do by itself when the link is lost, which the app can't act in.
  *
  * Nothing is commanded unless mayNot() is null: either DJI's simulator is running in the drone (the motors stay
  * still), or `real` was set, which only MainActivity's confirmation does, once for each time the app is opened.
@@ -46,9 +55,19 @@ class Drone(private val context: Context, private val say: (String) -> Unit) : C
     private val ui = Handler(Looper.getMainLooper())
     private val video = VideoFeeder.VideoDataListener { bytes, size -> videoMs = System.currentTimeMillis(); codec?.sendDataToDecoder(bytes, size) }
 
-    /** What the drone says is wrong with it (DJI's own words): why it won't take off, as the call itself only says "Undefined Error". */
-    @Volatile var troubles: List<String> = emptyList(); private set
-    @Volatile private var landing = false
+    /** What the drone says is wrong with it, now and earlier: DJI's diagnostics in its own words, and its state's flags. */
+    val warnings = Warnings()
+    /** The same in a few words: why it won't take off, as the call itself only says "Undefined Error". */
+    val troubles: List<String> get() = warnings.now.map { "${it.text} (${it.code})" }
+    /** Where it has flown since it took off. Every use is under its own lock: DJI's thread adds to it, the pilot's reads it. */
+    val way = Way()
+    /** What it does by itself when the link is lost (HOVER, LANDING, GO_HOME), once the drone has said; and why not, if it wouldn't. */
+    @Volatile var lostLink: String? = null; private set
+    @Volatile var lostLinkUnknown: String? = null; private set
+    /** The height its own return to home climbs to, metres above where it took off. */
+    @Volatile var homeHeightM: Int? = null; private set
+    @Volatile private var landing = false           // the app asked it to land
+    @Volatile private var sawLanding = false
 
     private fun aircraft(): Aircraft? = DJISDKManager.getInstance().product as? Aircraft
     private fun done(then: (String?) -> Unit) = CommonCallbacks.CompletionCallback<DJIError> { e -> then(e?.description) }
@@ -82,18 +101,47 @@ class Drone(private val context: Context, private val say: (String) -> Unit) : C
             fc.rollPitchCoordinateSystem = FlightCoordinateSystem.BODY
             fc.setStateCallback { s ->
                 heardMs = System.currentTimeMillis()
+                val mode = s.flightMode
+                val down = mode == FlightMode.AUTO_LANDING || mode == FlightMode.ATTI_LANDING || mode == FlightMode.CONFIRM_LANDING || mode == FlightMode.MOTOR_STOP_LANDING
+                val home = s.isGoingHome || mode == FlightMode.GO_HOME
+                // a landing the app asked for is over once the drone is down, or has stopped landing (the person took it back)
+                if (landing && down) sawLanding = true
+                if (!s.isFlying || (landing && sawLanding && !down)) { landing = false; sawLanding = false }
+                val wind = when (s.flightWindWarning) { FlightWindWarning.LEVEL_2 -> 2; FlightWindWarning.LEVEL_1 -> 1; else -> 0 }
                 raw = raw.copy(velocityX = s.velocityX, velocityY = s.velocityY, velocityZ = s.velocityZ,
                     altitude = s.aircraftLocation?.altitude ?: 0f, yaw = s.attitude?.yaw ?: 0.0,
                     latitude = s.aircraftLocation?.latitude ?: Double.NaN, longitude = s.aircraftLocation?.longitude ?: Double.NaN,
-                    gpsLevel = s.gpsSignalLevel?.value() ?: 255, satellites = s.satelliteCount, flying = s.isFlying, linkOk = true)
-                // near the ground it asks whether to go on down: in practice, yes
-                if (landing && simulating && s.isLandingConfirmationNeeded) fc.confirmLanding(null)
-                if (!s.isFlying) landing = false
-                LastSeen.heard(Sticks.telemetry(raw, heardMs), simulating)
+                    gpsLevel = s.gpsSignalLevel?.value() ?: 255, satellites = s.satelliteCount, flying = s.isFlying, linkOk = true,
+                    goingHome = home, landingItself = down && !landing, wind = wind,
+                    ground = if (s.isUltrasonicBeingUsed && !s.doesUltrasonicHaveError()) s.ultrasonicHeightInMeters else Float.NaN)
+                // near the ground it asks whether to go on down. Where the app asked for the landing (in practice, or over where it took off): yes
+                if (landing && s.isLandingConfirmationNeeded) fc.confirmLanding(null)
+                homeHeightM = s.goHomeHeight.takeIf { it > 0 }
+                val gps = s.gpsSignalLevel?.value() ?: 255
+                warnings.set("state", Warnings.of(Flags(
+                    flying = s.isFlying, mode = mode?.name ?: "",
+                    batteryLow = s.isLowerThanBatteryWarningThreshold, batterySerious = s.isLowerThanSeriousBatteryWarningThreshold,
+                    wantsHome = s.batteryThresholdBehavior == BatteryThresholdBehavior.GO_HOME && !home,
+                    wantsLand = s.batteryThresholdBehavior == BatteryThresholdBehavior.LAND_IMMEDIATELY,
+                    failsafe = s.isFailsafeEnabled,
+                    goingHome = if (home) (s.goHomeExecutionState ?: GoHomeExecutionState.UNKNOWN).name else null,
+                    landingItself = down && !landing, confirmLanding = s.isLandingConfirmationNeeded && !landing,
+                    wind = wind, atMaxHeight = s.hasReachedMaxFlightHeight(), atMaxRadius = s.hasReachedMaxFlightRadius(),
+                    homeSet = s.isHomeLocationSet, imuWarming = s.isIMUPreheating, downwardError = s.doesUltrasonicHaveError(),
+                    gpsLevel = if (gps in 0..10) gps else 0,
+                    atti = mode == FlightMode.ATTI || mode == FlightMode.ATTI_HOVER || mode == FlightMode.ATTI_LIMITED || mode == FlightMode.ATTI_COURSE_LOCK,
+                )), heardMs)
+                val heard = Sticks.telemetry(raw, heardMs)
+                synchronized(way) { way.heard(heard) }
+                LastSeen.heard(heard, simulating)
             }
+            askLostLink()
         }
         a.setDiagnosticsInformationCallback { all ->
-            troubles = all?.mapNotNull { x -> x?.let { "${it.reason ?: "something wrong"} (${it.code})" } }?.distinct() ?: emptyList()
+            warnings.set("dji", all?.mapNotNull { x -> x?.let {
+                Warning(it.reason?.trim()?.trimEnd('.')?.ifEmpty { null } ?: "Something is wrong (${it.type})", it.solution ?: "",
+                    "DJI ${it.type} ${it.code}" + (if (it.subCode != 0) "-${it.subCode}" else ""), false)
+            } } ?: emptyList(), System.currentTimeMillis())
         }
         a.gimbal?.setStateCallback { g -> raw = raw.copy(gimbalPitch = g.attitudeInDegrees?.pitch ?: 0f) }
         a.battery?.setStateCallback { b -> raw = raw.copy(battery = b.chargeRemainingInPercent) }
@@ -123,12 +171,26 @@ class Drone(private val context: Context, private val say: (String) -> Unit) : C
         aircraft()?.flightController?.startTakeoff(done(then)) ?: then("no drone is connected")
     }
 
-    /** Lands, in the simulator only: ended in the air, the drone may go on thinking that it's flying. */
-    fun land(then: (String?) -> Unit) {
+    // ---- what it does by itself with no link, which is DJI's and not the app's ---------------------------------------
+    private fun askLostLink() {
+        val fc = aircraft()?.flightController ?: return
+        fc.getConnectionFailSafeBehavior(object : CommonCallbacks.CompletionCallbackWith<ConnectionFailSafeBehavior> {
+            override fun onSuccess(b: ConnectionFailSafeBehavior?) { lostLink = b?.takeIf { it != ConnectionFailSafeBehavior.UNKNOWN }?.name; lostLinkUnknown = if (lostLink == null) "it didn't say" else null }
+            override fun onFailure(e: DJIError?) { lostLinkUnknown = e?.description ?: "it wouldn't say" }
+        })
+    }
+
+    /** HOVER, LANDING or GO_HOME. */
+    fun setLostLink(what: String, then: (String?) -> Unit) {
         val fc = aircraft()?.flightController ?: return then("no drone is connected")
-        if (!simulating) return then("landing from the app is for the simulator")
-        landing = true
-        fc.startLanding(done(then))
+        val b = runCatching { ConnectionFailSafeBehavior.valueOf(what) }.getOrNull() ?: return then("not a choice")
+        fc.setConnectionFailSafeBehavior(b, done { failed -> if (failed == null) { lostLink = what; lostLinkUnknown = null }; askLostLink(); then(failed) })
+    }
+
+    /** The height DJI's own return to home climbs to before it comes back, metres above where it took off. */
+    fun setHomeHeight(metres: Int, then: (String?) -> Unit) {
+        val fc = aircraft()?.flightController ?: return then("no drone is connected")
+        fc.setGoHomeHeightInMeters(metres, done(then))
     }
 
     // ---- Craft ---------------------------------------------------------------------------------------------------
@@ -155,6 +217,17 @@ class Drone(private val context: Context, private val say: (String) -> Unit) : C
         val fc = aircraft()?.flightController ?: return
         val s = Sticks.sent(c, speed)
         fc.sendVirtualStickFlightControlData(FlightControlData(s.pitch, s.roll, s.yaw, s.throttle), null)
+    }
+
+    /**
+     * Lands where it is, by DJI's own landing. Asked by the pilot over where it took off (Loop.kt), and in practice to
+     * end it on the ground: ended in the air, the drone may go on thinking that it's flying.
+     */
+    override fun land(done: (String?) -> Unit) {
+        mayNot()?.let { return done(it) }
+        val fc = aircraft()?.flightController ?: return done("no drone is connected")
+        landing = true; sawLanding = false
+        fc.startLanding(CommonCallbacks.CompletionCallback<DJIError> { e -> if (e != null) landing = false; done(e?.description) })
     }
 
     override fun tilt(deg: Double) {

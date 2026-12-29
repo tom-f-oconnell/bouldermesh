@@ -6507,6 +6507,32 @@ resume, which lines up again first. It hovers on video older than a second, a lo
 over a quarter of the distance it must keep, or a climber unseen for 2 s. It keeps a margin of twice its doubt, and gusts,
 inside every limit, so a waypoint planned right at a limit is photographed from further out.
 
+**When something's wrong** (the user, Dec 29, 2026: hover, or come home by a way known to be safe, whichever can be done).
+What can be done depends on who can still act:
+- *Unsure of its place beside rock* (doubt over the limit, video gone, GPS hover, or DJI's strong-wind warning): it backs
+  straight out, to 4 m from the rock and 3 m at most, inside the plan's bounds, hovers, and goes on once it's placed again.
+  Hovering where it was is DJI's GPS hover: in the near-wall simulation that touched the wall within 2 min in 61% of runs
+  at 1 m in 5 m/s (11 mph) of wind.
+- *Low battery, or "Return home"*: back through the pilot's own places (kept every 0.5 m while vision placed it; a flat wall's
+  plan goes straight to where it took over, a boulder's or a mesh's goes back the way it came, with shortcuts of 1 m), then
+  along the way flown since take-off by GPS (`Way.kt`: a point each metre, shortcuts of 1.5 m between points flown), then it
+  hovers 2 m over where it took off. It lands there by itself only for a low battery, after 5 s, and only if the way was
+  heard from take-off on; "Land" lands it there when asked. The battery kept back is for that way home, not a straight line.
+  Not straight home: the straight line may be through the rock or a tree, and the way flown was clear once.
+- *DJI flying it* (its own return or landing): the app lets go at once and says so.
+- *The link lost, or the phone or app dead*: the app can do nothing. The drone does what its own setting says (hover, land,
+  or return at its return height), which the app shows and sets (`Drone.setLostLink`). At a nearly empty battery it lands
+  wherever it is, and nothing stops that.
+
+Landing straight down where it is isn't done by the app: the foot of a wall is unknown ground, and where it took off is
+known. The drone knows its height over take-off by air pressure, and its downward sensor's distance to the ground only
+within some metres (the manual: best from 0.5 to 10 m); the app shows both, the second only if a Mini 2 gives it through
+this SDK, which is untried.
+
+**The drone's warnings** (`Warnings.kt`) are over the video as DJI Fly's are: DJI's diagnostics with their reason, advice
+and code, and the flight state's flags (battery, wind, GPS, home point, its own return or landing) in words with the
+flag's name as the code. A tap lists them with when each began, those now over, and what happens with the link lost.
+
 **Vision** (`Eyes*.kt`) matches each frame to the plan's photo by SIFT, every point taken to lie on the flat wall; too
 near for that, to earlier frames that were placed, their doubt adding up. Distance to the rock also comes from parallax.
 Rock is told from sky and plants by colour and smoothness, crudely. People are found by YOLOX-Nano. Ultralytics' YOLOs
@@ -6532,6 +6558,9 @@ one, by 0.12 m at most. 12 random boulder plans from `flightplan.py`, flown twic
 planned rock; in one the simulated rock, further out than the plan's `relief_m` allowed for, was 4 cm nearer than
 `clear_m`. Poses were within 1 cm on a synthetic flat wall. On photos of climbers the detector finds most of them.
 On the user's Mini 2 the app has connected, shown its video and taken off in DJI's simulator.
+Coming home (Dec 29, 2026, `HomeTest`): in 12 simulated flights with GPS wandering 1.5 m it hovered within 2.4 m of where it
+took off, and kept its distance from the rock all the way. Whether a Mini 2 reports wind warnings or a ground distance, or
+takes the lost-link setting, through SDK 4.18 is unknown.
 **Not tried:** a plan flown in it, a real flight, vision on real video. Known to be weak: rock that repeats itself (bands, blocks)
 gave confident poses 3 m out in a test; dry grass and buildings count as rock; the video's field of view is assumed.
 Try it in DJI's simulator, then far out from an open wall, before anything near rock or a climber.

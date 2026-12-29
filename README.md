@@ -2341,6 +2341,10 @@ on the phone: no account, no signal, and nothing on the site. **The app has neve
 as. Both can be changed, the first to 0.5 m at the least, with a warning under 2 m. It knows nothing of trees, ropes,
 wires or ledges, and says so. A DJI Mini 2 has nothing that senses them.
 
+**When something's wrong.** The app shows the drone's own warnings, with their codes. Unsure of its place beside rock it
+backs straight out and hovers; on a low battery, or when asked, it flies back the way it came and hovers over where it
+took off. With the link to the drone lost, the drone's own setting decides, and the app shows and sets it.
+
 **Detail.** A Mini 2's pixel covers 1 mm of rock from 2.8 m away. A model with 1 mm triangles needs about 1.1 m; at the
 usual distances holds get about 1.4 mm a pixel. Each plan says what its holds get.
 

@@ -280,7 +280,8 @@ class PilotTest {
         sim.battery = need + 3; assertTrue(one(pilot, sim).control)
         sim.battery = need - 1
         val s = one(pilot, sim)
-        assertEquals(Phase.BATTERY, s.phase); assertFalse(s.control); assertTrue("low" in s.say)
+        assertEquals(Phase.RETURNING, s.phase); assertTrue(s.control); assertTrue("low" in s.say)      // it comes home by itself: HomeTest
+        sim.stick = true; assertEquals(Phase.HANDED_BACK, one(pilot, sim).phase); sim.stick = false; one(pilot, sim)
         // further from where it took over, more is kept back
         val far = Pilot(plan); val simFar = Sim(plan, 1, TestPlans.CALM)
         until(far, simFar) { far.shots.size >= 18 }
