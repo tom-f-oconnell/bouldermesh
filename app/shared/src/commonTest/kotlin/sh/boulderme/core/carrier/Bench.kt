@@ -15,9 +15,8 @@ import kotlin.random.Random
 
 /** A dock to try the software on: it moves at a real one's speeds, and fails the test if it's made to break itself. */
 class FakeDock(var mini: Boolean = true) {
-    var doors = 0.0; var tray = 0.0; var bars = 1.0; var reach = Gripper.BACK; var side = 0.0
-    var jaws = false; var carried: Int? = null; var inMini: Int? = 20
-    val slots = arrayOf<Int?>(97, null, 98)
+    var doors = 0.0; var tray = 0.0; var bars = 1.0; var reach = Slide.BACK
+    var inMini = 20.0; var offered = false; var miniOn = false; var badPlug = false
     var props = true; var parked = true; var fault: String? = null; var silent = false
     var jam: Move? = null
     val made = ArrayList<Move>()
@@ -29,34 +28,24 @@ class FakeDock(var mini: Boolean = true) {
     private fun toward(v: Double, to: Double, by: Double) = if (abs(to - v) <= by) to else v + sign(to - v) * by
 
     fun run(s: Double) {
+        if (watts() > 0) inMini = minOf(100.0, inMini + 24 * 0.85 * s / 3600 / 28.4 * 100)
         val m = goal ?: return
         if (m == jam) return
-        val slot = (0..2).firstOrNull { abs(side - Gripper.side(it)) < 1.5 }
         when (m) {
             is Move.Doors -> { check(tray < 2 || doors == (if (m.open) 1.0 else 0.0)) { "the doors hit the tray" }; check(m.open || !mini || bars > 0.95) { "the Mini was loose" }; doors = toward(doors, if (m.open) 1.0 else 0.0, s / 4) }
-            is Move.TrayTo -> { if (tray == m.mm) return; check(doors > 0.98) { "the tray hit the doors" }; check(reach > 90) { "the tray hit the gripper" }; tray = toward(tray, m.mm, 12 * s) }
-            is Move.Bars -> bars = toward(bars, if (m.hold) 1.0 else 0.0, s / 3)
-            is Move.Side -> { check(reach > 90) { "the gripper was dragged sideways" }; side = toward(side, Gripper.side(m.slot), 30 * s) }
+            is Move.TrayTo -> { if (tray == m.mm) return; check(doors > 0.98) { "the tray hit the doors" }; check(reach > 90) { "the tray hit the slide" }; tray = toward(tray, m.mm, 12 * s) }
+            is Move.Bars -> { check(m.hold || reach > 90) { "the Mini was let go with the plug in" }; bars = toward(bars, if (m.hold) 1.0 else 0.0, s / 3) }
             is Move.Reach -> {
-                check(doors > 0.98 || !m.into) { "the gripper hit the doors" }
-                if (m.into) check(slot != null && (abs(tray) < 2 || abs(tray - Tray.SLOTS) < 2)) { "the gripper hit the tray" }
-                val was = reach
-                reach = toward(reach, if (m.into) 0.0 else Gripper.BACK, 40 * s)
-                if (reach == 0.0 && was > 0 && carried != null) {
-                    if (abs(tray) < 2) { check(inMini == null) { "two batteries in the Mini" } } else check(slots[slot!!] == null) { "two batteries in a slot" }
-                }
-            }
-            is Move.Jaws -> {
-                if (m.shut && !jaws && reach == 0.0) { if (abs(tray) < 2) { carried = inMini; inMini = null } else { carried = slots[slot!!]; slots[slot] = null } }
-                if (!m.shut && jaws && carried != null) { check(reach == 0.0) { "the battery fell" }; if (abs(tray) < 2) inMini = carried else slots[slot!!] = carried; carried = null }
-                jaws = m.shut
+                if (m.into) { check(tray < 2) { "the slide hit the tray" }; check(mini && bars > 0.95) { "the plug pushed a loose Mini" } }
+                reach = toward(reach, if (m.into) 0.0 else Slide.BACK, 40 * s)
             }
             is Move.Power -> {}
         }
     }
 
-    fun said(now: Long) = if (silent) null else DockSaid(now, doors, tray, bars, reach, side, jaws, carried != null, mini, inMini != null, props,
-        slots.map { Slot(it, if (it == null) null else 20.0) }, parked, fault = fault)
+    fun watts() = if (offered && reach < 1.1 && mini && !miniOn && !badPlug && inMini < 100) 24.0 else 0.0
+
+    fun said(now: Long) = if (silent) null else DockSaid(now, doors, tray, bars, reach, watts(), mini, props, parked, bayTempC = 20.0, fault = fault)
 }
 
 /** How bad the air and the seeing are. */

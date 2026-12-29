@@ -34,7 +34,9 @@ class VisitTest {
             val d = visit.step(Words(now, clock, dock.said(now), power, weather, mini.says(now), mini.mark(now).takeIf { mini.flying }, mini.fins(now).takeIf { mini.flying }, blocked,
                 mini.n to mini.e, null, orders, heard))
             d.move?.let { dock.ask(it) }
-            if (dock.pressed > presses) { presses = dock.pressed; mini.on = !mini.on; if (mini.on) mini.battery = (dock.inMini ?: 0).toDouble() }
+            if (dock.pressed > presses) { presses = dock.pressed; mini.on = !mini.on; if (mini.on) mini.battery = dock.inMini; dock.miniOn = mini.on; check(dock.watts() == 0.0) }
+            dock.offered = d.charge?.mini == true
+            if (mini.flying) dock.inMini = mini.battery
             if (d.takeOff && mini.h == 0.0) { check(dock.bars < 0.03 && dock.doors > 0.98 && dock.tray > 83) { "took off from a shut dock" }; mini.flying = true; dock.mini = false }
             check(d.mini == null || mini.flying) { "commanded on the ground" }
             check(!d.goHome || (dock.doors == 0.0 && (!dock.mini || dock.bars > 0.98))) { "left with the dock open" }
@@ -49,23 +51,27 @@ class VisitTest {
             return d
         }
         fun until(s: Stage, maxS: Int = 600) { var i = 0; while (visit.stage != s) { step(); check(i++ < maxS * 10) { "still ${visit.stage} (${last?.says}; ${visit.stuck}) after $maxS s, waiting for $s" } } }
+        /** The Mini wakes for a moment at this charge, so that the visit has heard it. */
+        fun drained(p: Double) { mini.battery = p; mini.on = true; step(); mini.on = false }
         fun ask(a: Ask): Answer = step(a).answers.single()
     }
 
     @Test fun aWholeVisitTwice() {
         val s = Site()
-        s.dock.inMini = 96
+        s.dock.inMini = 96.0
         assertTrue(s.ask(Ask.OPEN).done); s.until(Stage.READY)
         repeat(2) {
             assertTrue(s.ask(Ask.FLY).done, "${s.last}"); s.until(Stage.WORKING); s.until(Stage.LANDING); s.until(Stage.READY)
             assertTrue(s.dock.mini && s.dock.bars > 0.98)
-            s.dock.inMini = 30
-            assertTrue(s.ask(Ask.SWAP).done, "${s.last}"); s.until(Stage.READY)
-            assertTrue(s.dock.inMini!! >= 97, "a full battery: ${s.dock.inMini}")
-            assertEquals(1, s.dock.slots.count { it == null })
+            assertTrue(s.dock.reach < 1.1 && s.dock.tray < 1.6)
+            s.dock.inMini = 30.0; s.drained(30.0)
+            assertFalse(s.ask(Ask.FLY).done, "at 30%")
+            var min = 0; while (s.dock.inMini < 100) { repeat(600) { s.step() }; check(++min < 150) }
+            println("charged from 30% in $min min"); repeat(1200) { s.step() }
+            assertEquals(100.0, s.visit.miniPercent); assertFalse(s.last!!.charge!!.mini)
         }
         assertTrue(s.ask(Ask.SHUT).done); s.until(Stage.SHUT)
-        assertTrue(s.ask(Ask.HOME).done, "${s.last}"); assertTrue(s.left)
+        assertTrue(s.ask(Ask.HOME).done, "${s.last}"); repeat(50) { s.step() }; assertTrue(s.left); assertTrue(s.dock.reach > 95)
         assertNull(s.visit.stuck)
     }
 
@@ -73,7 +79,7 @@ class VisitTest {
         var landed = 0; val stuck = ArrayList<String>()
         for (seed in 1L..60L) {
             val s = Site(seed, Air(windMs = seed % 4 * 0.6, gustMs = 0.05 + seed % 5 * 0.05), errandS = 10.0)
-            s.dock.inMini = 96
+            s.dock.inMini = 96.0
             s.ask(Ask.OPEN); s.until(Stage.READY); s.ask(Ask.FLY); s.until(Stage.LANDING)
             var i = 0
             while (s.visit.stage != Stage.READY && s.visit.stage != Stage.STUCK && i++ < 3000) s.step()
@@ -84,7 +90,7 @@ class VisitTest {
     }
 
     @Test fun waitsAboveWhileSomethingIsOnTheTray() {
-        val s = Site(errandS = 10.0); s.dock.inMini = 96
+        val s = Site(errandS = 10.0); s.dock.inMini = 96.0
         s.ask(Ask.OPEN); s.until(Stage.READY); s.ask(Ask.FLY); s.until(Stage.LANDING)
         s.blocked = true
         repeat(300) { s.step() }
@@ -103,21 +109,21 @@ class VisitTest {
     }
 
     @Test fun comesBackByItselfWhenThePersonCantBeHeard() {
-        val s = Site(errandS = 1000.0); s.dock.inMini = 96
+        val s = Site(errandS = 1000.0); s.dock.inMini = 96.0
         s.ask(Ask.OPEN); s.until(Stage.READY); s.ask(Ask.FLY); s.until(Stage.WORKING)
         s.heard = false
         s.until(Stage.RETURNING, 20); s.until(Stage.READY)
     }
 
     @Test fun comesBackOnAWeakBatteryAndInGusts() {
-        val s = Site(errandS = 3000.0); s.dock.inMini = 96
+        val s = Site(errandS = 3000.0); s.dock.inMini = 96.0
         s.ask(Ask.OPEN); s.until(Stage.READY); s.ask(Ask.FLY); s.until(Stage.WORKING); s.mini.battery = 34.0; s.until(Stage.RETURNING, 2)
-        val g = Site(errandS = 3000.0); g.dock.inMini = 96
+        val g = Site(errandS = 3000.0); g.dock.inMini = 96.0
         g.ask(Ask.OPEN); g.until(Stage.READY); g.ask(Ask.FLY); g.until(Stage.WORKING); g.weather = Weather(4.0, 7.0, 7.0); g.until(Stage.RETURNING, 2)
     }
 
     @Test fun stopMeansStopUntilComeBack() {
-        val s = Site(errandS = 1000.0); s.dock.inMini = 96
+        val s = Site(errandS = 1000.0); s.dock.inMini = 96.0
         s.ask(Ask.OPEN); s.until(Stage.READY); s.ask(Ask.FLY); s.until(Stage.WORKING); repeat(30) { s.step() }
         assertTrue(s.ask(Ask.STOP).done)
         repeat(100) { val d = s.step(); assertEquals(0.0, d.mini!!.forward); assertEquals(0.0, d.mini!!.up) }
@@ -136,14 +142,19 @@ class VisitTest {
     }
 
     @Test fun aJamStopsEverythingAndTheMiniStaysHeld() {
-        val s = Site(); s.dock.inMini = 96
-        s.ask(Ask.OPEN); s.until(Stage.READY); s.dock.jam = Move.Reach(true)
-        s.ask(Ask.SWAP); s.until(Stage.STUCK, 60)
+        val s = Site(); s.dock.inMini = 96.0
+        s.ask(Ask.OPEN); s.until(Stage.READY); s.dock.jam = Move.Reach(false)
+        s.ask(Ask.FLY); s.until(Stage.STUCK, 60)
         assertTrue("too long" in s.visit.stuck!!); val made = s.dock.made.size
-        repeat(300) { s.step(Ask.SWAP) }
+        repeat(300) { s.step(Ask.FLY) }
         assertEquals(made, s.dock.made.size); assertTrue(s.dock.bars > 0.98)
         s.dock.jam = null
         assertNull(s.visit.clear(s.dock.said(s.now)!!, s.now)); s.until(Stage.READY)
+    }
+
+    @Test fun aPlugThatGivesNothingIsSaid() {
+        val s = Site(); s.dock.badPlug = true; s.drained(40.0); s.ask(Ask.OPEN); s.until(Stage.READY); repeat(1000) { s.step() }
+        assertTrue("takes no charge" in s.last!!.charge!!.why, s.last!!.charge!!.why); assertEquals(40.0, s.visit.miniPercent)
     }
 
     @Test fun aSilentDockStopsIt() { val s = Site(); s.ask(Ask.OPEN); s.dock.silent = true; s.until(Stage.STUCK, 10) }
@@ -158,33 +169,31 @@ class VisitTest {
     }
 
     @Test fun charging() {
-        val low = listOf(Slot(20, 18.0), Slot(), Slot(99, 18.0))
-        assertTrue(Charger.decide(Power(1200.0, 1685.0, 380.0, 15.0), low).magazine)
-        assertFalse(Charger.decide(Power(500.0, 1685.0, 380.0, 15.0), low).magazine, "kept for the way home")
-        assertTrue(Charger.decide(Power(500.0, 1685.0, 380.0, 15.0, 100.0), low).magazine, "from the sun")
-        assertFalse(Charger.decide(Power(1200.0, 1685.0, 380.0, 15.0), listOf(Slot(20, 2.0))).magazine, "too cold")
-        assertFalse(Charger.decide(Power(1200.0, 1685.0, 380.0, -3.0), low).carrier, "too cold")
+        assertTrue(Charger.decide(Power(1200.0, 1685.0, 380.0, 15.0), 20, true, 18.0).mini)
+        assertFalse(Charger.decide(Power(500.0, 1685.0, 380.0, 15.0), 20, true, 18.0).mini, "kept for the way home")
+        assertTrue(Charger.decide(Power(500.0, 1685.0, 380.0, 15.0, 100.0), 20, true, 18.0).mini, "from the sun")
+        assertFalse(Charger.decide(Power(1200.0, 1685.0, 380.0, 15.0), 20, true, 2.0).mini, "too cold")
+        assertFalse(Charger.decide(Power(1200.0, 1685.0, 380.0, 15.0), 98, true, 18.0).mini, "full")
+        assertFalse(Charger.decide(Power(1200.0, 1685.0, 380.0, 15.0), 20, false, 18.0).mini, "on, or not plugged in")
+        assertFalse(Charger.decide(Power(1200.0, 1685.0, 380.0, -3.0), 20, true, 18.0).carrier, "too cold")
         val on = (0L until 1440L).count { Dish.on(it * 60_000, false, false, Power(1000.0, 1685.0, 380.0, 15.0)) }
         assertEquals(24 * Dish.ON_MIN, on)
     }
 
     @Test fun everyMoveIsRefusedWhenItWouldBreakSomething() {
         // each reachable-looking state against each movement: what mayNot() lets through, the made-up dock must survive
-        val moves = listOf(Move.Doors(true), Move.Doors(false), Move.TrayTo(0.0), Move.TrayTo(54.0), Move.TrayTo(85.0), Move.Side(0), Move.Side(1), Move.Side(2), Move.Reach(true), Move.Reach(false), Move.Jaws(true), Move.Jaws(false))
+        val moves = listOf(Move.Doors(true), Move.Doors(false), Move.TrayTo(0.0), Move.TrayTo(85.0), Move.Bars(true), Move.Bars(false), Move.Reach(true), Move.Reach(false))
         var let = 0; var all = 0
-        for (doors in listOf(0.0, 0.5, 1.0)) for (tray in listOf(0.0, 30.0, 54.0, 85.0)) for (bars in listOf(0.0, 1.0)) for (reach in listOf(0.0, 40.0, 96.0))
-            for (side in listOf(-52.0, 0.0, 20.0, 52.0)) for (carry in listOf(null, 50)) for (home in listOf(null, 50)) for (m in moves) {
-                if (tray > 0 && doors < 1.0) continue           // can't be
-                if (reach < 90 && side == 20.0) continue
-                val d = FakeDock(); d.doors = doors; d.tray = tray; d.bars = bars; d.reach = reach; d.side = side; d.carried = carry; d.jaws = carry != null; d.inMini = home
-                all++
-                if (Dock.mayNot(m, d.said(0)!!) != null) continue
-                if (m == Move.Jaws(true) && carry == null && reach == 0.0 && tray !in listOf(0.0, 54.0)) continue
-                let++
-                d.ask(m); repeat(200) { d.run(0.1) }
-            }
+        for (doors in listOf(0.0, 0.5, 1.0)) for (tray in listOf(0.0, 30.0, 85.0)) for (bars in listOf(0.0, 1.0)) for (reach in listOf(0.0, 40.0, 96.0)) for (there in listOf(true, false)) for (m in moves) {
+            if (tray > 0 && (doors < 1.0 || reach < 90)) continue       // can't be
+            val d = FakeDock(there); d.doors = doors; d.tray = tray; d.bars = bars; d.reach = reach
+            all++
+            if (Dock.mayNot(m, d.said(0)!!) != null) continue
+            let++
+            d.ask(m); repeat(200) { d.run(0.1) }
+        }
         println("$let of $all movements let through, none broke it")
-        assertTrue(let in 100 until all)
+        assertTrue(let in 40 until all)
     }
 
     @Test fun theLinksWords() {

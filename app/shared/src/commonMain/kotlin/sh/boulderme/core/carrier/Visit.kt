@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import sh.boulderme.core.fly.Command
 import sh.boulderme.core.fly.Telemetry
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -19,7 +20,7 @@ import kotlin.math.sin
  * Whatever fails, the Mini's own controller aboard (RC_LOST and DJI's low-battery landing) is still under it.
  */
 
-@Serializable enum class Stage { TRAVELLING, SHUT, OPENING, READY, WAKING, LETTING_GO, RISING, WORKING, RETURNING, LANDING, HOLDING, SLEEPING, SWAPPING, SHUTTING, LEAVING, STUCK }
+@Serializable enum class Stage { TRAVELLING, SHUT, OPENING, READY, WAKING, LETTING_GO, RISING, WORKING, RETURNING, LANDING, HOLDING, SLEEPING, SHUTTING, LEAVING, STUCK }
 
 /** What flies the Mini over the rock between leaving the dock and coming back: the flying app's Pilot, or a test. */
 interface Errand {
@@ -71,6 +72,8 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
         const val AWAKE_MS = 15 * 60_000L
         const val BACK_OFF_M = 4.0
         const val HOPS = 3
+        const val FULL_MS = 60_000L
+        const val FULL_FROM = 85.0          // takes no charge below this: a bad plug, not a full battery
         const val BLOCKED_M = 1.2           // above this it waits for the tray to be clear; lower, it's the Mini that's in the way
         const val BLOCKED_MS = 1_500L       // for this long, not at one odd look
     }
@@ -88,6 +91,11 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
     private var backing: Pair<Double, Double>? = null
     private var awakeUntil = 0L
     private var charging = false
+    /** The Mini's battery while it's off: as last heard, plus what the plug has given it. Null: never heard. */
+    var miniPercent: Double? = null; private set
+    private var lastMs = -1L
+    private var fullSince = -1L
+    private var sent = false
     private var asleep = true               // the Mini is off
     private var landedMs = -1L
     private var hops = 0
@@ -106,6 +114,9 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
         return Command(north * cos(a) + east * sin(a), -north * sin(a) + east * cos(a), up, 0.0, if (far < 8) -90.0 else -30.0)
     }
 
+    /** With the Mini there and held, whatever is needed to have it plugged in. */
+    private fun plug(w: Words) = if (w.dock?.miniSeated == true && w.dock.barsHold >= 0.98) Dock.PLUG else emptyList()
+
     val aloft get() = stage in setOf(Stage.RISING, Stage.WORKING, Stage.RETURNING, Stage.LANDING)
 
     /** Null, or why it won't be done now. */
@@ -121,11 +132,10 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
             Ask.SHUT -> when { stage != Stage.READY -> "the Mini isn't held in an open dock"; !asleep -> "the Mini is still on"; else -> null }
             Ask.FLY -> when {
                 stage != Stage.READY -> "the dock isn't open and ready"
-                d?.miniBattery != true -> "the Mini has no battery in"
-                needFins && w.dock.fault != null -> w.dock.fault
-                else -> weather { Gate.mini(it, w.mini?.battery ?: 100) }
+                d == null -> "the dock doesn't answer"
+                d.fault != null -> d.fault
+                else -> weather { Gate.mini(it, w.mini?.battery ?: miniPercent?.toInt() ?: 100) }
             }
-            Ask.SWAP -> when { stage != Stage.READY -> "the dock isn't open and ready"; !asleep -> "the Mini is still on"; d == null -> "the dock doesn't answer"; else -> Dock.swap(d).first }
             Ask.HOME -> when {
                 stage != Stage.SHUT -> "the dock isn't shut"
                 d == null || w.nowMs - d.atMs > Dock.STALE_MS -> "the dock doesn't answer"
@@ -159,18 +169,19 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
                 Ask.STOP -> { stopped = true; backing = null; says = "Stopped where it is, as asked." }
                 Ask.BACK_OFF -> { stopped = true; backing = w.from }
                 Ask.COME_BACK -> to(Stage.RETURNING, now, "Coming back, as asked.")
-                Ask.OPEN -> to(Stage.OPENING, now, "Opening the dock.", Dock.OPEN)
+                Ask.OPEN -> to(Stage.OPENING, now, "Opening the dock.", Dock.OPEN + plug(w))
                 Ask.SHUT -> to(Stage.SHUTTING, now, "Shutting the dock.", Dock.SHUT)
                 Ask.FLY -> { stopped = false; to(Stage.WAKING, now, "Turning the Mini on.", if (asleep) Dock.PRESS else emptyList()) }
-                Ask.SWAP -> to(Stage.SWAPPING, now, "Swapping the Mini's battery.", w.dock?.let { Dock.swap(it).second } ?: emptyList())
-                Ask.HOME -> { goHome = true; to(Stage.LEAVING, now, "Leaving for home.") }
+                Ask.HOME -> { sent = false; to(Stage.LEAVING, now, "Leaving for home.", listOf(Move.Reach(false))) }      // the plug isn't left to shake in the Mini's port
                 Ask.CARRIER_LAND -> landCarrier = true
             }
         }
 
         // whatever list of movements this stage has
         seq?.let { s ->
-            move = s.step(now, w.dock)
+            // the Mini can't be turned on while it charges: that's switched off first, and seen to be
+            if (stage == Stage.WAKING && (w.dock?.chargeW ?: 0.0) > Dock.CHARGING_W && now - sinceMs < WAKE_MS) says = "Waiting for it to stop charging."
+            else move = s.step(now, w.dock)
             s.now?.let { if (!s.finished) says = "${Sequence.say(it)}." }
             s.stuck?.let { stick(it, now) }
         }
@@ -180,15 +191,16 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
 
         when (stage) {
             Stage.SHUT, Stage.READY, Stage.STUCK -> {}
-            Stage.TRAVELLING -> if (w.dock?.parked == true) to(Stage.SHUT, now, "Landed. Parked, and shut.")
-            Stage.LEAVING -> if (w.carrier?.armed == true && w.dock?.parked != true) to(Stage.TRAVELLING, now, "Flying home.")
+            Stage.TRAVELLING -> if (w.dock?.parked == true) to(Stage.SHUT, now, "Landed. Parked, and shut.", plug(w))
+            Stage.LEAVING -> if (!moved || stage != Stage.LEAVING) {} else if (!sent) { sent = true; goHome = true; sinceMs = now; says = "Leaving for home." }
+                else if (w.carrier?.armed == true && w.dock?.parked != true) to(Stage.TRAVELLING, now, "Flying home.")
                 else if (now - sinceMs > 60_000) stick("the carrier didn't take off", now)
-            Stage.OPENING -> if (moved) to(Stage.READY, now, "Open. The Mini is held, and ready.")
+            Stage.OPENING -> if (moved) to(Stage.READY, now, "Open. The Mini is held and plugged in.")
             Stage.WAKING -> if (moved && stage == Stage.WAKING) {
                 asleep = false
                 if (t != null && t.linkOk) {
                     val no = w.weather?.let { Gate.mini(it, t.battery) } ?: "nothing is known of the weather there".takeIf { w.weather == null }
-                    if (no != null) to(Stage.SLEEPING, now, "Not flying: $no.", Dock.PRESS + Move.TrayTo(Tray.DECK))
+                    if (no != null) to(Stage.SLEEPING, now, "Not flying: $no.", Dock.PRESS)
                     else to(Stage.LETTING_GO, now, "Letting go of the Mini.", Dock.LET_GO)
                 } else if (now - sinceMs > WAKE_MS) stick("the Mini didn't answer after it was turned on", now)
                 else says = "Waiting for the Mini to answer."
@@ -254,21 +266,30 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
                     else -> { mini = s.command; confirm = s.phase == Landing.COMMIT }
                 }
             } else if (now - sinceMs > 60_000) stick("the Mini stopped answering while it landed", now)
-            Stage.HOLDING -> if (moved && stage == Stage.HOLDING && now - sinceMs > SETTLE_MS) to(Stage.SLEEPING, now, "Turning the Mini off.", Dock.PRESS + Move.TrayTo(Tray.DECK))
+            Stage.HOLDING -> if (moved && stage == Stage.HOLDING && now - sinceMs > SETTLE_MS) to(Stage.SLEEPING, now, "Turning the Mini off.", Dock.PRESS)
             Stage.SLEEPING -> if (moved && stage == Stage.SLEEPING) {
-                if (t == null || !t.linkOk) { asleep = true; job = null; to(Stage.READY, now, "The Mini is held, and off.") }
+                if (t == null || !t.linkOk) { asleep = true; job = null; to(Stage.READY, now, "The Mini is held, off and plugged in.") }
                 else if (now - sinceMs > WAKE_MS) stick("the Mini wouldn't turn off", now)
             }
-            Stage.SWAPPING -> if (moved && stage == Stage.SWAPPING)
-                if (w.dock?.miniBattery == true) to(Stage.OPENING, now, "A full battery is in.", listOf(Move.Reach(false), Move.TrayTo(Tray.DECK)))
-                else stick("the full battery isn't home in the Mini", now)
             Stage.SHUTTING -> if (moved && stage == Stage.SHUTTING) to(Stage.SHUT, now, "Parked, and shut.")
         }
 
         // the dock closes itself if the wind gets up with the Mini held and off
         if (stage == Stage.READY && asleep && w.weather != null && Gate.open(w.weather) != null) to(Stage.SHUTTING, now, "Shutting the dock: ${Gate.open(w.weather)}.", Dock.SHUT)
 
-        val c = w.power?.let { p -> Charger.decide(p, w.dock?.slots ?: emptyList(), charging).also { charging = it.magazine } }
+        if (t != null && t.linkOk) { miniPercent = t.battery.toDouble(); fullSince = -1 }
+        val d = w.dock
+        val inW = if (asleep && d != null && now - d.atMs <= Dock.STALE_MS) d.chargeW else 0.0
+        if (lastMs >= 0) miniPercent = miniPercent?.let { (it + inW * Charger.IN * (now - lastMs) / 3_600_000.0 / Charger.MINI_WH * 100).coerceAtMost(96.0.coerceAtLeast(it)) }
+        lastMs = now
+        // full is when the Mini stops taking any, though it's offered: reckoning alone never says so
+        if (!charging || inW > Dock.CHARGING_W || d == null) fullSince = -1 else if (fullSince < 0) fullSince = now
+        val home = d != null && abs(d.reachMm) <= Slide.NEAR
+        if (fullSince >= 0 && now - fullSince > FULL_MS && home && (miniPercent ?: 0.0) >= FULL_FROM) miniPercent = 100.0
+        val ready = asleep && home && d!!.miniSeated && d.barsHold >= 0.98 && stage in setOf(Stage.SHUT, Stage.READY, Stage.OPENING, Stage.SHUTTING)
+        val c = w.power?.let { p -> Charger.decide(p, miniPercent?.toInt(), ready, d?.bayTempC, charging) }?.let {
+            if (fullSince >= 0 && now - fullSince > FULL_MS && (miniPercent ?: 0.0) < FULL_FROM) it.copy(why = "the plug is in, but the Mini takes no charge") else it }
+        charging = c?.mini == true
         val busy = stage !in setOf(Stage.SHUT, Stage.STUCK)
         val dish = w.power == null || Dish.on(w.clockMs, busy, now < awakeUntil, w.power)
         return Doing(stage, says, move, mini, takeOff, confirm, goHome, landCarrier, c, dish, answers, Ask.entries.filter { mayNot(it, w) == null }, stuck)
@@ -279,7 +300,7 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
         if (stage != Stage.STUCK) return "nothing is stuck"
         if (d.fault != null) return d.fault
         stuck = null; asleep = true
-        if (d.doorsOpen <= 0.01) to(Stage.SHUT, nowMs, "Parked, and shut.") else to(Stage.OPENING, nowMs, "Opening the dock.", listOf(Move.Reach(false)) + Dock.OPEN + (if (d.miniSeated) Dock.HOLD else emptyList()))
+        if (d.doorsOpen <= 0.01) to(Stage.SHUT, nowMs, "Parked, and shut.") else to(Stage.OPENING, nowMs, "Opening the dock.", listOf(Move.Reach(false)) + Dock.OPEN + (if (d.miniSeated) Dock.HOLD + Dock.PLUG else emptyList()))
         return null
     }
 }

@@ -59,28 +59,33 @@ object Gate {
 }
 
 /** What the dock's controller is to switch on. */
-@Serializable data class Charging(val carrier: Boolean, val magazine: Boolean, val why: String)
+@Serializable data class Charging(val carrier: Boolean, val mini: Boolean, val why: String)
 
 object Charger {
-    const val HUB_W = 34.0      // what the magazine takes while it charges one battery
+    const val PLUG_W = 33.0     // what a 30 W USB-C charger takes from the carrier
+    const val MINI_WH = 28.4    // a Plus battery
+    const val IN = 0.85         // of what goes through the plug, the share that ends up in the battery: a guess
+    const val FULL = 97
 
     /**
-     * The carrier's own battery charges from the wings whenever it's warm enough. The magazine takes from it only what
-     * the way home can spare, or what the sun gives beyond that; and stops charging near full in the heat.
+     * The carrier's own battery charges from the wings whenever it's warm enough. The Mini takes from it only what
+     * the way home can spare, or what the sun gives beyond that; and the Mini itself stops at full, and outside 5 to 40 C.
+     * `percent` is the Mini's battery as last heard plus what has gone in since; null when it isn't known, which is charged. `ready`: held, off and plugged in.
      */
-    fun decide(p: Power, slots: List<Slot>, wasOn: Boolean = false): Charging {
+    fun decide(p: Power, percent: Int?, ready: Boolean, bayTempC: Double?, wasOn: Boolean = false): Charging {
         val carrier = Gate.mayCharge(p.tempC, 0.0, 45.0) && p.leftWh < p.fullWh * 0.98
-        val wants = slots.any { it.percent != null && it.percent < 97 }
-        val warm = slots.filter { it.percent != null && it.percent < 97 }.any { Gate.mayCharge(it.tempC, 5.0, 40.0) }
+        val wants = percent == null || percent < FULL
+        val warm = Gate.mayCharge(bayTempC, 5.0, 40.0)
         val need = p.homeWh * Gate.RESERVE
         val spare = p.leftWh - need
         val enough = spare > if (wasOn) 30.0 else 80.0      // two levels, so that it doesn't flicker on and off
-        val sunny = p.sunW > HUB_W * 1.3 && p.leftWh > need * 0.5
+        val sunny = p.sunW > PLUG_W * 1.3 && p.leftWh > need * 0.5
         return when {
-            !wants -> Charging(carrier, false, "the Mini's batteries are full")
-            !warm -> Charging(carrier, false, "the Mini's batteries are too cold or too hot to charge")
-            enough -> Charging(carrier, true, "charging the Mini's batteries")
-            sunny -> Charging(carrier, true, "charging the Mini's batteries from the sun")
+            !ready -> Charging(carrier, false, "the Mini isn't off and plugged in")
+            !wants -> Charging(carrier, false, "the Mini is full")
+            !warm -> Charging(carrier, false, "it's too cold or too hot to charge the Mini")
+            enough -> Charging(carrier, true, "charging the Mini")
+            sunny -> Charging(carrier, true, "charging the Mini from the sun")
             else -> Charging(carrier, false, "kept for the way home")
         }
     }

@@ -21,7 +21,6 @@ enum class Ask {
     COME_BACK,      // the Mini returns and lands on the tray
     OPEN, SHUT,     // the dock, with the Mini in it
     FLY,            // the Mini flies the plan that's loaded
-    SWAP,           // the Mini's battery
     STAY_AWAKE,     // Starlink stays on for the next quarter of an hour
     HOME,           // the carrier flies the way home that's already in its autopilot
     CARRIER_LAND,   // the carrier, in flight: the nearest of its planned places to land
@@ -43,6 +42,7 @@ data class Report(
     val may: List<Ask> = emptyList(),           // what would be done if asked now: the buttons to show
     val power: Power? = null,
     val charging: Charging? = null,
+    val miniPercent: Int? = null,               // the Mini's battery while it's off: as last heard, and what has gone in since
     val weather: Weather? = null,
     val dock: DockSaid? = null,
     val mini: Mini? = null,

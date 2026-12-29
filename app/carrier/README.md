@@ -1,7 +1,7 @@
 # BoulderMesh Carrier
 
 The Android app that rides in the larger drone (github.com/tom-f-oconnell/drone-carrier) with a Mini 3's controller plugged into it. It runs the
-dock, turns the Mini on, flies it off and back onto the tray, swaps and charges its batteries, and tells a person at home what's going on.
+dock, turns the Mini on, flies it off and back onto the tray, charges it where it stands, and tells a person at home what's going on.
 **A first version: nothing here has met a real drone, dock or autopilot.** It has only run in the simulator that its tests are.
 
 Its own app, because the Mini 3 needs DJI's Mobile SDK 5, which can't be in one app with the flyer's SDK 4.
@@ -13,7 +13,7 @@ All the deciding is in `app/shared`, `core/carrier`, with no Android in it:
 | File | What |
 |---|---|
 | `Visit.kt` | One visit from landing to leaving, as a state machine. The one to read first |
-| `Dock.kt` | The dock's movements, what must be true before each, and the battery swap as a list of them |
+| `Dock.kt` | The dock's movements, what must be true before each, and plugging the Mini in as a list of them |
 | `TagLanding.kt`, `Marks.kt` | Landing on the tray by its printed marks |
 | `Gate.kt` | What says no: wind, rain, cold, too little energy. What charges when, and when Starlink is on |
 | `Link.kt` | What goes to and from home |
@@ -25,7 +25,7 @@ computer, over Wi-Fi: drone-carrier's `aboard/eyes.py`), `Home.kt` (the relay).
 
 ## What a person can and can't do from home
 
-Orders, not sticks: open, shut, fly, stop, back off, come back, swap, fly home. Starlink can stall for seconds, so nobody can fly
+Orders, not sticks: open, shut, fly, stop, back off, come back, fly home. Charging needs no order. Starlink can stall for seconds, so nobody can fly
 beside rock over it. An order more than 20 seconds old isn't carried out. If nobody's page has been open for 15 seconds while the Mini is
 out, it comes back and lands by itself. The Mini never takes off, and the carrier never leaves, without an order made just then.
 
@@ -41,7 +41,7 @@ https://developer.dji.com/user/apps: Mobile SDK, Android, package name `sh.bould
 
 1. **The sticks' meaning.** DJI doesn't say which way SDK 5's four numbers go in this mode; `Mini.kt` takes them to be SDK 4's. Propellers off,
    DJI's simulator on: ask for ahead, right, up and turn, one at a time, and read the simulated position.
-2. **The gripper and its interlocks** on the bench, with an old battery.
+2. **The charging slide** on the bench: that the plug finds the port every time, that the Mini charges through it, and that the finger turns the Mini on and off with the plug in.
 3. **Landing** on the printed marks, on a table outdoors, someone holding the controller. Moving a stick or pressing pause takes it back.
 4. **The docking cameras**: calibrated, then the Mini moved about over the tray by hand, watching what they say.
 5. The whole visit on the bench, then with the dock in the parked carrier.

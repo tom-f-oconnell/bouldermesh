@@ -135,7 +135,7 @@ class Aboard : Service() {
         answers += d.answers
         // often while something moves, and seldom while nothing does: a report is a few hundred bytes
         if (step++ % (if (d.stage in setOf(Stage.SHUT, Stage.STUCK)) 50L else 10L) == 0L || d.answers.isNotEmpty()) {
-            home?.tell(Report(n = ++n, atMs = now, stage = d.stage, says = d.says, stuck = d.stuck, may = d.may, power = power, charging = d.charge, weather = weather, dock = dockSaid,
+            home?.tell(Report(n = ++n, atMs = now, stage = d.stage, says = d.says, stuck = d.stuck, may = d.may, power = power, charging = d.charge, miniPercent = visit.miniPercent?.toInt(), weather = weather, dock = dockSaid,
                 mini = t?.let { m -> Report.Mini(m.battery, m.heightM, from?.let { kotlin.math.hypot(it.first, it.second) } ?: 0.0, m.flying, m.linkOk) }, carrier = c, answers = answers.takeLast(8)))
             while (answers.size > 8) answers.removeAt(0)
         }
