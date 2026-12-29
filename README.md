@@ -2599,6 +2599,8 @@ layout:
   `--yes`), and the next night's copy moves them here.
 - `changed/<date>/`: the rest of what that night's copy replaced or deleted in `current/` (records rewritten, web cache
   pages), kept 30 days (`KEEP_DAYS`).
+- `to-archive`: the nights whose copy stopped partway, or whose archiving failed. The next good copy moves what they set
+  aside into `archive/` too, and their `changed/<date>/` stays until then.
 
 Each night's report says how much room is left on the backup's disk, and your phone is told when it's under
 `WARN_FREE_GB` (200): `archive/` only grows, by several GB a day while areas run, so the backup then wants more room

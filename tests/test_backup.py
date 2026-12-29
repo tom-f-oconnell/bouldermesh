@@ -154,6 +154,9 @@ SSH_ORIGINAL_COMMAND="$*" exec rrsync -ro {checkout}
     (data / "meshes" / "abcdef012345" / "texture-before" / "mesh.glb").unlink()     # a folder of a mesh's: its files listed
     (data / "meshes" / "m1" / "mesh.glb").unlink()                          # deleted, not offloaded
     (data / "offload-sample.list").write_text("cache/videos/vvvvvvvvvvv.mp4\nprojects/aaaaaaaaaaaa/photos/../../x\n")
+    old = dest / "db" / "2026-01-02"     # a night whose changed/ has gone (30 days) before its databases (a year)
+    old.mkdir()
+    (old / "bouldermesh.sqlite.backup").write_bytes(b"db")
     began = time.time()
     r = subprocess.run(["sh", str(ROOT / "deploy" / "backup.sh"), str(checkout)], env=henv, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
@@ -175,6 +178,8 @@ SSH_ORIGINAL_COMMAND="$*" exec rrsync -ro {checkout}
     rep = json.loads((data / "backup-report.json").read_text())
     assert rep["status"] == "ok" and rep["why"] == "" and began - 2 <= rep["began"] <= rep["ended"] <= time.time() and rep["bytes"] > 0, rep
     assert rep["kept"] and all(set(k) == {"day", "db", "changed"} for k in rep["kept"]) and rep["received"] >= rep["ended"], rep
+    was = next(k for k in rep["kept"] if k["day"] == "2026-01-02")
+    assert was["changed"] == 0 and was["db"] > 0, was
     assert rep["disk_free"] > 0 and rep["disk_warn"] == 200 * 2**30 and rep["disk_urgent"] == 50 * 2**30 and isinstance(rep["archive"], int), rep
     # one that fails says why
     r = subprocess.run(["sh", str(ROOT / "deploy" / "backup.sh"), str(TMP / "home")], env=henv, capture_output=True, text=True)
@@ -257,6 +262,7 @@ case "$*" in *--backup-dir*) ;; *) exec {real} "$@" ;; esac
 echo x >> {TMP}/copies
 case "$FAKE_VANISH" in
     error) echo "rsync error: some files/attrs were not transferred (code 23)" >&2; exit 23 ;;
+    partway) {real} "$@"; echo "rsync error: error in rsync protocol data stream (code 12)" >&2; exit 12 ;;
 esac
 {real} "$@" || exit $?
 case "$FAKE_VANISH" in
@@ -289,6 +295,51 @@ esac
     assert rep["status"] == "failed" and "rsync exit 23" in rep["why"] and "(code 23)" in rep["why"], rep
     assert (data / "backed-up").read_text() == before, "a failed night says nothing of a good copy"
     print("files going during the copy OK")
+
+    # a night that stops after it set files aside: the next good one archives them too, and nothing goes by age before that
+    photos, videos = data / "projects" / "aaaaaaaaaaaa" / "photos", data / "cache" / "videos"
+    kept_photos, kept_videos = dest / "archive" / "data" / photos.relative_to(data), dest / "archive" / "data" / "cache" / "videos"
+    (data / "offload.list").unlink()
+    photos.mkdir(exist_ok=True)
+    (photos / "s.jpg").write_bytes(b"s")
+    (videos / "sssssssssss.mp4").write_bytes(b"s video")
+    (shim / "python3").write_text(f"""#!/bin/sh
+# python3, but backup-archive.py fails for the night FAKE_UNARCHIVED names
+case "$*" in *"backup-archive.py $BACKUP_DIR $FAKE_UNARCHIVED") exit 1 ;; esac
+exec {sys.executable} "$@"
+""")
+    (shim / "python3").chmod(0o755)
+    # days are told apart by the time zone: two that are always a day apart
+    first, second = {"TZ": "AAA24"}, {"TZ": "UTC0"}
+    day1, day2 = (subprocess.run(["date", "+%F"], env={**os.environ, **tz}, capture_output=True, text=True).stdout.strip() for tz in (first, second))
+    late = lambda tz, mode="", unarchived="none": subprocess.run(  # noqa: E731
+        ["sh", str(ROOT / "deploy" / "backup.sh"), str(checkout)], capture_output=True, text=True,
+        env={**venv, **tz, "FAKE_VANISH": mode, "FAKE_UNARCHIVED": unarchived})
+    owed = lambda: (dest / "to-archive").read_text().split()  # noqa: E731
+    r = late(first)
+    assert r.returncode == 0 and owed() == [], r.stdout + r.stderr
+    (photos / "s.jpg").unlink()
+    (videos / "sssssssssss.mp4").unlink()
+    r = late(first, "partway")
+    aside = dest / "changed" / day1 / "data" / "cache" / "videos" / "sssssssssss.mp4"
+    assert r.returncode == 1 and aside.exists() and not (kept_videos / "sssssssssss.mp4").exists() and owed() == [day1], r.stdout + r.stderr
+    long_ago = time.time() - 40 * 86400
+    os.utime(dest / "changed" / day1, (long_ago, long_ago))
+    r = late(second, unarchived=day1)       # its archiving fails: it stays, though older than changed/ is kept
+    assert r.returncode == 0 and f"set aside on {day1}" in r.stderr and aside.exists() and owed() == [day1], r.stdout + r.stderr
+    r = late(second)
+    assert r.returncode == 0 and owed() == [], r.stdout + r.stderr
+    assert (kept_videos / "sssssssssss.mp4").read_bytes() == b"s video" and (kept_photos / "s.jpg").read_bytes() == b"s"
+    assert not (dest / "changed" / day1).exists(), "archived, so what's left of it goes by age"
+    # nights that stopped before the list was kept: those with no databases, not those already archived
+    (dest / "to-archive").unlink()
+    for day, name in (("2026-01-02", "left.jpg"), ("2026-01-03", "stopped.jpg")):
+        (dest / "changed" / day / "data" / photos.relative_to(data)).mkdir(parents=True)
+        (dest / "changed" / day / "data" / photos.relative_to(data) / name).write_bytes(b"x")
+    r = late(second)
+    assert r.returncode == 0 and owed() == [], r.stdout + r.stderr
+    assert (kept_photos / "stopped.jpg").exists() and not (kept_photos / "left.jpg").exists()
+    print("nights that stopped partway OK")
     print("ALL BACKUP TESTS PASSED")
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

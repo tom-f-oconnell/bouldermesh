@@ -34,6 +34,8 @@
 #                     of meshes replaced), moved out of that night's changed/ (deploy/backup-archive.py)
 #   changed/<date>/   the rest of what that night's copy replaced or deleted in current/ (records rewritten, web cache
 #                     pages), kept KEEP_DAYS (30)
+#   to-archive        the nights whose changed/ is still to go through backup-archive.py: those whose copy stopped partway,
+#                     or whose archiving failed. The next good copy makes up for them; until then their changed/ stays
 # Each night's report says how much room is left on this disk (on BACKUP_HOST, or this machine's name); under
 # WARN_FREE_GB (200) the server tells your phone, and under URGENT_FREE_GB (50), when the copies are about to fail for
 # want of room, urgently.
@@ -81,18 +83,19 @@ if [ -z "$handshake" ] && [ -f "$hkey" ]; then
 fi
 tmp=$(mktemp -d)
 started= why= done_ok=
+nights='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+size() { bytes=$(du -sb "$1" 2>/dev/null | cut -f1); echo "${bytes:-0}"; }     # a folder's, 0 where there's none
 # how the night's copy went, through the handshake, for the admin page (backup-handshake.py's report): sizes of what's
 # kept here by night, and on a failure why
 report() {
     [ -n "$handshake" ] || return 0
-    kept=$(for d in $(ls "$dest/db" "$dest/changed" 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' | sort -u); do
-        printf '{"day":"%s","db":%s,"changed":%s},' "$d" "$(du -sb "$dest/db/$d" 2>/dev/null | cut -f1 || echo 0)" \
-            "$(du -sb "$dest/changed/$d" 2>/dev/null | cut -f1 || echo 0)"
+    kept=$(for d in $(ls "$dest/db" "$dest/changed" 2>/dev/null | grep -E "$nights" | sort -u); do
+        printf '{"day":"%s","db":%s,"changed":%s},' "$d" "$(size "$dest/db/$d")" "$(size "$dest/changed/$d")"
     done)
+    room=$(df -B1 --output=avail "$dest" 2>/dev/null | tail -1 | tr -d ' ')
     printf '{"status":"%s","began":%s,"ended":%s,"bytes":%s,"why":"%s","host":"%s","kept":[%s],"archive":%s,"disk_free":%s,"disk_warn":%s,"disk_urgent":%s}' \
-        "$1" "${started:-null}" "$(date +%s)" "$(du -sb "$dest/current" 2>/dev/null | cut -f1 || echo 0)" "$(printf '%s' "$2" | tr -d '"\\\n')" \
-        "${BACKUP_HOST:-$(hostname)}" "${kept%,}" "$(du -sb "$dest/archive" 2>/dev/null | cut -f1 || echo 0)" \
-        "$(df -B1 --output=avail "$dest" 2>/dev/null | tail -1 | tr -d ' ' || echo null)" "$warn_free" "$urgent_free" \
+        "$1" "${started:-null}" "$(date +%s)" "$(size "$dest/current")" "$(printf '%s' "$2" | tr -d '"\\\n')" \
+        "${BACKUP_HOST:-$(hostname)}" "${kept%,}" "$(size "$dest/archive")" "${room:-null}" "$warn_free" "$urgent_free" \
         | $handshake report > /dev/null 2>&1 || echo "couldn't tell the server how the copy went" >&2
 }
 fail() { why=$1; echo "$1" >&2; exit 1; }
@@ -218,6 +221,14 @@ copy() {
     kill "$ticker" 2>/dev/null || true
     cat "$tmp/copy.err" >&2
 }
+# tonight's set-aside files are owed to archive/ from here on, until backup-archive.py has been through them. Before this
+# list was kept, a night that stopped partway was never archived: such nights are those with no databases kept
+owed="$dest/to-archive"
+owe() { cat > "$owed.new"; mv "$owed.new" "$owed"; }
+if [ ! -f "$owed" ]; then
+    for d in $(ls "$dest/changed" | grep -E "$nights"); do [ -d "$dest/db/$d" ] || echo "$d"; done | owe
+fi
+{ cat "$owed"; echo "$day"; } | sort -u | owe
 echo "copying $src into $dest/current: only what changed since the last copy (often 10-30 min)"
 copy
 if [ "$rc" = 24 ]; then
@@ -244,10 +255,20 @@ for snap in "$dest/current/data/snapshots/"*.backup; do
     mkdir -p "$dest/db/$day"
     cp -p "$snap" "$dest/db/$day/"
 done
-# what can't easily be had again, out of tonight's changed/ into archive/, kept for good; then the rest by age
+# what can't easily be had again, out of tonight's changed/ (and any night's still owed) into archive/, kept for good; then
+# the rest by age, but for nights that couldn't be archived
 echo "copied; keeping for good what the server deleted that can't easily be had again (archive/)"
-python3 "$(dirname "$0")/backup-archive.py" "$dest" "$day" || echo "couldn't archive tonight's set-aside files: they stay in changed/$day" >&2
-find "$dest/changed" -mindepth 1 -maxdepth 1 -type d -mtime "+$keep" -exec rm -rf {} +
+left=
+for d in $(sort -r "$owed"); do     # newest first, as backup-archive.py wants them
+    python3 "$(dirname "$0")/backup-archive.py" "$dest" "$d" || {
+        left="$left $d"
+        echo "couldn't archive the files set aside on $d: they stay in changed/$d until a later run does" >&2
+    }
+done
+for d in $left; do echo "$d"; done | owe
+set --
+for d in $left; do set -- "$@" ! -name "$d"; done
+find "$dest/changed" -mindepth 1 -maxdepth 1 -type d -mtime "+$keep" "$@" -exec rm -rf {} +
 find "$dest/db" -mindepth 1 -maxdepth 1 -type d -mtime "+$keep_db" -exec rm -rf {} +
 date +%s > "$dest/last-ok"
 done_ok=1
