@@ -34,8 +34,9 @@
 #                     of meshes replaced), moved out of that night's changed/ (deploy/backup-archive.py)
 #   changed/<date>/   the rest of what that night's copy replaced or deleted in current/ (records rewritten, web cache
 #                     pages), kept KEEP_DAYS (30)
-#   to-archive        the nights whose changed/ is still to go through backup-archive.py: those whose copy stopped partway,
-#                     or whose archiving failed. The next good copy makes up for them; until then their changed/ stays
+#   to-archive/       an empty file for each night whose changed/ is still to go through backup-archive.py: those whose copy
+#                     stopped partway, or whose archiving failed. The next good copy makes up for them; until then their
+#                     changed/ stays
 # Each night's report says how much room is left on this disk (on BACKUP_HOST, or this machine's name); under
 # WARN_FREE_GB (200) the server tells your phone, and under URGENT_FREE_GB (50), when the copies are about to fail for
 # want of room, urgently.
@@ -222,13 +223,13 @@ copy() {
     cat "$tmp/copy.err" >&2
 }
 # tonight's set-aside files are owed to archive/ from here on, until backup-archive.py has been through them. Before this
-# list was kept, a night that stopped partway was never archived: such nights are those with no databases kept
+# was kept, a night that stopped partway was never archived: such nights are those with no databases kept
 owed="$dest/to-archive"
-owe() { cat > "$owed.new"; mv "$owed.new" "$owed"; }
-if [ ! -f "$owed" ]; then
-    for d in $(ls "$dest/changed" | grep -E "$nights"); do [ -d "$dest/db/$d" ] || echo "$d"; done | owe
+if [ ! -d "$owed" ]; then
+    mkdir "$owed"
+    for d in $(ls "$dest/changed" | grep -E "$nights"); do [ -d "$dest/db/$d" ] || : > "$owed/$d"; done
 fi
-{ cat "$owed"; echo "$day"; } | sort -u | owe
+: > "$owed/$day"
 echo "copying $src into $dest/current: only what changed since the last copy (often 10-30 min)"
 copy
 if [ "$rc" = 24 ]; then
@@ -258,16 +259,15 @@ done
 # what can't easily be had again, out of tonight's changed/ (and any night's still owed) into archive/, kept for good; then
 # the rest by age, but for nights that couldn't be archived
 echo "copied; keeping for good what the server deleted that can't easily be had again (archive/)"
-left=
-for d in $(sort -r "$owed"); do     # newest first, as backup-archive.py wants them
-    python3 "$(dirname "$0")/backup-archive.py" "$dest" "$d" || {
-        left="$left $d"
+set --      # the nights that couldn't be, for find to leave
+for d in $(ls -r "$owed"); do     # newest first, as backup-archive.py wants them
+    if python3 "$(dirname "$0")/backup-archive.py" "$dest" "$d"; then
+        rm "$owed/$d"
+    else
+        set -- "$@" ! -name "$d"
         echo "couldn't archive the files set aside on $d: they stay in changed/$d until a later run does" >&2
-    }
+    fi
 done
-for d in $left; do echo "$d"; done | owe
-set --
-for d in $left; do set -- "$@" ! -name "$d"; done
 find "$dest/changed" -mindepth 1 -maxdepth 1 -type d -mtime "+$keep" "$@" -exec rm -rf {} +
 find "$dest/db" -mindepth 1 -maxdepth 1 -type d -mtime "+$keep_db" -exec rm -rf {} +
 date +%s > "$dest/last-ok"

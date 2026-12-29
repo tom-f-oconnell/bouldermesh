@@ -315,7 +315,7 @@ exec {sys.executable} "$@"
     late = lambda tz, mode="", unarchived="none": subprocess.run(  # noqa: E731
         ["sh", str(ROOT / "deploy" / "backup.sh"), str(checkout)], capture_output=True, text=True,
         env={**venv, **tz, "FAKE_VANISH": mode, "FAKE_UNARCHIVED": unarchived})
-    owed = lambda: (dest / "to-archive").read_text().split()  # noqa: E731
+    owed = lambda: sorted(p.name for p in (dest / "to-archive").iterdir())  # noqa: E731
     r = late(first)
     assert r.returncode == 0 and owed() == [], r.stdout + r.stderr
     (photos / "s.jpg").unlink()
@@ -331,8 +331,8 @@ exec {sys.executable} "$@"
     assert r.returncode == 0 and owed() == [], r.stdout + r.stderr
     assert (kept_videos / "sssssssssss.mp4").read_bytes() == b"s video" and (kept_photos / "s.jpg").read_bytes() == b"s"
     assert not (dest / "changed" / day1).exists(), "archived, so what's left of it goes by age"
-    # nights that stopped before the list was kept: those with no databases, not those already archived
-    (dest / "to-archive").unlink()
+    # nights that stopped before to-archive/ was kept: those with no databases, not those already archived
+    (dest / "to-archive").rmdir()
     for day, name in (("2026-01-02", "left.jpg"), ("2026-01-03", "stopped.jpg")):
         (dest / "changed" / day / "data" / photos.relative_to(data)).mkdir(parents=True)
         (dest / "changed" / day / "data" / photos.relative_to(data) / name).write_bytes(b"x")
