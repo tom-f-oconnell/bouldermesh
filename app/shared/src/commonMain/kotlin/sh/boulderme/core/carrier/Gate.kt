@@ -12,6 +12,9 @@ import kotlin.math.min
 /** Wind in m/s at the site: now from the Mini's or the carrier's own sensing, ahead from a forecast. */
 @Serializable data class Weather(val windMs: Double, val gustMs: Double, val gustAheadMs: Double, val rainAhead: Double = 0.0, val tempC: Double = 15.0)
 
+/** Fire danger at the site and along the way, as drone-carrier's ground/fire.py judges it: every reason not to fly. Never heard, or old, is a no as well: see Gate.fire(). */
+@Serializable data class Fire(val no: List<String>)
+
 /** Energy, watt-hours. `homeWh` is what the way home takes in today's wind. */
 @Serializable data class Power(val leftWh: Double, val fullWh: Double, val homeWh: Double, val tempC: Double, val sunW: Double = 0.0)
 
@@ -26,7 +29,14 @@ object Gate {
     const val WET = 0.2                 // chance of rain
     const val RESERVE = 1.3             // arrive home with a third of the trip's energy still in it
 
-    fun leave(w: Weather, p: Power, tripWh: Double): String? = when {
+    /** No flying, of the Mini either, on a day when a crash could start a wildfire. */
+    fun fire(f: Fire?): String? = when {
+        f == null -> "nothing is known of the fire danger"
+        f.no.isNotEmpty() -> "fire danger: ${f.no.joinToString("; ")}"
+        else -> null
+    }
+
+    fun leave(w: Weather, p: Power, tripWh: Double, fire: Fire?): String? = fire(fire) ?: when {
         w.gustAheadMs > PARK_GUST_MS -> "gusts of ${w.gustAheadMs.toInt()} m/s are forecast there: it could be blown over the ground while parked"
         w.gustMs > FLY_GUST_MS -> "it's too gusty to fly now"
         w.rainAhead > WET -> "rain is forecast"
@@ -34,7 +44,7 @@ object Gate {
         else -> null
     }
 
-    fun home(w: Weather, p: Power): String? = when {
+    fun home(w: Weather, p: Power, fire: Fire?): String? = fire(fire) ?: when {
         w.gustMs > FLY_GUST_MS -> "it's too gusty to fly now"
         w.rainAhead > WET -> "rain is forecast"
         p.leftWh < p.homeWh * RESERVE -> "it needs ${(p.homeWh * RESERVE - p.leftWh).toInt()} Wh more to get home"
@@ -47,7 +57,7 @@ object Gate {
         else -> null
     }
 
-    fun mini(w: Weather, battery: Int): String? = open(w) ?: when {
+    fun mini(w: Weather, battery: Int, fire: Fire?): String? = fire(fire) ?: open(w) ?: when {
         w.gustMs > MINI_GUST_MS -> "it's too gusty for the Mini beside rock"
         battery < 80 -> "the Mini's battery is at $battery%"
         w.tempC < 0 || w.tempC > 40 -> "it's ${w.tempC.toInt()} C, outside what the Mini may fly in"

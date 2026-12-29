@@ -69,6 +69,7 @@ object Wire {
     fun looked(s: String): Looked? = try { json.decodeFromString(Looked.serializer(), s) } catch (e: IllegalArgumentException) { null }
     fun tell(l: Look, n: Long) = """{"eyes":"${l.name.lowercase()}","n":$n}"""
     fun weather(s: String): Weather? = try { json.decodeFromString(Weather.serializer(), s) } catch (e: IllegalArgumentException) { null }
+    fun fire(s: String): Fire? = try { json.decodeFromString(Fire.serializer(), s) } catch (e: IllegalArgumentException) { null }
     /** One line for the dock's controller: a movement, or what to have switched on. */
     fun tell(m: Move) = json.encodeToString(Told.serializer(), Told(move = m))
     fun tell(c: Charging, dish: Boolean) = json.encodeToString(Told.serializer(), Told(charge = c, dish = dish))

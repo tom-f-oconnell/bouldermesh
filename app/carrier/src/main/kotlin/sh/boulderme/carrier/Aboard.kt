@@ -119,7 +119,7 @@ class Aboard : Service() {
         val c = carrier.said?.takeIf { now - carrier.heardMs < 5_000 }
         val power = if (carrier.percent < 0) null else Power(FULL_WH * carrier.percent / 100, FULL_WH, HOME_WH, dockSaid?.carrierTempC ?: -99.0, dockSaid?.sunW ?: 0.0)      // not known: too cold to charge
         val weather = home?.weather()?.with(felt?.windMs, felt?.gustMs)
-        val d = visit.step(Words(now, now, dockSaid, power, weather, t, mark, fins, looked?.let { (at, l) -> l.deck == "other" && now - at < 1_000 } ?: false, from, c, home?.taken() ?: emptyList(), home?.heard() ?: false))
+        val d = visit.step(Words(now, now, dockSaid, power, weather, t, mark, fins, looked?.let { (at, l) -> l.deck == "other" && now - at < 1_000 } ?: false, from, c, home?.taken() ?: emptyList(), home?.heard() ?: false, home?.fire()))
         Aboard.now = d
         eyes?.look = Look.at(d.stage, from?.let { kotlin.math.hypot(it.first, it.second) })
 

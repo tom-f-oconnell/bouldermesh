@@ -15,7 +15,7 @@ All the deciding is in `app/shared`, `core/carrier`, with no Android in it:
 | `Visit.kt` | One visit from landing to leaving, as a state machine. The one to read first |
 | `Dock.kt` | The dock's movements, what must be true before each, and plugging the Mini in as a list of them |
 | `TagLanding.kt`, `Marks.kt` | Landing on the tray by its printed marks |
-| `Gate.kt` | What says no: wind, rain, cold, too little energy. What charges when, and when Starlink is on |
+| `Gate.kt` | What says no: fire danger, wind, rain, cold, too little energy. What charges when, and when Starlink is on |
 | `Link.kt` | What goes to and from home |
 | `Mav.kt` | As much MAVLink as is needed to hear the carrier's autopilot and ask it to go home |
 
@@ -28,6 +28,11 @@ computer, over Wi-Fi: drone-carrier's `aboard/eyes.py`), `Home.kt` (the relay).
 Orders, not sticks: open, shut, fly, stop, back off, come back, fly home. Charging needs no order. Starlink can stall for seconds, so nobody can fly
 beside rock over it. An order more than 20 seconds old isn't carried out. If nobody's page has been open for 15 seconds while the Mini is
 out, it comes back and lands by itself. The Mini never takes off, and the carrier never leaves, without an order made just then.
+
+## Fire danger
+
+Neither the Mini nor the carrier takes off while the relay's fire check (drone-carrier's `ground/fire.py`, rules in its `docs/fire.md`) has a reason against it,
+or hasn't been heard for an hour. If a reason comes while the Mini is out, it comes back.
 
 ## Building
 

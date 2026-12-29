@@ -4,6 +4,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import sh.boulderme.core.carrier.Fire
 import sh.boulderme.core.carrier.Order
 import sh.boulderme.core.carrier.Report
 import sh.boulderme.core.carrier.Weather
@@ -26,6 +27,9 @@ class Home(private val relay: String, private val key: String) {
     /** The newest forecast for where the carrier is, which the relay looks up; null once it's two hours old. */
     @Volatile private var forecast: Pair<Long, Weather>? = null
     fun weather(): Weather? = forecast?.takeIf { System.currentTimeMillis() - it.first < 2 * 3_600_000 }?.second
+    /** The relay's fire check; null once it's an hour old. */
+    @Volatile private var danger: Pair<Long, Fire>? = null
+    fun fire(): Fire? = danger?.takeIf { System.currentTimeMillis() - it.first < 3_600_000 }?.second
     @Volatile var lastMs = 0L; private set
 
     fun tell(r: Report) { news = Wire.write(r) }
@@ -44,6 +48,7 @@ class Home(private val relay: String, private val key: String) {
             lastMs = System.currentTimeMillis()
             val a = Json.parseToJsonElement(got).jsonObject
             a["weather"]?.let { Wire.weather(it.toString()) }?.let { forecast = lastMs to it }
+            a["fire"]?.let { Wire.fire(it.toString()) }?.let { danger = lastMs to it }
             return a
         } finally { c.disconnect() }
     }

@@ -43,6 +43,7 @@ data class Words(
     val carrier: Report.Carrier? = null,
     val orders: List<Order> = emptyList(),
     val heard: Boolean = false,         // the relay answered since the last step
+    val fire: Fire? = null,             // null: not heard lately
 )
 
 data class Doing(
@@ -134,7 +135,7 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
                 stage != Stage.READY -> "the dock isn't open and ready"
                 d == null -> "the dock doesn't answer"
                 d.fault != null -> d.fault
-                else -> weather { Gate.mini(it, w.mini?.battery ?: miniPercent?.toInt() ?: 100) }
+                else -> weather { Gate.mini(it, w.mini?.battery ?: miniPercent?.toInt() ?: 100, w.fire) }
             }
             Ask.HOME -> when {
                 stage != Stage.SHUT -> "the dock isn't shut"
@@ -143,7 +144,7 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
                 d.doorsOpen > 0.01 -> "the doors aren't shut"
                 d.miniSeated && d.barsHold < 0.98 -> "the Mini isn't held"
                 p == null -> "nothing is known of its battery"
-                else -> weather { Gate.home(it, p) }
+                else -> weather { Gate.home(it, p, w.fire) }
             }
             Ask.CARRIER_LAND -> if (stage == Stage.TRAVELLING || stage == Stage.LEAVING) null else "the carrier isn't flying"
         }
@@ -199,7 +200,7 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
             Stage.WAKING -> if (moved && stage == Stage.WAKING) {
                 asleep = false
                 if (t != null && t.linkOk) {
-                    val no = w.weather?.let { Gate.mini(it, t.battery) } ?: "nothing is known of the weather there".takeIf { w.weather == null }
+                    val no = w.weather?.let { Gate.mini(it, t.battery, w.fire) } ?: "nothing is known of the weather there".takeIf { w.weather == null }
                     if (no != null) to(Stage.SLEEPING, now, "Not flying: $no.", Dock.PRESS)
                     else to(Stage.LETTING_GO, now, "Letting go of the Mini.", Dock.LET_GO)
                 } else if (now - sinceMs > WAKE_MS) stick("the Mini didn't answer after it was turned on", now)
@@ -222,6 +223,8 @@ class Visit(private val errand: () -> Errand, private val needFins: Boolean = tr
                     lost -> to(Stage.RETURNING, now, "You can't be heard: coming back.")
                     t.battery <= BACK_AT -> to(Stage.RETURNING, now, "The battery is at ${t.battery}%: coming back.")
                     w.weather != null && w.weather.gustMs > Gate.MINI_GUST_MS -> to(Stage.RETURNING, now, "It's getting gusty: coming back.")
+                    // only on hearing a reason: silence about it doesn't end a flight that was allowed
+                    w.fire?.no?.isNotEmpty() == true -> to(Stage.RETURNING, now, "Fire danger has gone up: coming back.")
                     bk != null && w.from != null && hypot(w.from.first - bk.first, w.from.second - bk.second) < BACK_OFF_M -> { mini = Command(-0.8, 0.0, 0.0, 0.0, t.tiltDeg); says = "Backing off, as asked." }
                     stopped -> { backing = null; mini = Command.HOLD.copy(tilt = t.tiltDeg); if (now - sinceMs > 0) says = "Hovering, as asked. Come back is what's left." }
                     else -> { val c = job?.step(now, t); if (c == null) to(Stage.RETURNING, now, "The plan is flown: coming back.") else mini = c }
