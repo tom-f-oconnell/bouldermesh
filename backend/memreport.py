@@ -30,6 +30,8 @@ TRIM_OVER = 256 * MB      # free memory the C allocator keeps, over which watch(
 ARENAS = 2          # the C allocator's heaps at most (limit_arenas()); glibc's own is 8 a core
 CENSUS_ROOM = 1024 * MB   # the machine's memory available below which report() leaves out its census and holders
 FOLLOW_MOST = 300_000    # objects followed from one module-level name at most (holders()), so a report takes seconds
+GLANCE_MOST = 1000       # and those looked at first, to tell which names are the biggest (_glance())
+NOT_HELD = (types.ModuleType, type, types.FunctionType, types.BuiltinFunctionType)     # not followed from a name (holders())
 
 
 def process() -> dict:
@@ -107,21 +109,48 @@ def _nbytes(o) -> int:
         return 0
 
 
+def _first_met(refs: list, seen: set[int], alone: int) -> list:
+    """Those of what an object refers to (refs) that the collector doesn't follow and that weren't met before. seen notes
+    only those that could be met again, as more than this object refers to them (alone: _alone()): most aren't, and
+    noting every string took ~70 bytes for each."""
+    out = []
+    for r in refs:
+        if not gc.is_tracked(r):
+            if sys.getrefcount(r) > alone:
+                if id(r) in seen:
+                    continue
+                seen.add(id(r))
+            out.append(r)
+    return out
+
+
+def _alone() -> int:
+    """How many references _first_met() finds to what one object alone refers to, which depends on Python's version."""
+    one, n = [object()], 1
+    while True:
+        seen: set[int] = set()
+        _first_met(gc.get_referents(one), seen, n)
+        if not seen:
+            return n
+        n += 1
+
+
 def census(top: int = 40) -> dict:
     """Python's objects by type: how many and their own bytes (sys.getsizeof; a numpy array's data counted with it),
     most first; the biggest numpy arrays and byte strings; and how many objects in all. Those the collector follows,
-    and those it doesn't (strings, bytes, numbers, numpy arrays) as they're referred to from those it does."""
+    and those it doesn't as they're referred to: strings, bytes, numbers and numpy arrays, and the dicts and tuples of
+    nothing but those, which it doesn't follow either (a cache of arrays by name, say), with what's in them."""
     gc.collect()
     objs = gc.get_objects()
-    by: dict[str, list[int]] = collections.defaultdict(lambda: [0, 0])
+    of_type: dict[type, list[int]] = collections.defaultdict(lambda: [0, 0])
     arrays, blobs = [], []
     leaves: set[int] = set()
+    alone, n = _alone(), len(objs)
 
     def count(o) -> None:
         t = type(o)
-        name = t.__qualname__ if t.__module__ == "builtins" else f"{t.__module__}.{t.__qualname__}"
         size = _nbytes(o)
-        rec = by[name]
+        rec = of_type[t]
         rec[0] += 1
         rec[1] += size
         if size > MB:
@@ -129,18 +158,26 @@ def census(top: int = 40) -> dict:
                 arrays.append((size, getattr(o, "shape", None), str(getattr(o, "dtype", ""))))
             elif t in (bytes, bytearray, str):
                 blobs.append((size, t.__name__))
+    todo = []       # dicts and tuples the collector doesn't follow, to look in
     for o in objs:
         count(o)
-        try:
-            refs = gc.get_referents(o)
-        except Exception:  # noqa: BLE001 - its own size is counted
-            continue
-        for r in refs:
-            if not gc.is_tracked(r) and id(r) not in leaves:
-                leaves.add(id(r))
+        todo.append(o)
+        while todo:
+            try:
+                refs = gc.get_referents(todo.pop())
+            except Exception:  # noqa: BLE001 - its own size is counted
+                continue
+            for r in _first_met(refs, leaves, alone):
+                n += 1
                 count(r)
-    n = len(objs) + len(leaves)
+                if type(r) in (dict, tuple):
+                    todo.append(r)
     del objs, leaves
+    by: dict[str, list[int]] = {}
+    for t, (count_, size) in of_type.items():
+        name = t.__qualname__ if t.__module__ == "builtins" else f"{t.__module__}.{t.__qualname__}"
+        had = by.get(name, (0, 0))
+        by[name] = [had[0] + count_, had[1] + size]
     rows = sorted(by.items(), key=lambda kv: -kv[1][1])[:top]
     arrays.sort(key=lambda a: -a[0])
     blobs.sort(key=lambda b: -b[0])
@@ -151,6 +188,22 @@ def census(top: int = 40) -> dict:
             "biggest_strings": [{"mb": round(s / MB, 1), "kind": k} for s, k in blobs[:20]]}
 
 
+def _glance(root, most: int = GLANCE_MOST) -> int:
+    """About how many bytes a name holds, from the first objects reached from it, nearest first."""
+    seen, line, total = set(), collections.deque([root]), 0
+    while line and len(seen) < most:
+        o = line.popleft()
+        if id(o) in seen or isinstance(o, NOT_HELD):
+            continue
+        seen.add(id(o))
+        total += _nbytes(o)
+        try:
+            line.extend(gc.get_referents(o))
+        except Exception:  # noqa: BLE001 - counted alone
+            pass
+    return total
+
+
 def _deep(root, seen: set[int], budget: int) -> tuple[int, int, bool]:
     """Bytes reachable from root not counted already (seen), following at most budget objects: (bytes, objects,
     whether it stopped short)."""
@@ -158,7 +211,7 @@ def _deep(root, seen: set[int], budget: int) -> tuple[int, int, bool]:
     stack = [root]
     while stack:
         o = stack.pop()
-        if id(o) in seen or isinstance(o, (types.ModuleType, type, types.FunctionType, types.BuiltinFunctionType)):
+        if id(o) in seen or isinstance(o, NOT_HELD):
             continue
         seen.add(id(o))
         total += _nbytes(o)
@@ -174,7 +227,7 @@ def _deep(root, seen: set[int], budget: int) -> tuple[int, int, bool]:
 
 def holders(modules: list[types.ModuleType], top: int = 30) -> list[dict]:
     """The module-level names of these modules that hold the most memory, followed through what they refer to (each
-    object counted for the first name that reaches it, biggest names first by a quick look), most first."""
+    object counted for the first name that reaches it, biggest names first by a quick look: _glance()), most first."""
     roots = []
     for mod in modules:
         try:
@@ -182,10 +235,11 @@ def holders(modules: list[types.ModuleType], top: int = 30) -> list[dict]:
         except Exception:  # noqa: BLE001 - left out
             continue
         for name, value in names:
-            if isinstance(value, (types.ModuleType, type, types.FunctionType, types.BuiltinFunctionType, str, int, float, bool)) \
+            if isinstance(value, (*NOT_HELD, str, int, float, bool)) \
                     or value is None or name.startswith("__"):
                 continue
             roots.append((f"{mod.__name__}.{name}", value))
+    roots.sort(key=lambda r: -_glance(r[1]))
     seen: set[int] = set()
     out = []
     for name, value in roots:

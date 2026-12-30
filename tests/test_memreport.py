@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The owner's memory report (memreport.py): arrays, strings and bytes counted though the collector doesn't follow
-them, the module-level names that hold the most, handing back what the allocator keeps, and the watch's calls on a
-jump or the machine running short (once per QUIET). Offline, in a second or two. Needs numpy.
+them, nor some of the dicts and tuples that hold them; the module-level names that hold the most, with what several
+share counted for the biggest; handing back what the allocator keeps; and the watch's calls on a jump or the machine
+running short (once per QUIET). Offline, in a second or two. Needs numpy.
 
     python3 tests/test_memreport.py
 """
@@ -54,6 +55,31 @@ assert h[0]["name"] == "held.cache" and h[0]["mb"] >= 22 and not any(r["name"] =
 assert rep["process"]["rss"] and rep["process"]["threads"] >= 1
 if rep["allocator"] is not None:
     assert set(rep["allocator"]) >= {"heaps", "in_use", "free_kept"}
+# what's held only in tuples and dicts the collector doesn't follow (dicts until Python 3.14; tuples once it has run, one
+# in another at the next run) is counted, once however many hold it
+held = np.zeros((3000, 1000))
+rows = [("a", ("b", {"c": held}, i + 0.5)) for i in range(1000)] + [("only", (np.ones((1, 2_600_000)),))]
+memreport.gc.collect()
+c = memreport.census()
+assert not memreport.gc.is_tracked(rows[-1]) and not memreport.gc.is_tracked(rows[-1][1]), "not followed: what this is a test of"
+shapes = [tuple(b["shape"]) for b in c["biggest_arrays"]]
+assert shapes.count((3000, 1000)) == 1 and shapes.count((1, 2_600_000)) == 1, shapes
+floats = next(t["n"] for t in c["by_type"] if t["type"] == "float")
+assert 1000 <= floats < 3000, floats
+seen: set = set()
+lone, shared = [object()], object()
+assert len(memreport._first_met(memreport.gc.get_referents(lone), seen, memreport._alone())) == 1 and not seen, "met once: not noted"
+two = [[shared], [shared]]
+del shared
+assert [len(memreport._first_met(memreport.gc.get_referents(o), seen, memreport._alone())) for o in two] == [1, 0] and len(seen) == 1
+# what two names hold is counted for the bigger, whichever comes first
+both = types.ModuleType("both")
+both.small, both.big = [held], {"held": held, "more": [b"z" * (2 * memreport.MB)]}
+both.last = (held, "x")
+got = memreport.holders([both])
+assert [r["name"] for r in got] == ["both.big"] and 24 < got[0]["mb"] < 26, got
+del rows, held, both
+print("untracked and shared OK")
 t = memreport.trim()
 assert t["before"]["rss"] and t["after"]["rss"]
 path = memreport.save(rep, pathlib.Path(tempfile.mkdtemp()))

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mesh timings (backend/timings.py): what a job log says of a reconstruction's tools, wherever it ran; the progress
-tracker's step times; the last run of an old log, for meshes made before timings were kept; and the admin page's
-medians. Offline.
+tracker's step times; a mesh's own run in its project's log, for meshes made before timings were kept, or by a machine
+before a restart or its approval; and the admin page's medians. Offline.
 
     python3 tests/test_timings.py
 """
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import struct
 import sys
 import tempfile
 import time
@@ -52,6 +53,27 @@ registered 9/39 images in the largest model
 remote: hal-2 finished in 5 min
 cleanup: hiding 1 of 2 pieces, 0.57% of the faces; the mesh itself is unchanged
 """
+
+# a machine reached over SSH says its address, or the kind of EC2 instance it is, and no wait
+SSH = """remote: 10.0.0.7 (GPU), job 0a1b2c3d4e5f
+remote: sent 31 MB in 4 s
+== COLMAP: feature extraction (internet-collection settings)
+-- ran 40 s, using up to 9.0 GB of memory, 300 s of CPU
+registered 20/22 images in the largest model
+== OpenMVS: texture mesh
+08:36:45 [Mesh    ] Mesh 'scene_dense_mesh_texture.glb' saved: 716 vertices, 1431 faces (4s319ms)
+-- ran 5 s, using up to 0.4 GB of memory, 9 s of CPU
+remote: results back in 2 s
+"""
+
+
+def glb(d: Path, faces: int) -> None:
+    """A mesh's folder, with a mesh.glb whose header says it has this many faces."""
+    d.mkdir(parents=True, exist_ok=True)
+    head = json.dumps({"accessors": [{"count": faces * 3}], "meshes": [{"primitives": [{"indices": 0}]}]}).encode()
+    head += b" " * (-len(head) % 4)
+    (d / "mesh.glb").write_bytes(struct.pack("<4sII", b"glTF", 2, 20 + len(head)) + struct.pack("<II", len(head), 0x4E4F534A) + head)
+
 
 tmp = Path(tempfile.mkdtemp(prefix="bouldermesh-timings-"))
 try:
@@ -141,7 +163,7 @@ try:
     (projects / "p1").mkdir(parents=True)
     (projects / "p1" / "job.log").write_text(old)
     for mid in ("m1", "m2", "m3"):
-        (meshes / mid).mkdir(parents=True)
+        glb(meshes / mid, 88883)
     timings.save(meshes / "m3", {"already": True})
     rows = [{"id": "m1", "source": "project:p1", "created": 5000.0}, {"id": "m2", "source": "upload", "created": 1.0},
             {"id": "m3", "source": "project:p1", "created": 1.0}]
@@ -149,6 +171,47 @@ try:
     back = timings.load(meshes / "m1")
     assert back["from_log"] and back["where"] == "hal-2" and back["ended"] == 5000 and back["wall"] is None and back["placed"] == 9
     assert timings.backfill(rows, projects, meshes) == 0, "once"
+
+    # a mesh whose log goes on to a later run, of a mesh deleted since or one that failed: its own run's; and none for one
+    # whose run isn't there, rather than another's
+    (projects / "p2").mkdir()
+    (projects / "p2" / "job.log").write_text(REMOTE + "done\n-- rebuilding\n" + SSH + "done\n== COLMAP: feature extraction (x)\n-- ran 7 s, using 1 s of CPU\n")
+    glb(meshes / "older", 88883)
+    glb(meshes / "other", 555)
+    glb(meshes / "ssh", 1431)
+    rows = [{"id": m, "source": "project:p2", "created": 9.0} for m in ("older", "other", "ssh")]
+    assert timings.backfill(rows, projects, meshes) == 2 and timings.load(meshes / "other") is None
+    its = timings.load(meshes / "older")
+    assert (its["where"], its["placed"], its["tools_seconds"], its["faces"]) == ("hal-2", 9, 128, 88883), its
+    its = timings.load(meshes / "ssh")
+    assert (its["where"], its["remote"], its["gpu"], its["waited"]) == ("10.0.0.7", True, True, None), its
+    assert (its["placed"], its["tools_seconds"], its["from_log"]) == (20, 45, True), its
+    got = timings.record(SSH.replace("10.0.0.7 (GPU)", "EC2 g4dn.2xlarge"), None, 0, 90, "remote 1", None, True)
+    assert got["where"] == "EC2 g4dn.2xlarge" and got["gpu"] is False and not timings.unseen(got), got
+
+    # a mesh taken once its machine was approved, whose log since says nothing of its making: what the machine did is
+    # further back, before others' lines; as it is for one a restart cut in two, from where its job was handed out
+    held = REMOTE.split("cleanup: ")[0] + "waiting for a machine to mesh it on: meshed on hal-2, which waits for approval\n"
+    since = "remote: taking what hal-2 made before it was approved\ndone\n"
+    some = timings.record(since, None, 50.0, 60.0, "remote 1", "abc1234", True)
+    some["faces"] = 88883
+    assert timings.unseen(some) and some["tools_seconds"] == 0, "nothing of it in what was logged since"
+    assert not timings.look_back({**some, "faces": 12}, held + since) and not timings.look_back({**some, "faces": None}, held + since)
+    assert timings.look_back(some, held + SSH + since) and not timings.unseen(some), some
+    assert (some["where"], some["tools_seconds"], some["photos_in"], some["wall"], some["started"]) == ("hal-2", 128, 39, None, 50.0), some
+    a, b = REMOTE.split("== OpenMVS: densify\n")
+    up = "remote: taking up job c5b71fca3a12 from before the restart (running on hal-2)\n"
+    cut = "== COLMAP: feature extraction (x)\n-- ran 99 s, using 9 s of CPU\nremote: disco finished in 4 min\n" + a + "-- rebuilding\n"
+    some = timings.record(up + "== OpenMVS: densify\n" + b, None, 50.0, 60.0, "next: A Climb", None, True)
+    some["faces"] = 88883
+    assert timings.unseen(some) and some["tools_seconds"] == 23, some
+    assert timings.look_back(some, cut + up + "-- rebuilding\n" + up + "== OpenMVS: densify\n" + b), some
+    assert (some["where"], some["waited"], some["tools_seconds"], some["resumed"]) == ("hal-2", 166, 128, True), some
+    assert not timings.unseen(timings.record("", None, 0, 1, "this server", None, False)), "made here"
+    (tmp / "a.log").write_text(cut + "a line it doesn't read\n")
+    assert timings.gist(tmp / "a.log") == "".join(x for x in cut.splitlines(True) if x.startswith(("==", "-- ran", "remote", "VGGT: placed", "registered"))
+                                                 or " saved: " in x) and timings.gist(tmp / "none") == ""
+    print("a mesh's own run in its log OK")
 
     # the admin page's medians, by what made them and how many photos went in
     recs = [rec, {**rec, "tools_seconds": 300, "ended": 2000}, local, {**local, "photos_in": 85}, back]
@@ -158,11 +221,10 @@ try:
     assert rows[0]["vggt"] == 3 and rows[0]["waited"] == 166 and rows[0]["wall_minutes"] == round(400 / 60, 1) and rows[0]["from_log"] == 1
     assert [r["n"] for r in timings.summarize(recs, since=1500)] == [2], "only those since"
     # a mesh's size from its GLB's header, and the summary's medians of it and of photos placed
-    import struct as _st
     gl = json.dumps({"accessors": [{"count": 30}, {"count": 9}], "meshes": [{"primitives": [{"indices": 0}, {"indices": 1}]}]}).encode()
     gl += b" " * (-len(gl) % 4)
     (tmp / "sized").mkdir()
-    (tmp / "sized" / "mesh.glb").write_bytes(_st.pack("<4sII", b"glTF", 2, 20 + len(gl)) + _st.pack("<II", len(gl), 0x4E4F534A) + gl)
+    (tmp / "sized" / "mesh.glb").write_bytes(struct.pack("<4sII", b"glTF", 2, 20 + len(gl)) + struct.pack("<II", len(gl), 0x4E4F534A) + gl)
     assert timings.face_count(tmp / "sized") == 13 and timings.face_count(tmp / "nonesuch") is None
     rows = timings.summarize([{**rec, "faces": 100, "placed": 10}, {**rec, "faces": 300, "placed": 20}])
     assert rows[0]["faces"] == 200 and rows[0]["placed"] == 15, rows

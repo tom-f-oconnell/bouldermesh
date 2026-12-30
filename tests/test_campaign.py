@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import struct
 import sys
 import tempfile
 import threading
@@ -2268,6 +2269,58 @@ assert server.began_at(pid, True) == (size, True) and server.began_at(pid, False
 (pdir / server.BEGAN_FILE).write_text(json.dumps({"at": 1, "log": 10**9}))
 assert server.began_at(pid, True) == ((pdir / "job.log").stat().st_size, False), "its log begun again since"
 (pdir / server.BEGAN_FILE).unlink()
+# a mesh taken from what a machine made before it was approved has that machine's times, from further back in its log, and
+# no timings where they aren't there, not 0 s; and those kept so before are put right as the server starts
+FACES = 1431
+glb_head = json.dumps({"accessors": [{"count": FACES * 3}], "meshes": [{"primitives": [{"indices": 0}]}]}).encode()
+glb_head += b" " * (-len(glb_head) % 4)
+MADE_THERE = f"""remote: 25 MB ready for the machines that connect here, job c5b71fca3a12
+remote: lab (GPU) took it after 16 s
+remote: running on lab-box with its GPU
+== COLMAP: feature extraction
+-- ran 45 s, using up to 8.7 GB of memory, 800 s of CPU
+registered 9/39 images in the largest model
+== OpenMVS: texture mesh
+08:36:45 [Mesh    ] Mesh 'scene_dense_mesh_texture.glb' saved: 716 vertices, {FACES} faces (4s319ms)
+-- ran 6 s, using up to 0.4 GB of memory, 99 s of CPU
+remote: lab finished in 1 min
+"""
+for hp, hm, before in (("hp00000000aa", "aa00000000aa", MADE_THERE), ("hp00000000ab", "aa00000000ab", "")):
+    server.q("INSERT INTO meshes(id,name,filename,source,created) VALUES(?,?,'mesh.glb',?,?)", hm, hm, f"project:{hp}", time.time(), write=True)
+    (server.MESHES / hm).mkdir(parents=True)
+    (server.MESHES / hm / "mesh.glb").write_bytes(struct.pack("<4sII", b"glTF", 2, 20 + len(glb_head))
+                                                  + struct.pack("<II", len(glb_head), 0x4E4F534A) + glb_head)
+    server.append_log(hp, before + "waiting for a machine to mesh it on: meshed on lab, which waits for approval")
+    start = (server.PROJECTS / hp / "job.log").stat().st_size
+    server.append_log(hp, "remote: taking what lab made before it was approved")
+    server.keep_timings(hm, hp, time.time() - 5, start, server.Tracker([]), True)
+    got = server.mesh_timings(hm)
+    if before:
+        assert (got["where"], got["tools_seconds"], got["cpu_seconds"], got["placed"], got["wall"]) == ("lab", 51, 899, 9, None), got
+    else:
+        assert got is None and not (server.MESHES / hm / "timings.json").exists() and "timings: not kept" not in server.read_log(hp), got
+    zeros = server.timings_mod.record("", None, 1.0, 2.0, "remote 1", None, True)
+    server.timings_mod.save(server.MESHES / hm, {**zeros, "faces": FACES})
+part = {**server.timings_mod.record("-- ran 6 s, using 9 s of CPU", None, 1.0, 2.0, "remote 2", None, True), "faces": 7}
+server.q("INSERT INTO meshes(id,name,filename,source,created) VALUES('aa00000000ac','x','mesh.glb','project:hp00000000aa',1)", write=True)
+(server.MESHES / "aa00000000ac").mkdir()
+server.timings_mod.save(server.MESHES / "aa00000000ac", part)
+server._timings.clear()
+server.timings_existing_meshes()
+got = server.mesh_timings("aa00000000aa")
+assert (got["where"], got["tools_seconds"], got["ended"]) == ("lab", 51, 2.0) and server.mesh_timings("aa00000000ab") is None, got
+assert server.mesh_timings("aa00000000ac") == {**part, "looked_back": True}, "its run isn't in the log: as it was, and not looked for again"
+real_gist, server.timings_mod.gist = server.timings_mod.gist, lambda log: reads.append(log.parent.name) or real_gist(log)
+reads: list = []
+server.timings_existing_meshes()
+server.timings_mod.gist = real_gist
+assert "hp00000000aa" not in reads, reads
+for hm in ("aa00000000aa", "aa00000000ab", "aa00000000ac"):
+    server.q("DELETE FROM meshes WHERE id=?", hm, write=True)
+    shutil.rmtree(server.MESHES / hm)
+for hp in ("hp00000000aa", "hp00000000ab"):
+    shutil.rmtree(server.PROJECTS / hp)
+print("a held mesh's timings OK")
 # made before, but gone since: made again, as from the start (no machine here takes it); nor kept by a fresh start
 (pdir / server.MADE_FILE).write_text(json.dumps({"mesh": "000000000000", "file": "mesh.ply", "demo": False, "carried": False}))
 for resume in (True, False):
@@ -4649,6 +4702,32 @@ try:
         server.set_area_low("lw0000000001", False)
         assert mjob.prio == regular, (approved, mjob.prio)
     assert server.take_job(True) is None
+    # its jobs run at its priority, but for a project said to be meshed next, whatever kind of job carries on with it; not
+    # once it's been meshed since, nor one at low priority itself (a mesh made again from its cameras)
+    server.q("UPDATE projects SET user_id=NULL, approved=NULL WHERE id='lp0000000001'", write=True)
+    server.set_area_low("lw0000000001", True)
+    ran = []
+    kinds = {"retry": "run_retry", "harvest": "run_harvest", "boulder": "run_boulder", "reconstruct": "run_reconstruct", "from-cameras": "run_kept"}
+    real = {fn: getattr(server, fn) for fn in kinds.values()}
+    for fn in real:
+        setattr(server, fn, lambda *a, **k: ran.append(server.pullwork._prio.value))
+
+    def prios() -> dict:
+        ran.clear()
+        for kind in kinds:
+            server.run_job({"type": kind, "pid": "lp0000000001", "sources": [], "reconstruct": True, **({"low": True} if kind == "from-cameras" else {})})
+        return dict(zip(kinds, ran, strict=True))
+    BACK, NEXT = server.pullwork.PRIO_BACKFILL, server.PRIO_NEXT
+    try:
+        assert set(prios().values()) == {BACK}, ran
+        server.q("UPDATE projects SET next_at=? WHERE id='lp0000000001'", time.time(), write=True)
+        assert prios() == {**dict.fromkeys(kinds, NEXT), "from-cameras": BACK}, ran
+        server.q("UPDATE meshes SET created=? WHERE id='lm0000000001'", time.time() + 1, write=True)
+        assert [prios()[k] for k in ("retry", "harvest", "boulder")] == [BACK] * 3, "meshed since"
+    finally:
+        for fn, was in real.items():
+            setattr(server, fn, was)
+        server.q("UPDATE projects SET next_at=NULL WHERE id='lp0000000001'", write=True)
 finally:
     server.MACHINES.jobs.pop(mjob.id, None)
     mjob.input.unlink(missing_ok=True)

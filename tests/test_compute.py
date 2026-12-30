@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 import compute  # noqa: E402
 from climbs.common import JobControl  # noqa: E402
 from progress import Tracker  # noqa: E402
+import timings  # noqa: E402
 
 
 # --- the pool: at most `limit` machines, reused while idle, ended when idle too long or lost ----------
@@ -110,6 +111,12 @@ with tempfile.TemporaryDirectory() as td:
         mesh, demo = compute.run_remote(node, project / "photos", d / "out", logged.append, True, Seen([]), "img", command, jobctl)
         assert mesh.exists() and mesh.parent == d / "out" and demo is True, (mesh, demo)   # no COLMAP here: the demo mesh
         assert any("remote: sent" in line for line in logged) and any("results back" in line for line in logged), logged
+        got = timings.parse_log("\n".join(logged))      # its mesh's timings say where it was made
+        assert (got["machine"], got["gpu"]) == ("localhost", False), logged
+        node.name = "EC2 g4dn.2xlarge"
+        logged.clear()
+        compute.run_remote(node, project / "photos", d / "out1", logged.append, True, Seen([]), "img", command, jobctl)
+        assert timings.parse_log("\n".join(logged))["machine"] == "EC2 g4dn.2xlarge", logged
         assert (project / "masks" / "old.jpg.png").read_bytes() == b"kept", "masks from before stay"
         assert not list((d / "remote").iterdir()), "the job's folder on the machine is removed"
         assert not list(project.glob("bm-remote-*")), "and the one it came back through here"

@@ -51,6 +51,7 @@ class Node:
     user: str
     port: int = 22
     id: str | None = None             # the provider's, e.g. an EC2 instance id
+    name: str | None = None           # what logs and meshes' timings call it, if not its address
     key_file: Path | None = None
     known_hosts: Path | None = None
     gpu: bool | None = None           # found on first use
@@ -109,7 +110,7 @@ def run_remote(node: Node, images: Path, out_dir: Path, log: Log, internet: bool
             node.gpu = bool(ssh(node, "nvidia-smi -L 2>/dev/null || true").strip())
         except RuntimeError:
             node.gpu = False
-    log(f"remote: {node.host}{' (GPU)' if node.gpu else ''}, job {job}")
+    log(f"remote: {node.name or node.host}{' (GPU)' if node.gpu else ''}, job {job}")      # as timings.OVER_SSH reads it
     ssh(node, f"mkdir -p {base}")
     told = tempfile.mkdtemp(prefix="bm-task-")
     try:
@@ -374,7 +375,8 @@ nohup /usr/local/bin/bouldermesh-watchdog > /dev/null 2>&1 &
             ip = ec2.describe_instances(InstanceIds=[iid])["Reservations"][0]["Instances"][0].get("PublicIpAddress")
             if not ip:
                 raise ComputeUnavailable("the instance has no public address: use a subnet that gives one")
-            node = Node(host=ip, user="ubuntu", id=iid, key_file=self.key_file, known_hosts=self.keys_dir / f"known_hosts_{iid}")
+            node = Node(host=ip, user="ubuntu", id=iid, name=f"EC2 {self.s['compute.aws.instance_type']}", key_file=self.key_file,
+                        known_hosts=self.keys_dir / f"known_hosts_{iid}")
             t0 = time.time()
             while True:     # SSH up, then the image pulled
                 try:

@@ -2792,7 +2792,11 @@ first, as they didn't keep their cameras' lenses.
 server, or which machine), each tool's time, CPU time and memory, how many photos were placed and whether VGGT placed
 them, and for one another machine made, the wait for it and the time from start to finish. Its details on the main
 page (ⓘ) say so, and the admin page gives medians by what made them and how many photos went in, over the last
-week or all. Meshes made before Nov 10 get theirs from their job logs at startup: only their tools' times.
+week or all. A machine used over SSH goes by its address, and one on EC2 by its instance type (*EC2 g4dn.2xlarge*).
+
+What a machine did before the server restarted, or before it was approved, is read from the project's job log: its
+tools' times, without the time from start to finish. Meshes made before Nov 10 get theirs from there at startup too. A
+mesh whose log no longer has its own run (told by its number of faces) has no timings, rather than another's or 0 s.
 
 **Credentials** are saved encrypted with `BOULDERMESH_SECRETS_KEY`, which stays in `.env`, outside
 `data/`. Make one with `python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.

@@ -18,16 +18,22 @@ FILE = "timings.json"
 RAN = re.compile(r"^-- ran (\d+) s, using (?:up to ([\d.]+) GB of memory, )?(\d+) s of CPU")
 WAITED = re.compile(r"^remote: (.+?) (?:\(GPU\) )?took it after (\d+) s")
 RUNNING_ON = re.compile(r"^remote: running on (.+?)( with its GPU)?$")
+OVER_SSH = re.compile(r"^remote: (EC2 \S+|\S+)( \(GPU\))?, job [0-9a-f]+$")     # compute.run_remote()'s
+HANDED = re.compile(r"^remote: (?:(taking up)|.+ ready for the machines that connect here,) job ([0-9a-f]+)")     # pullwork's
+FINISHED = re.compile(r"^remote: .+ finished in \d+ min$")
+SAVED = re.compile(r"\bMesh (?:'[^']*' )?saved: \d+ vertices, (\d+) faces")      # OpenMVS 2.3's, and its develop branch's
+SAYS = re.compile(r"^(?:== |-- ran |remote: |VGGT: placed )|registered \d+/\d+ images|\bMesh (?:'[^']*' )?saved: ")     # what's read here (gist())
 PLACED = re.compile(r"registered (\d+)/(\d+) images")
 VGGT = re.compile(r"^VGGT: placed them in (\d+) s")
 START = ("== Finding people to ignore", "== COLMAP: feature extraction")
+WORKER = re.compile(r"remote \d+|next: .*|this server( \d+)?")     # this server's workers' names (server.Worker)
 BANDS = ((0, 20), (20, 40), (40, 80), (80, None))       # photos in, for comparing like with like
 
 
 def parse_log(text: str) -> dict:
     """What a reconstruction's part of a job log says of its run: each tool run ({step, seconds, cpu, peak_gb}), how
     many photos went in and were placed, how long VGGT took to place them (if it did), and for a job another machine
-    took, which one, whether with its GPU, and how long the job waited for it."""
+    took, which one, whether with its GPU, and how long the job waited for it (one reached over SSH says no wait)."""
     out: dict = {"tools": [], "photos_in": None, "placed": None, "vggt_seconds": None, "machine": None, "gpu": None,
                  "waited": None}
     step = None
@@ -45,6 +51,8 @@ def parse_log(text: str) -> dict:
             out["machine"], out["waited"] = m[1], int(m[2])
         elif m := RUNNING_ON.match(line):
             out["gpu"] = bool(m[2])
+        elif m := OVER_SSH.match(line):
+            out["machine"], out["gpu"] = m[1], bool(m[2])
     if out["vggt_seconds"] is not None:     # with its rounds of COLMAP points from what it placed
         rounds = [t["seconds"] for t in out["tools"] if "points from those placements" in (t["step"] or "")]
         out["vggt_seconds"] += sum(rounds)
@@ -100,9 +108,10 @@ def repair_placing(rec: dict) -> bool:
     a step apart (progress.Tracker): each placing step's seconds then ran from its first start to its last end, the
     steps between them included (one mesh's features: 4,527 s, of which its tools ran 408). Each is made its tools' own
     seconds from the log (tools), a run for each time its first tool heading came again; "runs_from_tools" says so.
-    Returns whether it changed anything."""
+    Not one that carried on after an interruption, whose steps are the last stretch's alone. Returns whether it changed
+    anything."""
     tools = rec.get("tools") or []
-    if sum((t.get("step") or "").startswith(PLACING["features"]) for t in tools) < 2 or rec.get("runs_from_tools"):
+    if sum((t.get("step") or "").startswith(PLACING["features"]) for t in tools) < 2 or rec.get("runs_from_tools") or rec.get("resumed"):
         return False
     runs: dict[str, list[float]] = {}
     last = None
@@ -152,31 +161,78 @@ def load(mesh_dir: Path) -> dict | None:
         return None
 
 
-def last_run(log_text: str) -> str | None:
-    """The part of a job log of its last reconstruction that saved a mesh (with what a machine that took it said
-    first, and the tool's line after), or None."""
+def gist(log: Path) -> str:
+    """The lines of a job log that say how long its runs took, without the rest, which can be tens of MB; "" if there's none."""
+    try:
+        with open(log, errors="replace") as f:
+            return "".join(line for line in f if SAYS.search(line))
+    except OSError:
+        return ""
+
+
+def last_run(log_text: str, faces: int | None = None) -> str | None:
+    """The part of a job log of its last reconstruction that saved a mesh, of this many faces if given (as many as its GLB
+    has: a mesh's own run, whatever was made or tried after it), with what a machine that took it said first, and the
+    tool's line after; or None. A machine's job is all in it, from being handed out, over restarts of the server."""
     lines = log_text.splitlines()
-    end = max((i for i, line in enumerate(lines) if "Mesh saved" in line), default=None)
+    end = max((i for i, line in enumerate(lines) if (m := SAVED.search(line)) and faces in (None, int(m[1]))), default=None)
     if end is None:
         return None
-    start = max((i for i in range(end + 1) if lines[i].startswith(START)), default=None)
-    if start is None:
-        return None
-    if lines[start].startswith(START[1]):
-        before = max((i for i in range(start) if lines[i].startswith("== ")), default=None)
-        if before is not None and lines[before].startswith(START[0]):
-            start = before
-    head = max((i for i in range(max(0, start - 10), start) if lines[i].startswith("remote: ")), default=None)
-    while head is not None and head > 0 and lines[head - 1].startswith("remote: "):
-        head -= 1
+    head = _handed_out(lines, end)
+    if head is None:
+        start = max((i for i in range(end + 1) if lines[i].startswith(START)), default=None)
+        if start is None:
+            return None
+        if lines[start].startswith(START[1]):
+            before = max((i for i in range(start) if lines[i].startswith("== ")), default=None)
+            if before is not None and lines[before].startswith(START[0]):
+                start = before
+        head = max((i for i in range(max(0, start - 10), start) if lines[i].startswith("remote: ")), default=start)
+        while head < start and head > 0 and lines[head - 1].startswith("remote: "):
+            head -= 1
     tail = end + 1
-    while tail < min(len(lines), end + 40) and not lines[tail].startswith("== "):
+    while tail < min(len(lines), end + 40) and not lines[tail].startswith("== ") \
+            and not HANDED.match(lines[tail]) and not OVER_SSH.match(lines[tail]):
         tail += 1
-    return "\n".join(lines[start if head is None else head:tail])
+    return "\n".join(lines[head:tail])
+
+
+def _handed_out(lines: list[str], end: int) -> int | None:
+    """Where the machine's job that line `end` of a log is of was handed out, before any restarts of the server that took
+    it up again; None if it isn't of one."""
+    job = None
+    for i in range(end, -1, -1):
+        if job is None and FINISHED.match(lines[i]):
+            return None     # another, before this was made here
+        m = HANDED.match(lines[i])
+        if m and job in (None, m[2]):
+            if not m[1]:
+                return i
+            job = m[2]
+    return None
+
+
+def look_back(rec: dict, log_text: str) -> bool:
+    """Fill in a record whose log was read only from after its machine had done some or all of the work (unseen()), from
+    that machine's run further back in the log (last_run()): its tools' times, the machine, and what it said. When it
+    began and ended stay as they were, and the time between, which wasn't the run's, is left out. Whether it was found."""
+    run = last_run(log_text, rec["faces"]) if rec.get("faces") else None
+    got = record(run, None, 0.0, 0.0, rec["where"], None, rec["remote"], resumed=True) if run else None
+    if not got or not got["tools"]:
+        return False
+    rec.update({k: v for k, v in got.items() if k not in ("version", "started", "ended", "harvest_seconds", "steps")})
+    return True
+
+
+def unseen(rec: dict) -> bool:
+    """Whether a record of another machine's work lacks what that did, or some of it: it has no tools' times, or it's under
+    the name of this server's worker that waited for it, as no line said which machine took it."""
+    return bool(rec.get("remote")) and (not rec.get("tools") or bool(WORKER.fullmatch(rec.get("where") or "")))
 
 
 def backfill(meshes: list[dict], projects: Path, meshes_dir: Path, version: str | None = None) -> int:
-    """Timings for meshes made before they were kept, from their project's job log: its last run that saved a mesh.
+    """Timings for meshes made before they were kept, from their project's job log: its last run that saved a mesh of as
+    many faces as this one has. None for a mesh with no such run there, as where the log is of another made since.
     Approximate: only the tools' times, with no wait or transfer, and when it ended taken as the mesh's creation.
 
     Args:
@@ -190,15 +246,12 @@ def backfill(meshes: list[dict], projects: Path, meshes_dir: Path, version: str 
         mdir = meshes_dir / m["id"]
         if not mdir.is_dir() or (mdir / FILE).exists() or not (m.get("source") or "").startswith("project:"):
             continue
-        try:
-            text = (projects / m["source"].split(":", 1)[1] / "job.log").read_text(errors="replace")
-        except OSError:
-            continue
-        run = last_run(text)
+        faces = face_count(mdir)
+        run = last_run(gist(projects / m["source"].split(":", 1)[1] / "job.log"), faces) if faces else None
         if not run:
             continue
-        rec = record(run, None, m["created"], m["created"], "this server", version, "remote: running on" in run)
-        rec.update(started=None, wall=None, from_log=True)
+        rec = record(run, None, m["created"], m["created"], "this server", version, parse_log(run)["machine"] is not None)
+        rec.update(started=None, wall=None, from_log=True, faces=faces)
         save(mdir, rec)
         n += 1
     return n

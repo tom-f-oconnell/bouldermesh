@@ -369,6 +369,25 @@ try:
     server.lines_room("aa11")
     assert server._lines_wanted.get_nowait() == "aa11", "its copies were made: tried at once"
     server._lines_no_room.clear()
+    # a hold an editor left out stays so once its mesh's size is found and its contacts are grouped again, as two holds
+    # neither within reach of where it was
+    d7 = server.MESHES / "gg77"
+    d7.mkdir()
+    wall(d7)
+    touch = lambda x, t0: [[t0 + t / 2, x, 2.0, 0.0] for t in range(4)]     # noqa: E731
+    beta_mod.save(d7, {"status": "done", "videos": [{**video("yt/d7", 1.0), "tracks": {"rh": [touch(1.0, 0), touch(1.2, 3)], "lh": [touch(3.0, 6)]}}]})
+    radius, beta_mod.HOLD_RADIUS = beta_mod.HOLD_RADIUS, 0.1
+    try:
+        server.make_lines("gg77")
+        assert [round(h["p"][0], 2) for h in beta_mod.load(d7)["videos"][0]["holds"]] == [1.1, 3.0], beta_mod.load(d7)
+        beta_mod.edit_video(d7, "d7", {"hold": {"id": 0, "drop": True}}, "Ed", 0.05)
+        (d7 / "scale.json").write_text(json.dumps({"status": "done", "metres_per_unit": 1.0}))
+        server.make_lines("gg77")
+    finally:
+        beta_mod.HOLD_RADIUS = radius
+    assert [round(h["p"][0], 2) for h in beta_mod.load(d7)["videos"][0]["holds"]] == [1.0, 1.2, 3.0], beta_mod.load(d7)
+    left = beta_mod.apply_edits(beta_mod.load(d7), beta_mod.load_edits(d7))["videos"][0]["holds"]
+    assert [round(h["p"][0], 2) for h in left] == [3.0], left
     print("ALL CLIMB LINES TESTS PASSED")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

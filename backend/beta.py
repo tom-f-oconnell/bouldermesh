@@ -2175,7 +2175,8 @@ EDIT_NAME_MAX = 60
 def load_edits(mesh_dir: Path) -> dict[str, dict]:
     """Editors' changes to a mesh's beta from videos: {video tag: {name?, hidden?, merged? | into? (merge_videos()), undo? (undo_merge()), holds?: {key: {role} | {drop} |
     {keep}, with p, where the hold is, and near, how far from there one counts as it}}}. A hold is told by where it is
-    (edited_holds()), as its id is only its place in the list, which finding beta again changes."""
+    (edited_holds()), as its id is only its place in the list, which finding beta again changes; grouping its holds
+    again moves them, and their changes with them (keep_edits())."""
     try:
         got = json.loads((mesh_dir / EDITS_FILE).read_text())
         return got if isinstance(got, dict) else {}
@@ -2314,6 +2315,47 @@ def edited_holds(holds: list[dict], changes: dict[str, dict]) -> dict[str, str]:
             out[hid] = key
             used.add(key)
     return out
+
+
+def keep_edits(mesh_dir: Path, before: dict) -> int:
+    """Editors' changes to holds kept on them once regroup() has grouped a mesh's holds anew, which can leave a hold
+    further than a change's near from where it was, or as several holds. A new hold is the one before whose contacts it
+    has most of, by their time: a change that no longer reaches its hold, or not all of what it's now in, is moved to
+    where that is, one for each (its to, where it's moved to, for the one with most of it alone). The rest are left be.
+
+    Args:
+        mesh_dir: the mesh's folder, with its beta grouped anew.
+        before: its beta as it was (load()).
+
+    Returns:
+        How many changes were moved.
+    """
+    def shared(a: dict, b: dict) -> float:
+        return sum(max(0.0, min(c["t1"], o["t1"]) - max(c["t0"], o["t0"])) for c in a.get("contacts") or []
+                   for o in b.get("contacts") or [] if c["limb"] == o["limb"])
+    edits, had, n = load_edits(mesh_dir), {v.get("tag"): v.get("holds") or [] for v in before.get("videos") or []}, 0
+    for v in (load(mesh_dir) or {}).get("videos") or []:
+        changes, old, new = (edits.get(v.get("tag")) or {}).get("holds") or {}, had.get(v.get("tag")) or [], v.get("holds") or []
+        if not changes or not old or old == new:
+            continue
+        was, now, of = edited_holds(old, changes), edited_holds(new, changes), {}
+        for h in new:
+            most, k = max((shared(o, h), -i) for i, o in enumerate(old))
+            key = was.get(str(old[-k].get("id"))) if most > 0 else None
+            if key:
+                of.setdefault(key, []).append((most, h))
+        for key, its in of.items():
+            if all(now.get(str(h.get("id"))) == key for _, h in its):
+                continue
+            c = changes.pop(key)
+            for i, (_, h) in enumerate(sorted(its, key=lambda x: -x[0])):
+                one = {k: x for k, x in c.items() if not i or k != "to"}
+                if one.keys() - {"p", "near"}:
+                    changes.setdefault(hold_id(h["p"]), {**one, "p": h["p"], "near": c.get("near", 0)})
+            n += 1
+    if n:
+        _put_edits(mesh_dir, edits)
+    return n
 
 
 def moved_edits(edits: dict[str, dict], move=None, scale: float = 1.0) -> dict[str, dict]:

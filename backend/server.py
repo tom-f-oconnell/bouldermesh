@@ -6777,8 +6777,9 @@ def make_lines(mid: str) -> bool:
     if d.is_dir():
         beta_mod.settle_goes(d)     # beta found before by_goes(), or by a machine whose beta.py is older
         try:
-            if regroup_due(mid, d, beta_mod.load(d) or {}):
-                beta_mod.regroup(d, metres_per_unit(mid))     # holds grouped by metres, now its size is known
+            before = beta_mod.load(d) or {}
+            if regroup_due(mid, d, before) and beta_mod.regroup(d, metres_per_unit(mid)):   # holds grouped by metres, now its size is known
+                beta_mod.keep_edits(d, before)
         except (OSError, ValueError, KeyError) as e:
             print(f"{mid}: its holds grouped again: {type(e).__name__}: {e}", flush=True)
     record = beta_mod.load(d) or {}
@@ -11243,7 +11244,8 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
         meshes_changed()
         keep_heading(mid, log)
         tracker.finish()     # before it's marked done, so that anything waiting for that sees it all finished
-        keep_timings(mid, pid, started, log_from, tracker, remote, resumed)
+        if not taken:       # nothing was made here
+            keep_timings(mid, pid, started, log_from, tracker, remote, resumed)
         (pdir / BEGAN_FILE).unlink(missing_ok=True)
         log("done")
         q("UPDATE projects SET status='done', mesh_id=?, demo=? WHERE id=?", current, int(demo), pid, write=True)
@@ -11356,14 +11358,19 @@ def began_at(pid: str, resume: bool) -> tuple[int, bool]:
 
 def keep_timings(mid: str, pid: str, started: float, log_from: int, tracker: Tracker, remote: bool, resumed: bool = False) -> None:
     """Keep with a new mesh how long it took to make, and where (timings.py), from its job's log since log_from and its
-    tracker. Only costs that if it fails."""
+    tracker. What a machine did of it before that (the server restarted since, or it was held till that machine was
+    approved) is found further back in the log; where it isn't there, the mesh has no timings, rather than 0 s. Only
+    costs that if it fails."""
     try:
-        with open(PROJECTS / pid / "job.log", errors="replace") as f:
+        log = PROJECTS / pid / "job.log"
+        with open(log, errors="replace") as f:
             f.seek(log_from)
             text = f.read()
         rec = timings_mod.record(text, tracker.snapshot(), started, time.time(), current_worker().name if remote else "this server",
                                  VERSION, remote, {s[0] for s in pipeline.steps()}, resumed)
         rec["faces"] = timings_mod.face_count(MESHES / mid)     # its size, which the dense, mesh and texture steps go by
+        if timings_mod.unseen(rec) and not timings_mod.look_back(rec, timings_mod.gist(log)) and not rec["tools"]:
+            return
         timings_mod.save(MESHES / mid, rec)
         _timings[mid] = rec
     except Exception as e:
@@ -11438,23 +11445,49 @@ def mesh_areas(paths: dict[str, str] | None = None):
     return of
 
 
+def put_right(d: Path, rec: dict, pid: str | None, logs: dict[str, str]) -> str | None:
+    """Put right a mesh's timings that lack what its machine did (timings.unseen()), from its project's log (logs: those
+    read already), or let them go where they're at 0 s and its run isn't there, or it was made outside the queue
+    (devintake.py). Each log is read for it once. Returns "whole", "gone", or None for one left as it was."""
+    outside = not rec.get("tools") and (meshinputs.load(d) or {}).get("taken")
+    if not outside:
+        if not pid or not timings_mod.unseen(rec) or rec.get("looked_back"):
+            return None
+        if pid not in logs:
+            logs[pid] = timings_mod.gist(PROJECTS / pid / "job.log")
+    found = not outside and timings_mod.look_back(rec, logs[pid])
+    if not found and not rec.get("tools"):
+        (d / timings_mod.FILE).unlink(missing_ok=True)
+        return "gone"
+    if not found:
+        rec["looked_back"] = True       # not read for it again at the next start
+    timings_mod.save(d, rec)
+    return "whole" if found else None
+
+
 def timings_existing_meshes() -> None:
-    """Timings for meshes made before they were kept, from their projects' job logs (timings.backfill()): the newest of
-    each project's, as its log's last run is the one that made it."""
+    """Timings for meshes made before they were kept, from their projects' job logs (timings.backfill()): the newest left
+    of each project's, if its log has the run that made it. Those kept at 0 s, or with only what was said after a restart,
+    are put right (put_right())."""
     try:
-        # each project's newest mesh only: its log's last run is that one's
         n = timings_mod.backfill(q("SELECT id, source, created FROM meshes m WHERE source LIKE 'project:%' AND created = "
                                    "(SELECT MAX(created) FROM meshes x WHERE x.source = m.source)"), PROJECTS, MESHES, None)
         if n:
             _timings.clear()
             print(f"timings: {n} older mesh(es) given theirs from their job logs", flush=True)
-        mended = sized = 0
+        mended = sized = whole = gone = 0
+        pids = {r["id"]: r["source"].split(":", 1)[1] for r in q("SELECT id, source FROM meshes WHERE source LIKE 'project:%'")}
+        logs: dict[str, str] = {}       # those read, by project
         for d in background.each("Timings of older meshes", MESHES.iterdir() if MESHES.exists() else []):
             rec = timings_mod.load(d)
             if rec and "faces" not in rec:      # kept before meshes' sizes were
                 rec["faces"] = timings_mod.face_count(d)
                 timings_mod.save(d, rec)
                 sized += 1
+            did = put_right(d, rec, pids.get(d.name), logs) if rec else None
+            whole, gone = whole + (did == "whole"), gone + (did == "gone")
+            if did == "gone":
+                continue
             if rec and timings_mod.repair_placing(rec):
                 timings_mod.save(d, rec)
                 mended += 1
@@ -11464,8 +11497,11 @@ def timings_existing_meshes() -> None:
                         q("UPDATE step_runs SET seconds=? WHERE project_id=? AND step=? AND started=(SELECT MAX(started) FROM "
                           "step_runs WHERE project_id=? AND step=?) AND seconds>?", st["seconds"], pid, st["key"], pid, st["key"],
                           st["seconds"], write=True)
-        if mended or sized:
+        if mended or sized or whole or gone:
             _timings.clear()
+        if whole or gone:
+            print(f"timings: {whole} mesh(es) given what their machine did before a restart, from their job logs; {gone} whose "
+                  "logs say nothing of their making left without, not at 0 s", flush=True)
         if sized:
             print(f"timings: {sized} mesh(es) given their size in faces", flush=True)
         if mended:
@@ -21210,6 +21246,15 @@ def job_run_end(run: int | None, outcome: str) -> None:
         q("UPDATE job_runs SET ended=?, outcome=? WHERE id=?", time.time(), outcome, run, write=True)
 
 
+def said_next(job: dict) -> bool:
+    """Whether a job is what Mesh next (mesh_next()) said to mesh ahead of everyone's, whatever its kind (a retry, a
+    harvest or a boulder carried on): its project hasn't been meshed since, and the job isn't at low priority itself
+    (queue_kept())."""
+    return bool(job.get("pid") and not job.get("low")
+                and q("SELECT 1 FROM projects p WHERE id=? AND next_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM meshes m "
+                      "WHERE m.source='project:' || p.id AND m.created > p.next_at)", job["pid"], one=True))
+
+
 def run_job(job: dict) -> None:
     """A job someone asked for, on this thread's worker."""
     w = current_worker()
@@ -21220,8 +21265,9 @@ def run_job(job: dict) -> None:
     run = job_run_start(job["type"], job.get("pid"), job.get("mid"), _queued_at.pop(id(job), None))
     outcome = "ended"
     low = job_is_low(job)   # a low-priority area's: its machines' jobs go after everyone else's
+    prio = PRIO_NEXT if said_next(job) else pullwork.PRIO_BACKFILL if low else None
     try:
-        with pullwork.priority(pullwork.PRIO_BACKFILL) if low else contextlib.nullcontext():
+        with contextlib.nullcontext() if prio is None else pullwork.priority(prio):
             _run_job(job, low)
     except Cancelled:   # stopped by hand (stop_project()), which said so: left stopped, whatever the job made of it
         outcome = "stopped"
