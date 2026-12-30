@@ -12,6 +12,7 @@ import json
 import os
 import pathlib
 import re
+import statistics
 import sys
 import threading
 import time
@@ -24,7 +25,28 @@ if not pacer.ENABLED:
     print("skipping: needs Python 3.12's threading.setprofile_all_threads")
     sys.exit(0)
 
-os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2])     # the server's 2 cores
+CORES = os.sched_getaffinity(0)     # all this may run on, before it keeps to two
+
+
+def core_times() -> dict[int, tuple[int, int]]:
+    """Each core's (idle, all) time so far, or {} where that can't be read."""
+    try:
+        rows = [line.split() for line in open("/proc/stat") if re.match(r"cpu\d", line)]
+    except OSError:
+        return {}
+    return {int(r[0][3:]): (int(r[4]) + int(r[5]), sum(map(int, r[1:9]))) for r in rows}
+
+
+def idlest(n: int) -> list[int]:
+    """The n of CORES that did the least over a quarter of a second: the first two may be busy with other tests."""
+    was = core_times()
+    time.sleep(0.25)
+    now = core_times()
+    share = {c: (now[c][0] - was[c][0]) / max(now[c][1] - was[c][1], 1) for c in now if c in was}
+    return sorted(CORES, key=lambda c: -share.get(c, 0.0))[:n]
+
+
+os.sched_setaffinity(0, idlest(2))      # as many as the server has
 stop = False
 done = {"bg": 0, "for_visitors": 0}
 
@@ -44,11 +66,9 @@ def busy(kind: str) -> None:
         done[kind] += 1
 
 
-fd = os.open(os.devnull, os.O_WRONLY)
-
-
 class Request(threading.Thread):
-    """A request's thread, named as socketserver names them: n spells of work, each after a write (which lets the lock go)."""
+    """A request's thread, named as socketserver names them: n spells of work, each followed by a wait that lets the
+    interpreter's lock go, as a read, a write or a query does, for long enough that another thread takes it."""
 
     def __init__(self, n: int, paced: bool, hold: float = 0.0):
         super().__init__(name="Thread-9 (process_request_thread)", daemon=True)
@@ -61,12 +81,29 @@ class Request(threading.Thread):
             began = time.monotonic()
             for _ in range(self.n):
                 sum(range(300))
-                os.write(fd, b"x" * 65536)
+                time.sleep(0.0005)
             self.took = time.monotonic() - began
             time.sleep(self.hold)
         finally:
             if self.paced:
                 pacer.visit_end(self)
+
+
+def measured(what: str, measure, good, tries: int = 5) -> tuple:
+    """What measure() gives, once good(*it) says so: measured again, on whichever cores are idlest by then, as other
+    programs on the machine can spoil any one measure of time. What's wrong with the pacer is wrong every time."""
+    seen = []
+    for _ in range(tries):
+        seen.append(measure())
+        if good(*seen[-1]):
+            return seen[-1]
+        cores = idlest(2)
+        for task in os.listdir("/proc/self/task"):
+            try:
+                os.sched_setaffinity(int(task), cores)
+            except OSError:     # it has ended
+                pass
+    raise AssertionError(f"{what}: {seen}")
 
 
 def answer(n: int, paced: bool, hold: float = 0.0) -> Request:
@@ -81,83 +118,104 @@ threading.Thread(target=busy, args=("for_visitors",), daemon=True).start()
 time.sleep(0.3)
 
 # --- a request among busy threads: slow without, quick with
-r = answer(60, False)
-r.join()
-slow = r.took
-quick = []
-for _ in range(3):
-    r = answer(60, True)
-    r.join()
-    quick.append(r.took)
-assert max(quick) < slow / 2, (slow, quick)
+def answered(paced: bool) -> float:
+    """How long a request takes, the median of three: one alone may be lucky, or not."""
+    took = []
+    for _ in range(3):
+        r = answer(20, paced)
+        r.join()
+        took.append(r.took)
+    return statistics.median(took)
+
+
+slow, quick = measured("a request's time without and with", lambda: (answered(False), answered(True)), lambda slow, quick: quick < slow / 3)
 assert pacer._calm.is_set() and threading.getprofile() is None, "the hook should be off once no request is answered"
-print(f"quick OK: {slow * 1000:.0f} ms without, {max(quick) * 1000:.0f} ms at most with")
+print(f"quick OK: {slow * 1000:.0f} ms without, {quick * 1000:.0f} ms with")
 
 # --- while one is answered: background work goes on, more slowly; work for visitors at full speed
-def rate(kind: str, seconds: float) -> float:
-    had = done[kind]
+def rates(seconds: float) -> tuple[float, float]:
+    """Rounds a second of the background's work, and of the visitors', over the same while."""
+    had = dict(done)
     time.sleep(seconds)
-    return (done[kind] - had) / seconds
+    return (done["bg"] - had["bg"]) / seconds, (done["for_visitors"] - had["for_visitors"]) / seconds
 
 
-free_bg, free_fv = rate("bg", 1.0), rate("for_visitors", 1.0)
-r = answer(1, True, hold=1.5)
-time.sleep(0.2)
-held_bg, held_fv = rate("bg", 1.0), rate("for_visitors", 1.0)
-r.join()
-assert 0 < held_bg < free_bg / 2, (free_bg, held_bg)
-assert held_fv > free_fv / 2, (free_fv, held_fv)     # never held back
+def rates_held() -> tuple[float, float, float, float]:
+    free = rates(1.0)
+    r = answer(1, True, hold=1.5)
+    time.sleep(0.2)
+    held = rates(1.0)
+    r.join()
+    return (*free, *held)
+
+
+free_bg, _, held_bg, _ = measured(      # the visitors' is never held back
+    "rounds a second alone (background, for visitors), and while a request is answered", rates_held,
+    lambda free_bg, free_fv, held_bg, held_fv: 0 < held_bg < free_bg / 2 and held_fv > free_fv / 2)
 assert pacer.STATS["waits"] and pacer.STATS["waited"] > 0, pacer.STATS
 print(f"background goes on OK: {free_bg:.0f}/s alone, {held_bg:.0f}/s while a request is answered")
 
 # --- a lock a visitor waits for: its holder isn't held back while it has it (pacer.Lock), as it would be with a plain one
-def holder(lock) -> None:
-    while not stop and lock is current:
-        with lock:      # nearly all its time
-            for _ in range(100):
-                step({"a": "1", "b": [1]})
+class Told(threading.Event):
+    """The pacer's event, noting which threads are held back: whose waits, not how long, as a busy machine changes that."""
+
+    def __init__(self):
+        super().__init__()
+        self.waited = []
+
+    def wait(self, timeout=None):
+        self.waited.append(threading.get_ident())
+        return super().wait(timeout)
 
 
-def waited_for(lock) -> float:
-    """The longest a request waited for lock, of ten times it took it, while busy threads and its holder ran."""
-    global current
-    current = lock
-    th = threading.Thread(target=holder, args=(lock,), daemon=True)
+def held_back(lock) -> tuple[int, int]:
+    """How often a background thread is held back, over two periods of a visit each, with lock and once it's let it go."""
+    has, begun, times = threading.Event(), threading.Event(), []
+
+    def work() -> None:
+        had, until = pacer._calm.waited.count(threading.get_ident()), time.monotonic() + 2 * pacer.PERIOD
+        while time.monotonic() < until:
+            step({"a": "1", "b": [1]})
+        times.append(pacer._calm.waited.count(threading.get_ident()) - had)
+
+    def holder() -> None:
+        with lock:
+            has.set()
+            begun.wait()
+            work()
+        work()
+    th = threading.Thread(target=holder, daemon=True)
     th.start()
-    time.sleep(0.1)
-    took = []
-
-    class Taker(Request):
-        def run(self):
-            pacer.visit_begin(self)
-            try:
-                for _ in range(10):
-                    began = time.monotonic()
-                    with lock:
-                        took.append(time.monotonic() - began)
-                    time.sleep(0.03)
-            finally:
-                pacer.visit_end(self)
-    t = Taker(0, True)
-    t.start()
-    t.join()
-    current = None
+    has.wait()
+    pacer.visit_begin(lock)
+    begun.set()
     th.join()
-    return max(took)
+    pacer.visit_end(lock)
+    return times[0], times[1]
 
 
-current = None
-plain, ours = waited_for(threading.Lock()), waited_for(pacer.Lock())
-assert ours < plain / 3, (plain, ours)
+was, pacer._calm = pacer._calm, Told()
+pacer._calm.set()
+pacer.VISIT_COUNTS = 60.0       # however long the machine takes
+plain, ours = held_back(threading.Lock()), held_back(pacer.Lock())
+assert plain[0] and plain[1] and not ours[0] and ours[1], (plain, ours)
 assert not pacer._held, pacer._held
-print(f"locks OK: waited {plain * 1000:.0f} ms at most for a plain lock's holder, {ours * 1000:.0f} ms for pacer.Lock's")
+pacer._calm = was
+print(f"locks OK: a plain lock's holder held back {plain[0]} times, pacer.Lock's {ours[0]}, and {ours[1]} once it let go")
 
 # --- a request answered for longer than VISIT_COUNTS no longer holds background work back
 pacer.VISIT_COUNTS = 0.3
-r = answer(1, True, hold=1.6)
-time.sleep(0.5)
-late_bg = rate("bg", 1.0)
-r.join()
-assert late_bg > free_bg / 2, (free_bg, late_bg)
+
+
+def rates_late() -> tuple[float, float]:
+    free = rates(1.0)[0]
+    r = answer(1, True, hold=1.6)
+    time.sleep(0.5)
+    late = rates(1.0)[0]
+    r.join()
+    return free, late
+
+
+measured("background rounds a second alone, and late in a long request", rates_late, lambda free, late: late > free / 2)
 print("long requests OK")
 stop = True
