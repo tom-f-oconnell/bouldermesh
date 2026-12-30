@@ -18974,20 +18974,36 @@ def regrip(mid: str) -> int:
     return len(done)
 
 
+REGRIP_WAITS = (300, *LINES_ROOM_WAITS, *LINES_ROOM_WAITS[-1:] * 6)     # seconds before each of regrip_existing()'s rounds
+
+
 def regrip_existing() -> None:
-    """At startup (after a while): regrip() for every mesh with bodies, resting as long as each took."""
+    """At startup (after a while): regrip() for every mesh with bodies, resting as long as each took. Those there was no
+    memory to read are tried again in another round (REGRIP_WAITS), as long as there are any: beside the lines' reads,
+    whose claims (meshclean.room()) took all that was free, meshes of 0.1M faces were refused, and left until the next
+    start (Dec 30, 2026)."""
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
-    time.sleep(300)
-    n, rows = 0, q("SELECT id FROM meshes ORDER BY created DESC")
-    for m in background.each("Where feet touched their holds", [m["id"] for m in rows if (MESHES / m["id"] / body_mod.FILE).is_file()]):
-        began = time.time()
-        try:
-            n += regrip(m)
-        except Exception as e:  # noqa: BLE001 - the next mesh, and this one at the next start
-            print(f"{m}: where its bodies' feet touched: {type(e).__name__}: {e}", flush=True)
-        time.sleep(min(30.0, time.time() - began))
+    n, todo = 0, None
+    for wait in REGRIP_WAITS:
+        time.sleep(wait)
+        if todo is None:
+            todo = [m["id"] for m in q("SELECT id FROM meshes ORDER BY created DESC")]
+        todo, tried = [], [m for m in todo if (MESHES / m / body_mod.FILE).is_file()]
+        for m in background.each("Where feet touched their holds", tried):
+            began = time.time()
+            try:
+                n += regrip(m)
+            except MemoryError:
+                todo.append(m)
+            except Exception as e:  # noqa: BLE001 - the next mesh, and this one at the next start
+                print(f"{m}: where its bodies' feet touched: {type(e).__name__}: {e}", flush=True)
+            time.sleep(min(30.0, time.time() - began))
+        if not todo:
+            break
     if n:
         print(f"bodies: where the feet of {plural(n, 'body', 'bodies')} touched their holds told again", flush=True)
+    if todo:
+        print(f"bodies: no room to read {plural(len(todo), 'mesh', 'meshes')} for where their bodies' feet touched: tried again at the next start", flush=True)
 
 
 def body_worker() -> None:

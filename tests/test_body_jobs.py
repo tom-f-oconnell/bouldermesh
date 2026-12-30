@@ -385,6 +385,29 @@ now = json.loads((d / body.FILE).read_text())
 assert now["every"] and now["goes"]["k1"] == {**goes["k1"], "gripped": body.GRIPS, "grips": [{**foot, "touched": 2, "at": [2.1, .016, 0.0]}, hand]}, now
 assert now["goes"]["k2"] == {**goes["k2"], "gripped": body.GRIPS} and now["goes"]["k3"] == goes["k3"] and now["goes"]["k4"] == goes["k4"]
 assert (d / body.GO_FILE.format(key="k1")).read_bytes() == as_was
+# at a start, one there was no memory to read, claimed by other reads, is tried again, and one that fails otherwise isn't
+body.write_json(d / body.FILE, {"version": body.VERSION, "goes": goes, "every": True})
+
+
+def refused(p):
+    reads.append(p)
+    if len(reads) < 4:
+        raise MemoryError("2.2 GB of it claimed by reads just begun")
+    return grid, tris, None
+
+
+server.beta_mod.geometry_or_copy, server.REGRIP_WAITS, nice = refused, (0,) * 5, os.getpriority(os.PRIO_PROCESS, 0)
+again = threading.Thread(target=server.regrip_existing)     # at a low priority of its own
+again.start()
+again.join(60)
+assert len(reads) == 4 and json.loads((d / body.FILE).read_text())["goes"] == now["goes"], reads
+body.write_json(d / body.FILE, {"version": body.VERSION, "goes": goes, "every": True})
+server.beta_mod.geometry_or_copy = lambda p: reads.append(p) or 1 / 0
+again = threading.Thread(target=server.regrip_existing)
+again.start()
+again.join(60)
+assert len(reads) == 5 and json.loads((d / body.FILE).read_text())["goes"] == goes and os.getpriority(os.PRIO_PROCESS, 0) == nice
+body.write_json(d / body.FILE, now)
 server.beta_mod.geometry_or_copy = real_read
 (d / body.GO_FILE.format(key="k1")).unlink()
 print("feet's touching told again OK")

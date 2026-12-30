@@ -501,7 +501,7 @@ def run(B: str, tmp: Path) -> None:
             for _ in range(200):        # counted in the background, again soon after a settings change or a pack
                 with urllib.request.urlopen(ADMIN + "/api/admin/state") as r:
                     progress = json.load(r)["packing"]
-                if progress["preview_faces"] == 0 and progress["counted_at"] > set_at and progress["done"] == progress["total"]:
+                if progress["preview_faces"] == 0 and progress["counted_at"] > set_at and progress["done"] == progress["total"] >= 1:
                     break
                 time.sleep(0.3)
             assert progress["available"] and progress["total"] == progress["done"] >= 1 and progress["preview_faces"] == 0, progress
