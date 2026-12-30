@@ -7655,15 +7655,15 @@ def nearby(mid: str, radius: float) -> dict | None:
     return out
 
 
-def mesh_versions(mid: str, mode: str, filename: str) -> tuple[str, str]:
+def mesh_versions(mid: str, mode: str, filename: str, bare: bool = False) -> tuple[str, str]:
     """A token for what the viewer is sent for a mesh now, which changes whenever any of it would: how its texture is
     shown, the file it's sent, its packed copies, its cleanup's pieces of each face, its splat. And one for what its
     picture is drawn from, which doesn't when only copies that picture doesn't show were made again (glbpack.pack()'s
-    "pictured")."""
+    "pictured"). bare: without its copies and its cleanup, which edits change (mesh_freshness())."""
     gone = None if viewer_glb(mid, mode, filename) else away_glb(mid, mode, filename)
     src = viewer_glb(mid, mode, filename) or served_dir(mid, mode) / filename
     parts = [mode]
-    for f in (src, src.parent / meshclean.FACES_FILE, MESHES / mid / splat_mod.FILE, MESHES / mid / splat_mod.PANO_FILE):
+    for f in (src, *(() if bare else (src.parent / meshclean.FACES_FILE,)), MESHES / mid / splat_mod.FILE, MESHES / mid / splat_mod.PANO_FILE):
         try:
             st = f.stat()
             parts.append(f"{st.st_size}.{st.st_mtime_ns}")
@@ -7674,31 +7674,39 @@ def mesh_versions(mid: str, mode: str, filename: str) -> tuple[str, str]:
         parts.append(f"tiles {st.st_size}.{st.st_mtime_ns}")
     except OSError:
         pass
-    rec = glbpack.record(src, offloaded=bool(gone)) if src.suffix.lower() == ".glb" else None
+    rec = glbpack.record(src, offloaded=bool(gone)) if src.suffix.lower() == ".glb" and not bare else None
     token = lambda made: hashlib.sha1("|".join([*parts, str(made) if rec else "-"]).encode()).hexdigest()[:12]  # noqa: E731
     v = token(rec["made"] if rec else None)
     return v, token(rec["pictured"]) if rec and "pictured" in rec else v
 
 
-BETA_FILES = (beta_mod.FILE, beta_mod.HOLDS_FILE, beta_mod.POSES_FILE, beta_mod.SETS_FILE, beta_mod.EDITS_FILE, body_mod.FILE)
+BETA_FILES = (beta_mod.FILE, beta_mod.POSES_FILE, beta_mod.EDITS_FILE, body_mod.FILE)
 
 
 def mesh_freshness(mid: str) -> dict | None:
     """For the owner's viewer to see what it shows is out of date: the mesh's files' version (mesh_version(), as its
-    row's "v"), the newer mesh replacing it, and a token for its beta, which changes with any of its files (BETA_FILES,
-    and each go's body). None if there's no such mesh."""
+    row's "v"), the newer mesh replacing it, and a token for its beta from videos, which changes with any of its files
+    (BETA_FILES, and each go's body). And, for it to tell its own edits, which it shows already, from others': a token
+    for the mesh's own files ("files"), when its copies were made ("copies": again after some edits), its cleanup's stamp
+    ("cleanup", cleanup_stamp()), and when each of its sets of beta was last changed ("sets"). None if there's no such
+    mesh."""
     row = q("SELECT id, source, filename, replaced_by FROM meshes WHERE id=?", mid, one=True)
     if not row:
         return None
     try:
-        v = mesh_version(mid, texture_mode(mid, row["source"]), row["filename"])
+        mode = texture_mode(mid, row["source"])
+        v, files = mesh_version(mid, mode, row["filename"]), mesh_versions(mid, mode, row["filename"], bare=True)[0]
+        src = viewer_glb(mid, mode, row["filename"])
+        copies = (glbpack.record(src) or {}).get("made") if src else None
     except Exception:
-        v = None
+        v = files = copies = None
     d, parts = MESHES / mid, []
     for f in sorted([*(MESHES / mid / n for n in BETA_FILES), *d.glob(body_mod.GO_FILE.format(key="*"))]):
         if (got := file_digest(f)):
             parts.append(f"{f.name}:{got}")
-    return {"v": v, "replaced_by": row["replaced_by"], "beta": hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]}
+    return {"v": v, "files": files, "copies": copies, "cleanup": cleanup_stamp(served_dir(mid)), "replaced_by": row["replaced_by"],
+            "beta": hashlib.sha1("|".join(parts).encode()).hexdigest()[:12],
+            "sets": {one["id"]: one.get("updated") for one in beta_mod.load_sets(d)}}
 
 
 _DIGESTS: dict[Path, tuple[int, int, str]] = {}

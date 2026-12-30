@@ -325,13 +325,20 @@ def run(B: str, tmp: Path) -> None:
     assert st == 200 and fresh["v"] == m["v"] and fresh["replaced_by"] is None and fresh["beta"] == b["fresh"], (fresh, b)
     st, saved = req(B, "POST", f"/api/meshes/{m['id']}/holds", {"holds": [{"p": [0.1, 0.2, 0.3], "role": "start"}]})
     assert st == 200 and req(B, "GET", f"/api/meshes/{m['id']}/beta")[1]["marked"]["holds"] == saved["holds"], saved
-    assert req(B, "GET", f"/api/meshes/{m['id']}/fresh")[1]["beta"] != fresh["beta"], "holds marked since: its beta changed"
-    marked = req(B, "GET", f"/api/meshes/{m['id']}/fresh")[1]["beta"]
+    st, marked = req(B, "GET", f"/api/meshes/{m['id']}/fresh")
+    assert st == 200 and marked["sets"] != fresh["sets"] and marked["beta"] == fresh["beta"], "holds marked since: told by their set's time"
+    (one,) = req(B, "GET", f"/api/meshes/{m['id']}/beta")[1]["sets"]
+    assert marked["sets"] == {one["id"]: one["updated"]}, ("its time as the page has it", marked, one)
+    st, named = req(B, "PATCH", f"/api/meshes/{m['id']}/beta/sets/{one['id']}", {"name": "Another name"})
+    assert st == 200 and named["updated"] > one["updated"], named
+    now = req(B, "GET", f"/api/meshes/{m['id']}/fresh")[1]
+    assert now["sets"] == {one["id"]: named["updated"]} and [now[k] for k in ("files", "cleanup", "beta")] == \
+        [marked[k] for k in ("files", "cleanup", "beta")], (now, marked)
     again = [f for f in (tmp / "data" / "meshes" / m["id"]).glob("*.json") if f.name in ("holds.json", "betasets.json", "beta.json", "body.json")]
     assert again, "a beta file to write again"
     for f in again:      # written again as it was (a body tried again, failing)
         f.write_bytes(f.read_bytes()); os.utime(f, ns=(f.stat().st_atime_ns, f.stat().st_mtime_ns + 10**9))
-    assert req(B, "GET", f"/api/meshes/{m['id']}/fresh")[1]["beta"] == marked, "the same bytes: its beta unchanged"
+    assert req(B, "GET", f"/api/meshes/{m['id']}/fresh")[1]["beta"] == marked["beta"], "the same bytes: its beta unchanged"
     assert req(B, "GET", "/api/meshes/abcdef123456/fresh")[0] == 404
     assert next(x for x in req(B, "GET", "/api/meshes")[1] if x["id"] == m["id"])["marked"] == 1, "counted in the list"
     assert req(B, "POST", f"/api/meshes/{m['id']}/holds", {"holds": [{"p": [0, 0, 0], "role": "jug"}]})[0] == 400
@@ -572,11 +579,16 @@ def run(B: str, tmp: Path) -> None:
         def bits(mask):
             return base64.b64encode(gzip.compress(np.packbits(np.asarray(mask, bool), bitorder="little").tobytes())).decode()
         steps = rec["undo"]
+        fresh = lambda: req(B, "GET", f"/api/meshes/{mid}/fresh")[1]  # noqa: E731
+        before = fresh()
+        assert before["cleanup"] == rec["stamp"], "the owner's viewer's Reload: its cleanup as the page has it"
         cut = np.zeros(402, bool)
         cut[[(5 * 10 + j) * 2 + k for j in range(10) for k in (0, 1)]] = True     # down the sheet's sixth column
         st, rec = req(B, "POST", f"/api/meshes/{mid}/cleanup/edit", {"op": "cut", "faces": bits(cut), "count": 402})
         assert st == 200 and rec["made"] == 1 and [p["faces"] for p in rec["pieces"]] == [300, 2, 100] and rec["undo"] == steps + 1, rec
         assert rec["v"] == version(), "its version, for its files' new addresses"
+        after = fresh()
+        assert after["cleanup"] == rec["stamp"] != before["cleanup"] and after["files"] == before["files"], "a cut: told by its stamp alone"
         # with the side of its line the faces near it were on: the column it crossed goes with its side, not the bigger
         left = np.zeros(402, bool)
         left[:(6 * 10) * 2] = True

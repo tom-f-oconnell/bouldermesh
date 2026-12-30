@@ -3790,7 +3790,7 @@ function renderPieces(){
   if (!pieces.editing) {
     el.innerHTML = `<button class="sm sec edit" aria-label="Edit its stray pieces" title="Edit its stray pieces: ${what}${editor ? ` Or mark a bad area of it, for fixing, choose where it opens and its picture${scenic}.` : scenic ? ` Or${scenic.slice(4)}.` : ''}">${PENCIL_ICON}</button>`;
     el.querySelector('.edit').onclick = () => {     // the view stays as it is: See everything frames it all
-      if (pieces.slim) return viewMesh(pieces.id);     // opened as a visitor: again, with what editing needs (slimPieces())
+      if (pieces.slim) return loadAgain(pieces.id);     // opened as a visitor: again, with what editing needs (slimPieces())
       if (tiling) { stopTiles(); showDetail(''); }    // edited on the copy (the preview), not tiles: after, they come back
       pieces.editing = true; applyPieces(); renderPieces(); checkClaim();
     };
@@ -3936,7 +3936,7 @@ function deleteCleanup(){
 async function useRecord(rec){
   const id = pieces.id;
   if (rec.v && meshesById[id]) meshesById[id].v = rec.v;
-  if (rec.deleted || pieces.deleted) { await refreshMeshes(); return viewMesh(id); }   // shown whole, or to be cut up again: open it afresh
+  if (rec.deleted || pieces.deleted) { await refreshMeshes(); return loadAgain(id); }   // shown whole, or to be cut up again: open it afresh
   const res = await fetch(`/meshes/${id}/cleanup_faces.bin?${[pieces.lod ? `lod=${pieces.lod}` : '', rec.v ? `v=${rec.v}` : ''].filter(Boolean).join('&')}`);
   if (!res.ok) throw new Error(`its pieces wouldn't load: the server answered ${res.status}`);
   const buf = await res.arrayBuffer(), all = rec.label_bytes === 2 ? new Uint16Array(buf) : new Uint32Array(buf);
@@ -4341,10 +4341,10 @@ async function redoCleanup(){
   const id = pieces.id;
   if (pieces.deleted) {     // nothing to edit while it's shown whole: just asked for again
     try { await api(`/api/meshes/${id}/cleanup`, { method: 'POST' }); } catch (e) { return toast(e.message, 5000); }
-    await refreshMeshes(); return viewMesh(id);
+    await refreshMeshes(); return loadAgain(id);
   }
   if (await editStep('Finding its stray pieces again…', () => cleanupApi(`/api/meshes/${id}/cleanup`, { method: 'POST' })) === undefined) return;
-  await refreshMeshes(); viewMesh(id);
+  await refreshMeshes(); loadAgain(id);
 }
 let pressedAt = null;
 renderer.domElement.addEventListener('pointerdown', ev => { pressedAt = [ev.clientX, ev.clientY, ev.pointerType]; }, { capture: true });
@@ -6334,6 +6334,7 @@ let shownMesh = null;    // the id of the mesh in the viewer, if it's one of our
 // old ones where it did, mixed: black triangles and holes over the Crack (Dec 15). Changed, it's loaded again by the new.
 const tokensChecked = new Map();
 let shownAgain = null;      // loads the mesh in view again (loadMeshUrl()'s again)
+const loadAgain = id => shownMesh === id ? shownAgain?.() : undefined;     // (viewMesh() of the one in view only brings it to the front)
 function checkTokens(id){
   const m = meshesById[id];
   if (!m || thumbMode || Date.now() - (tokensChecked.get(id) || 0) < 60000) return;
@@ -6346,7 +6347,9 @@ function checkTokens(id){
     if (shownMesh === id && shownAgain) shownAgain();
   }).catch(() => {});
 }
-let loadedV = {};     // the mesh last loaded into the viewer: its id, its files' version then, and whether it was replaced then
+// the mesh last loaded into the viewer: its id, its files' version then, whether it was replaced then, and (was) the
+// server's answer then about what's changed (its mesh_freshness())
+let loadedV = {};
 // An editor's mesh files, shown from this device before any of it is uploaded (previewLocal() below):
 // {files, main, urls: each file's name in lower case to its object URL, url: main's, size, before: {id, climb} of the
 // mesh shown before it, abort: an AbortController while it uploads, sent: all of it has gone, and only the answer is awaited,
@@ -11965,7 +11968,7 @@ function viewMesh(id, from, via = '', climb = null){
     // list's version can be older (a copy saved before a restart, given while it's made again), and every reload showed
     // Reload again while that lasted (Dec 8, a crash loop with the list from before a texture made again)
     if (isOwner() && !APP && !embedMode && !thumbMode)
-      api(`/api/meshes/${id}/fresh`).then(r => { if (loadedV === lv && r.v && !r.replaced_by) lv.v = r.v; }).catch(() => {});
+      api(`/api/meshes/${id}/fresh`).then(r => { if (loadedV === lv && r.v && !r.replaced_by) Object.assign(lv, { v: r.v, was: r }); }).catch(() => {});
   }
   const pending = same ? reshowMesh(id, climb !== climbWas) : loadMeshUrl(`/meshes/${id}/${m.filename}`, m.filename, label, id);
   checkTokens(id);
@@ -12794,7 +12797,8 @@ function stopBeta(){
 // then, the climber's centre, and the holds held then drawn bigger. A hold of the video's clicked in the view goes to
 // when it was first held. Frames were looked at FPS a second: the climber is moved between two of them, but the holds
 // and points in the frame are those of the nearest one looked at, as finding beta saw them. dbg: {mid, tag, data (the
-// server's beta.frames_seen(), with the video's signed link or where it is), t, video, group, loop, seen}
+// server's beta.frames_seen(), with the video's signed link or where it is), t, video, group, loop, seen, dragging (its
+// timeline), sent (when YouTube's player was last sent to a time), left (where the copy here was as that took over)}
 const LIMB_NAME = { lh: 'L hand', rh: 'R hand', lf: 'L foot', rf: 'R foot' };
 const lookSpan = s => s > 600 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`;      // how much of a video beta looks through
 const LIMB_COLOR = { lh: '#f4f4f4', rh: '#b8b8b8', lf: '#ffd25a', rf: '#e0960f' };    // hands white, feet yellow
@@ -12875,18 +12879,18 @@ function renderBetaDebug(){
   el.querySelector('.next').onclick = () => debugStep(1);
   for (const c of el.querySelectorAll('.sk, .hl')) c.onchange = () => { dbg.last = null; };
   const tl = el.querySelector('canvas.tl');
-  let dragging = false;
+  dbg.dragging = false;
   const timeAt = ev => { const g = dbg.tl; return g ? Math.min(Math.max((ev.offsetX - g.L) / g.W * g.D, 0), g.D) : null; };
   const seekAt = (ev, player) => { const t = timeAt(ev); if (t != null) debugSeek(t, player); };
   // Ctrl-click (⌘ on a Mac) or a middle click: the video at its source, at that time
   const away = ev => { const t = timeAt(ev); if (t != null && d.url && !uploadedVideo(d.url)) openAt(d.url, t); };
   tl.onpointerdown = ev => {
     if (ev.button === 1 || (ev.button === 0 && (ev.ctrlKey || ev.metaKey))) { ev.preventDefault(); return away(ev); }
-    dragging = true; tl.setPointerCapture(ev.pointerId); dbg.video?.pause(); seekAt(ev, true);
+    dbg.dragging = true; tl.setPointerCapture(ev.pointerId); dbg.video?.pause(); seekAt(ev, true);
   };
-  tl.onpointermove = ev => { if (dragging) seekAt(ev); };
-  tl.onpointerup = ev => { if (dragging) seekAt(ev, true); dragging = false; };
-  tl.onpointercancel = () => { dragging = false; };
+  tl.onpointermove = ev => { if (dbg.dragging) seekAt(ev); };
+  tl.onpointerup = ev => { if (dbg.dragging) seekAt(ev, true); dbg.dragging = false; };
+  tl.onpointercancel = () => { dbg.dragging = false; };
   cancelAnimationFrame(dbg.loop);
   dbg.last = null; dbg.loop = requestAnimationFrame(debugTick);
 }
@@ -12899,11 +12903,14 @@ function debugLength(){
 function debugSeek(t, player = false){
   t = Math.min(Math.max(t, 0), debugLength());
   if (dbg.video?.readyState) dbg.video.currentTime = t;
-  if (player && yt?.ready && ytOn(dbg.data.url)) yt.player.seekTo(t, true);
+  if (player && yt?.ready && ytOn(dbg.data.url)) { yt.player.seekTo(t, true); dbg.sent = performance.now(); }
   dbg.t = t;
 }
-// whether YouTube's player sets the time: playing this video, or showing it with no copy here to play
-const ytDrives = () => yt?.ready && ytOn(dbg.data.url) && (!dbg.video || [1, 3].includes(yt.state));
+const YT_SEEK_MS = 700;     // for up to about this long after it's sent to a time, YouTube's player still says the one before
+// whether YouTube's player sets the time: playing this video, or showing it with no copy here to play; not while the
+// timeline's dragged, nor just after it's sent to a time
+const ytDrives = () => !dbg.dragging && !(performance.now() - dbg.sent < YT_SEEK_MS) && yt?.ready && ytOn(dbg.data.url)
+  && (!dbg.video || [1, 3].includes(yt.state));
 // to the frame looked at before or after now, whether or not the climber was found in it
 function debugStep(dir){
   const d = dbg.data, n = d.frames || 0, k = dbg.t * d.fps - .5;     // frame i was looked at (i + .5) / fps in
@@ -12951,8 +12958,12 @@ function debugTrackAt(track, t){
 function debugTick(){
   if (!dbg) return;
   dbg.loop = requestAnimationFrame(debugTick);
-  if (ytDrives()) dbg.t = ytTime() ?? dbg.t;
-  else if (dbg.video && dbg.video.readyState) dbg.t = dbg.video.currentTime;
+  if (ytDrives()) { dbg.left ??= dbg.video?.currentTime; dbg.t = ytTime() ?? dbg.t; }
+  else if (dbg.video && dbg.video.readyState) {
+    // YouTube's paused or closed: the copy here goes on from where that got to, unless it's been moved itself meanwhile
+    if (Math.abs(dbg.video.currentTime - dbg.left) < 1) dbg.video.currentTime = dbg.t;
+    dbg.left = undefined; dbg.t = dbg.video.currentTime;
+  }
   const held = debugHeld(dbg.t), on = new Set(held.map(x => `${dbg.tag}/${x.hold.id}`));
   for (const r of betaState?.rings || []) if (r.userData.hold) r.userData.boost = on.has(r.userData.hold) ? 1.8 : 1;   // drawBeta() makes them anew
   const key = `${dbg.t}|${dbg.video?.clientWidth}|${$('#vbetadbg canvas.tl')?.clientWidth}|${betaState?.rings?.length}`;
@@ -13169,12 +13180,17 @@ function nearRing(rings, ev){
   }
   return best;
 }
+// whether a hold of the chosen set, overlapping a video's ring, is under the pointer (raycaster set already), as in a copy
+// of that video's (on the same spot, or a little beside it where holdAt() moved the ring): drawn over it, so it's what's
+// clicked, unless the set's hidden or faint (drawBeta())
+const markerOver = ring => raycaster.intersectObjects((betaState.markers || []).filter(m => m.visible && m.material.opacity === 1), false)
+  .some(h => h.object.userData.at.distanceTo(ring.userData.at) <= ring.userData.size);
 let holdCycle = null;     // the hold clicked last: {key, uses, i, at, dbg}
 // a click on a video's hold in the view (raycaster set already): played from when it was held (in Debug, gone to), or
 // opened at its source at that time with `tab`. Whether it was on one.
 function holdClick(tab, ev){
   const rings = videoRingsHit(dbg?.tag, ev);
-  if (!rings.length) return false;
+  if (!rings.length || !tab && !dbg && markerOver(rings[0])) return false;
   const key = rings.map(r => r.userData.hold).sort().join(' '), now = performance.now();
   let c = holdCycle;
   if (c?.key === key && c.dbg === !!dbg && now - c.at < YT_STEP_MS) return true;
@@ -13290,16 +13306,17 @@ function playVideo(v, t, say = ''){
     if (yt.id !== id) yt.player.loadVideoById({ videoId: id, startSeconds: t });
     else { yt.player.seekTo(t, true); yt.player.playVideo(); }
     yt.id = id;
-  } else if (!yt.iframe) {
+  } else if (yt.player) yt.id = id;      // loading still: onReady goes to yt.want
+  else {     // by its address alone until YouTube's script is there: asked for again on each click if it didn't load
     yt.id = id;
     const f = yt.iframe = document.createElement('iframe');
     f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen'; f.allowFullscreen = true;
     f.title = 'The video, on YouTube';
     f.src = `https://www.youtube-nocookie.com/embed/${id}?enablejsapi=1&autoplay=1&playsinline=1&rel=0&mute=${videoSound ? 0 : 1}&start=${Math.floor(t)}&origin=${encodeURIComponent(location.origin)}`;
-    el.querySelector('.frame').appendChild(f);
+    el.querySelector('.frame').replaceChildren(f);     // (a new one: another address in the old one would be a step for Back)
     const mine = yt;
     loadYtApi().then(YT => {
-      if (yt !== mine) return;
+      if (yt !== mine || mine.iframe !== f) return;
       yt.player = new YT.Player(f, { events: {
         onReady: () => {
           if (yt !== mine) return;
@@ -13322,9 +13339,11 @@ function playVideo(v, t, say = ''){
           s.innerHTML = `${esc(why)} <a href="${esc(videoAt(yt.v.url, yt.want.t))}" target="_blank" rel="noopener">Open it on YouTube ↗</a>`;
         },
       } });
-    }).catch(e => { if (yt === mine) el.querySelector('.say').textContent = `${e.message}: YouTube ↗ opens it there.`; });
+    }).catch(e => {
+      if (yt === mine && mine.iframe === f) el.querySelector('.say').textContent = [say, `${e.message}: YouTube ↗ opens it there.`].filter(Boolean).join(' · ');
+    });
     clearInterval(yt.timer); yt.timer = setInterval(ytFollow, 200);
-  } else yt.id = id;      // loading still: onReady goes to yt.want
+  }
 }
 // The player's head: the video's name, and its climber's height and ape index beside it, as their profile here says,
 // else as the video or its channel states them, else (~) as the rocks they climb say (server.py's video_statures())
@@ -14879,6 +14898,8 @@ function withDrafts(b, sets){
 async function patchSet(b, s, changes){
   if (!isDraftOnly(s)) try {
     const got = await api(`/api/meshes/${b.mid}/beta/sets/${s.id}`, { method: 'PATCH', json: changes });
+    // what's shown of it is the server's now (checkView()), unless somebody else changed something else of it since it came
+    if (Object.keys(got).every(k => k === 'updated' || k in changes || JSON.stringify(got[k]) === JSON.stringify(s[k]))) s.updated = got.updated;
     if (s.draft) { s.draft = false; keepDrafts(b); }
     return got;
   } catch (e) { if (!noSignal(e)) throw e; }
@@ -15041,7 +15062,8 @@ async function setDo(what, from, climb){
     }
     else if (what === 'vis') {      // from: how it shows (BETA_VIS)
       s = await realSet(b, s);
-      Object.assign(s, await patchSet(b, s, visFields(from)));
+      const { shared, anon } = await patchSet(b, s, visFields(from));
+      Object.assign(s, { shared, anon });
     }
     else if (what === 'share') {      // from: whether everyone sees it
       s = await realSet(b, s);
@@ -16731,16 +16753,34 @@ if (isOwner() && PAGE_BUILD && !APP && !embedMode && !thumbMode) {
   };
   $('#outdated').onclick = () => location.reload();
   // and the viewer's own: a yellow Reload beside Map once the mesh in view, or its beta, changed on the server since
+  // (a change made in this page is in what it shows by then: only others' count, asked again a moment later in case the
+  // page's own is still on its way to being shown)
+  const filesChanged = r => {
+    const { v, was } = loadedV, p = pieces?.id === loadedV.id ? pieces : null;
+    if (r.replaced_by || !v || !r.v) return false;
+    if (!was) return r.v !== v;
+    // its copies are made again after pieces are hidden or holds marked: then that's all their change says
+    const edited = r.cleanup !== was.cleanup || JSON.stringify(r.sets) !== JSON.stringify(was.sets);
+    return r.files !== was.files || r.cleanup !== (!p ? was.cleanup : p.deleted ? '' : p.record.stamp) || r.copies !== was.copies && !edited;
+  };
+  const betaChanged = r => {
+    const b = betaState;
+    return b?.mid === loadedV.id && !!b.fresh
+      && (r.beta !== b.fresh || b.sets.length !== Object.keys(r.sets).length || b.sets.some(s => s.updated !== r.sets[s.id]));
+  };
   const checkView = async () => {
     const id = shownMesh, b = $('#vstale');
     if (document.hidden || !id || localMesh || !b.hidden || loadedV.id !== id) return;
     try {
-      const r = await api(`/api/meshes/${id}/fresh`);
-      if (shownMesh !== id || loadedV.id !== id) return;
-      const why = [r.replaced_by && !loadedV.replaced && 'a newer version of this mesh was made',
-        !r.replaced_by && loadedV.v && r.v && r.v !== loadedV.v && "this mesh's files changed",
-        betaState?.mid === id && betaState.fresh && r.beta !== betaState.fresh && 'its beta changed'].filter(Boolean);
-      if (!why.length) return;
+      let r, why;
+      for (const wait of [0, 3000]) {
+        if (wait) await new Promise(ok => setTimeout(ok, wait));
+        r = await api(`/api/meshes/${id}/fresh`);
+        if (shownMesh !== id || loadedV.id !== id || pieces?.busy || pieces?.pending || betaState?.unsaved) return;
+        why = [r.replaced_by && !loadedV.replaced && 'a newer version of this mesh was made', filesChanged(r) && "this mesh's files changed",
+          betaChanged(r) && 'its beta changed'].filter(Boolean);
+        if (!why.length) return;
+      }
       b.title = `Since this was opened, ${why.join(', and ')}: reload to see it${r.replaced_by && !loadedV.replaced ? ' (opens the newest version)' : ''}`;
       b.onclick = () => r.replaced_by && !loadedV.replaced ? location.assign(`/m/${id}?newest`) : location.reload();
       b.hidden = false;
