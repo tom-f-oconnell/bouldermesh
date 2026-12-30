@@ -370,7 +370,7 @@ assert not server.scenery_place(PID)
 asked.clear()
 server._scenery_busy.clear()
 server.queue_scenery(PID)
-server._sceneries.get()
+server._sceneries_again.get()
 assert server.run_scenery(PID) is False and asked["placing"] == (placing, b"placed at 1798000999.0"), asked
 server._scenery_busy.clear()
 
@@ -384,7 +384,7 @@ real_running, real_jobs_now = server.MACHINES.running, server.MACHINES.jobs_now
 
 def stepping(kind, files, args, label, log, **kw):
     tracker = kw["tracker"]
-    server._scenery_now.update(pid=PID)         # as the worker's thread has it while one is fitted
+    server._scenery_now.add(PID)         # as the worker's thread has it while one is fitted
     seen["before"] = json.loads(server.q("SELECT progress FROM projects WHERE id=?", PID, one=True)["progress"])
     seen["waiting"] = next(p for p in req("/api/projects", OWNER)[1] if p["id"] == PID)
     job = {"id": "j1", "task": "splat", "label": PID, "state": "running", "machine": "hal-3", "created": time.time(), "taken": time.time(),
@@ -485,10 +485,10 @@ rec = json.loads((server.MESHES / MID / splat.RECORD).read_text())
 (server.MESHES / MID / splat.RECORD).write_text(json.dumps({**rec, "fit_version": splat.FIT_VERSION - 1}))
 assert server.sceneries_left() == 0
 (server.MESHES / MID / splat.RECORD).write_text(json.dumps({**rec, "walk_version": splat.WALK_VERSION - 1}))
-assert server.sceneries_left() == 1 and server._sceneries.get()[2] == PID
+assert server.sceneries_left() == 1 and server._sceneries_again.get()[2] == PID
 server._scenery_busy.clear()
 (server.MESHES / MID / splat.RECORD).write_text(json.dumps({k: v for k, v in rec.items() if k != "walk_version"}))
-assert server.sceneries_left() == 1 and server._sceneries.get()[2] == PID
+assert server.sceneries_left() == 1 and server._sceneries_again.get()[2] == PID
 (server.MESHES / MID / splat.RECORD).write_text(json.dumps(rec))
 server._scenery_busy.clear()
 

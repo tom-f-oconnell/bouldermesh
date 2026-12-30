@@ -1668,6 +1668,8 @@ well.
 - **Deleting one.** A scene's mesh deleted while its boulder's mesh is current is meshed again from the same photos,
   which are kept with the boulder's project (and brought back from the backup if offloaded): nothing is fetched again,
   and the boulder's card stays a group meanwhile.
+- **The boulder meshed again.** Scenes the older mesh left out stop being meshed where the new one covers their climbs.
+  Going back to the older mesh carries on with those cut short (with the setting above off, *By hand* below does).
 - **Instead of re-meshing.** This replaces meshing each climb the boulder's mesh hardly showed on its own from its whole
   harvest, which mostly made copies of the same rock from the same web photos.
 - **By hand.** *Mesh the scenes boulders' meshes left out, tied to them* on the admin page queues every scene never

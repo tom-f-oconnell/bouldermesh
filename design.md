@@ -1891,7 +1891,8 @@ So the photos left out are now handled in two steps:
    by default as soon as the boulder's mesh is made (`boulders.rest_auto`): a wrong one is a small mesh to look at,
    easier to judge than a log line. Its mesh deleted, it's meshed again from the same kept photos, as a scene tied to the
    boulder is still something its mesh doesn't show. The ties are from the reconstruction's own matching, so checking
-   costs nothing more.
+   costs nothing more. Once a newer mesh of the boulder covers a scene's climbs, meshing it stops (`drop_rest_jobs()`);
+   gone back to the older mesh, it carries on (`rest_carry_on()`), as nothing else would mesh it then.
 
    **What came before.** The first version pooled what was left of each climb with 6 or more out, meshed it again from
    scratch (a second mapper run over all of it) and kept only the largest model. Tried on hal for Drifter, it pooled 92
@@ -3520,6 +3521,14 @@ fit's score. The scenery alone has its own (`WALK_BLUR`, below), where real smea
 **After a start, fits wait a minute for a machine, not half an hour** (`scenery_again_in()`). A machine with nothing
 to do asks for work every few minutes at most, so none had asked 45 s after a start, when the fits it put back in the
 queue were tried: each deploy left a Splat only waiting 30 minutes to be fitted again (Dec 23, 2026).
+
+**A walk just sent doesn't wait for older ones** (`scenery_new()`). Captures fitted again, by a newer fit or as their
+mesh was made again, wait in a queue and thread of their own (`_sceneries_again`), as one of them waiting for a machine
+would hold up every fit after it. On the machines both kinds go after meshing, in the order they were handed over, so
+at most one older fit is still ahead of a new walk's.
+
+**What's sent or asked for during a fit** (the apps' *Add more*, *Splat fits*, a mesh made again) is fitted after it, as
+that fit began without it. A walk that came after its capture's last fit began is queued again after a restart too.
 
 **The scenery alone** (the apps' owner-only *Splat only*: `splat.fit_walk()`, `backend/walksfm.py`). A walk with no rock
 has nothing to place its frames but the phone's tracking, which has them centimetres and a degree or two off and knows

@@ -4049,6 +4049,60 @@ server.make_current(bmesh)
 assert server.q("SELECT replaced_by FROM meshes WHERE id=?", p3["mesh_id"], one=True)["replaced_by"] is None
 assert [r["climb_id"] for r in server.q("SELECT climb_id FROM mesh_links WHERE mesh_id=?", p3["mesh_id"])] == [ids["Arm"]]
 assert server.q("SELECT replaced_by FROM meshes WHERE id='n3wb0uld3r00'", one=True)["replaced_by"] == bmesh
+# and meshing what it left out, stopped as it was replaced, carries on (with boulders.rest_auto; else the admin page queues it)
+assert status1() == "superseded" and server.jobs.empty() and bmesh in server.rest_waiting()
+attempt1 = lambda: next(m for m in server.load_rest(bmesh)["models"] if m["name"] == "1")["attempt"]  # noqa: E731
+job1 = {"type": "boulder", "pid": att["1"]["project"]}
+server.settings().update({"boulders.rest_auto": True})
+server.make_current("n3wb0uld3r00")
+assert status1() == "superseded" and server.jobs.empty()
+server.make_current(bmesh)
+assert status1() == "queued" and server.jobs.get_nowait() == {**job1, "resume": True} and server.jobs.empty(), "its scene 1 is meshed after all"
+assert attempt1()["status"] == "queued" and "is the current one again: meshing 1 scene" in (server.PROJECTS / bproj["id"] / "job.log").read_text()
+# replaced while the job of one is judging its photos, which looks at no stop: it ends there, and stays superseded
+tried_to_mesh = []
+
+
+def judged_meanwhile(then):
+    def assess(photos, log):
+        then()
+        return {"verdict": "good", "unique_images": 15}
+    return assess
+
+
+def not_meshed(*a, **k):
+    tried_to_mesh.append(1)
+    raise server.compute.ComputeUnavailable("no machine is connected")
+
+
+pipeline.reconstruct = not_meshed
+server.diversity_mod.assess = judged_meanwhile(lambda: server.make_current("n3wb0uld3r00"))
+server.run_job(job1)
+assert status1() == "superseded" and attempt1()["status"] == "stopped" and not tried_to_mesh, (status1(), attempt1(), tried_to_mesh)
+# and one dropped just as a worker took it never starts
+server.run_job(job1)
+assert status1() == "superseded" and not tried_to_mesh, status1()
+# gone back to before that run had ended: what's queued again stays so, and runs once it has
+server.make_current(bmesh)
+server.jobs.get_nowait()
+server.diversity_mod.assess = judged_meanwhile(lambda: (server.make_current("n3wb0uld3r00"), server.make_current(bmesh)))
+server.run_job(job1)
+assert status1() == "queued" and attempt1()["status"] == "queued" and not tried_to_mesh, (status1(), attempt1())
+again1 = server.jobs.get_nowait()
+assert again1["pid"] == job1["pid"] and server.jobs.empty(), again1
+ending = server.Worker("ending")
+ending.job = {"job": job1}
+server._workers.append(ending)
+ends = server.threading.Timer(0.5, lambda: (tried_to_mesh.append("its run before ended"), setattr(ending, "job", None)))
+ends.start()
+server.diversity_mod.assess = judged_meanwhile(lambda: None)
+try:
+    server.run_job(again1)
+finally:
+    server._workers.remove(ending)
+    pipeline.reconstruct, server.diversity_mod.assess = real_reconstruct, real_assess
+    server.settings().update({"boulders.rest_auto": False})
+assert tried_to_mesh == ["its run before ended", 1] and status1() == "stopped" and attempt1()["status"] == "waiting", (tried_to_mesh, status1(), attempt1())
 # after a restart: what replaced meshes left out stops; a rest project whose photos were too few is skipped, not harvested
 server.q("UPDATE projects SET status='interrupted' WHERE id=?", att["1"]["project"], write=True)
 server.q("UPDATE projects SET status='harvested', harvest=? WHERE id=?", json.dumps({"diversity": {"verdict": "poor"}}), p3["id"], write=True)

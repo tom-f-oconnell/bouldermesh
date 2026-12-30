@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A capture's scenery fitted for one of its meshes other than the one its project shows, asked for on the admin page
 (server.admin_scenery_fit()): ahead of the scenery queue, and at PRIO_NEXT on the machines, kept over a restart; and
-every fit a job its machine is taken up from after one. Offline: the fit and the machines are stubbed."""
+every fit a job its machine is taken up from after one; whose goes first, and what's sent or asked for while one is
+being fitted. Offline: the fit and the machines are stubbed."""
 import contextlib
 import json
 import os
@@ -116,7 +117,7 @@ assert "drawn at 19.5 dB; 7 frames smeared over 8 px (to 41), 2 left out" in (se
 
 # once done (the worker's thread), it's forgotten: the next is for the mesh its project shows again, at its own priority
 server._sceneries.put((0, 0, PID))
-server.threading.Thread(target=server.scenery_worker, daemon=True).start()
+server.threading.Thread(target=server.scenery_worker, args=(server._sceneries,), daemon=True).start()
 for _ in range(100):
     if PID not in server._scenery_busy:
         break
@@ -154,4 +155,99 @@ began = server.PROCESS_BEGAN
 assert server.scenery_again_in(1, began + 30) == 60 and server.scenery_again_in(1, began + server.SCENERY_START - 1) == 60
 assert server.scenery_again_in(1, began + server.SCENERY_START + 1) == server.SCENERY_WAIT == 1800
 assert server.scenery_again_in(0, began + 86400) == 60
+
+# ---- whose goes first: a walk just sent, before all that are fitted again, one of which waits for a machine meanwhile
+server._scenery_busy.clear(), server._sceneries_again.queue.clear()
+server.threading.Thread(target=server.scenery_worker, args=(server._sceneries_again,), daemon=True).start()
+held = {n: server.threading.Event() for n in range(1, 9)}   # each capture's fits wait on a machine till let go
+fitted: list[int] = []      # the captures (by number) whose fits began, as they did
+ended: list[int] = []
+pid_of, mesh_of = (lambda n: f"p00000000c{n:02}"), (lambda n: f"cccccccccc{n:02}")
+
+
+def on_machine(kind, files, args, label, log, **kw):
+    n = int(label[-2:])
+    fitted.append(n)
+    assert held[n].wait(20), f"{label} was never let go"
+    server.jobctl.check()
+    ended.append(n)
+    return None, back
+
+
+def until(what, seconds: float = 5.0) -> bool:
+    end = server.time.time() + seconds
+    while not what() and server.time.time() < end:
+        server.time.sleep(0.02)
+    return bool(what())
+
+
+def walk(n: int, tried: bool = False) -> None:
+    """A capture whose walk has all come and whose mesh is made, its scenery fitted before (tried) or not."""
+    server.q("INSERT INTO projects(id,name,created,status,mesh_id) VALUES(?,?,?,?,?)", pid_of(n), f"Rock {n} (capture)", 1.0, "done", mesh_of(n), write=True)
+    (server.MESHES / mesh_of(n)).mkdir()
+    (server.MESHES / mesh_of(n) / "cameras.json").write_text("{}")
+    d = server.PROJECTS / pid_of(n) / "scenery"
+    d.mkdir(parents=True)
+    (d / "scn_a_000.jpg").write_bytes(b"\xff\xd8")
+    if tried:
+        (d / server.SCENERY_DONE).write_text(json.dumps({"at": 100.0, "frames": 1}))
+        (d / server.SCENERY_TRIED).write_text(json.dumps({"mesh": mesh_of(n), "at": 200.0}))
+
+
+server.MACHINES.task = on_machine
+server.take_made = lambda back, mid, kind: ["scene.splat"]
+walk(1, tried=True), walk(2, tried=True), walk(3)
+server.queue_scenery(pid_of(1)), server.queue_scenery(pid_of(2))
+assert until(lambda: fitted == [1]), fitted
+held[3].set()
+got, code = server.scenery_done(pid_of(3))
+assert code == 200 and got == {"frames": 1, "queued": True}, got
+assert until(lambda: ended == [3]), ("held up by one fitted again that waits for a machine", fitted, ended)
+assert server._scenery_left()["waiting"] == 1 and server._scenery_left()["running"] == [{"name": "Rock 1 (capture)", "frac": 0.0}], server._scenery_left()
+held[1].set(), held[2].set()
+assert until(lambda: not server._scenery_busy) and fitted == [1, 3, 2], (fitted, "one at a time of those fitted again")
+
+# more of a walk sent (the apps' Add more) while it's being fitted: fitted again after, with it; not where its app only
+# says it's all here again, as its answer was lost
+walk(4)
+server.scenery_done(pid_of(4))
+assert until(lambda: 4 in fitted), fitted
+server.scenery_done(pid_of(4))
+(server.PROJECTS / pid_of(4) / "scenery" / "scn_b_000.jpg").write_bytes(b"\xff\xd8")
+assert server.scenery_done(pid_of(4))[0] == {"frames": 2, "queued": True}
+server.scenery_done(pid_of(4))
+held[4].set()
+assert until(lambda: ended.count(4) == 2), ("the walk sent while its capture was being fitted", ended)
+assert until(lambda: pid_of(4) not in server._scenery_busy) and ended.count(4) == 2 and not server.scenery_new(pid_of(4)), ended
+# and one asked for on the admin page meanwhile, for another of its meshes
+walk(5)
+server.q("INSERT INTO meshes(id,name,filename,source,created) VALUES(?,?,?,?,?)", mesh_of(6), "A Rock", "mesh.glb", f"project:{pid_of(5)}", 1.0, write=True)
+(server.MESHES / mesh_of(6)).mkdir()
+(server.MESHES / mesh_of(6) / "cameras.json").write_text("{}")
+server.scenery_done(pid_of(5))
+assert until(lambda: 5 in fitted), fitted
+server.admin_scenery_fit({"mesh": mesh_of(6)})
+held[5].set(), held[6].set()
+assert until(lambda: ended[-2:] == [5, 6]), ("asked for while another of its fits was going", ended)
+assert until(lambda: pid_of(5) not in server._scenery_busy) and server.scenery_asked(pid_of(5)) is None
+
+# the server stopped between a fit and the one of what was sent during it: queued as it starts, as one just sent
+walk(7)
+held[7].set()
+(server.PROJECTS / pid_of(7) / "scenery" / server.SCENERY_DONE).write_text(json.dumps({"at": server.time.time(), "frames": 1}))
+real_task, server.MACHINES.task = server.MACHINES.task, lambda *a, **kw: (
+    (server.PROJECTS / pid_of(7) / "scenery" / server.SCENERY_DONE).write_text(json.dumps({"at": server.time.time(), "frames": 2})), (None, back))[1]
+assert server.run_scenery(pid_of(7)) is False
+server.MACHINES.task = real_task
+(server.MESHES / mesh_of(7) / server.splat_mod.RECORD).write_text(json.dumps(now))
+before = len(fitted)
+assert server.sceneries_left() >= 1 and until(lambda: 7 in fitted[before:]), "more of its scenery came than was fitted"
+assert until(lambda: not server._scenery_busy) and server.sceneries_left() == 0, server._scenery_busy
+# a job stopped on the server's first worker, whose job control threads given none share, doesn't end the scenery's
+server.shared_control.stop()
+walk(8)
+held[8].set()
+server.scenery_done(pid_of(8))
+assert until(lambda: 8 in ended), "its thread ended with a job of the first worker's"
+server.shared_control.begin()
 print("ALL SCENERY FIT TESTS PASSED")

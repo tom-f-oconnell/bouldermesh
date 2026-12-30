@@ -2288,8 +2288,9 @@ def supersede(old: str, new: str) -> None:
 def make_current(mid: str) -> None:
     """Go back to an older version of a mesh, which takes over from the one that replaced it. One that never was
     current (a rebuild that placed fewer photos than the mesh before: run_reconstruct()'s keep_better) is given what a
-    new mesh is given as it takes over (take_over())."""
-    m = q("SELECT replaced_by, source, demo FROM meshes WHERE id=?", mid, one=True)
+    new mesh is given as it takes over (take_over()). Meshing what a boulder's left out, stopped as it was replaced
+    (settle_versions()), carries on (rest_carry_on())."""
+    m = q("SELECT replaced_by, source, demo, boulder FROM meshes WHERE id=?", mid, one=True)
     if not m or not m["replaced_by"]:
         return
     never = not any((MESHES / mid / f).exists() for f in (viewpoints.FILE, scale_mod.FILE, beta_mod.FILE))
@@ -2301,6 +2302,10 @@ def make_current(mid: str) -> None:
         take_over(mid, pid, lambda line: append_log(pid, line), demo=bool(m["demo"]))
     else:
         settle_versions(mid)
+        n = rest_carry_on(mid, m["boulder"])
+        if n and pid:
+            append_log(pid, f"rest: mesh {mid} is the current one again: meshing {plural(n, 'scene')} it left out, stopped as it was "
+                       "replaced, carries on")
         revive_steps(mid)
     meshes_changed()
 
@@ -8389,24 +8394,28 @@ def rest_existing_meshes() -> None:
 REST_CUT = ("interrupted", "waiting", "stopped")    # cut short by a restart, no machine (or photos in the backup), a stop
 
 
-def rest_resume() -> int:
-    """With boulders.rest_auto, after a restart: meshing each scene of what boulders' meshes left out that was cut short
+def rest_carry_on(mid: str, boulder: str | None) -> int:
+    """With boulders.rest_auto: meshing each scene of what boulder's mesh mid, a current one, left out that was cut short
     (REST_CUT; not an error, which may only happen again) carries on from where it got to. Returns how many."""
+    if not boulder or is_pool(boulder) or not settings().get("boulders.rest_auto"):
+        return 0
+    with _rest_lock:
+        rec = load_rest(mid)
+        again = [x for x in rest_attempts(rec or {}) if rest_state(x.get("attempt")) in REST_CUT]
+        for x in again:
+            model = x.get("name") if "models" in rec else None
+            x["attempt"] = queue_rest(mid, boulder, model, x["climbs"] if model else rec["apart"], resume=True)
+        if again:
+            save_rest(mid, rec)
+    return len(again)
+
+
+def rest_resume() -> int:
+    """With boulders.rest_auto, after a restart: meshing what boulders' meshes left out that was cut short carries on
+    (rest_carry_on()), older versions' that the current one doesn't cover too. Returns how many scenes."""
     if not settings().get("boulders.rest_auto"):
         return 0
-    n = 0
-    for m in q("SELECT id, boulder FROM meshes WHERE boulder IS NOT NULL AND replaced_by IS NULL"):
-        if is_pool(m["boulder"]):
-            continue
-        with _rest_lock:
-            rec = load_rest(m["id"])
-            again = [x for x in rest_attempts(rec or {}) if rest_state(x.get("attempt")) in REST_CUT]
-            for x in again:
-                model = x.get("name") if "models" in rec else None
-                x["attempt"] = queue_rest(m["id"], m["boulder"], model, x["climbs"] if model else rec["apart"], resume=True)
-            if again:
-                save_rest(m["id"], rec)
-                n += len(again)
+    n = sum(rest_carry_on(m["id"], m["boulder"]) for m in q("SELECT id, boulder FROM meshes WHERE boulder IS NOT NULL AND replaced_by IS NULL"))
     return n + requeue_stale(lambda a: rest_state(a) in REST_CUT)
 
 
@@ -10472,6 +10481,15 @@ def rest_deleted(mid: str, key: str) -> None:
         save_rest(parent, rec)
 
 
+def rest_goes_on(pid: str, status: str) -> None:
+    """Record a rest project's status as its job goes on, unless drop_rest_jobs() dropped it meanwhile: it stays
+    superseded then, and Cancelled is raised, as linking and judging its photos look at no stop."""
+    jobctl.check()
+    q("UPDATE projects SET status=? WHERE id=? AND status!='superseded'", status, pid, write=True)
+    if q("SELECT status FROM projects WHERE id=?", pid, one=True)["status"] == "superseded":
+        raise Cancelled()
+
+
 def run_rest(pid: str, key: str, resume: bool, log, tracker) -> None:
     """Mesh a scene of what a boulder's mesh left out (keep_rest()): its model's photos (before models were tied, its
     climbs' left-out photos), from that mesh's own photos, as filtered for it, in this pool's project. Then each climb
@@ -10531,7 +10549,8 @@ def run_rest(pid: str, key: str, resume: bool, log, tracker) -> None:
         (pdir / CLIMBS_FILE).write_text(json.dumps({"boulder": key, "climbs": record, "created": time.time()}, indent=1))
         summary = {"images": len(names), "rest_of": parent, **({"model": model} if model else {}),
                    "diversity": diversity_mod.assess(pdir / "photos", log)}
-        q("UPDATE projects SET harvest=?, status='harvested' WHERE id=?", json.dumps(summary), pid, write=True)
+        q("UPDATE projects SET harvest=? WHERE id=?", json.dumps(summary), pid, write=True)
+    rest_goes_on(pid, "harvested")
     verdict = diversity_mod.judge(summary.get("diversity"))
     log(f"left out: {summary['images']} image(s), verdict {verdict}")
     if verdict == "poor":
@@ -11078,7 +11097,7 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
         The id of the mesh it made, if it made one.
     """
     pdir = PROJECTS / pid
-    q("UPDATE projects SET status='running' WHERE id=?", pid, write=True)
+    q("UPDATE projects SET status='running' WHERE id=? AND status!='superseded'", pid, write=True)      # (rest_goes_on())
     started, (log_from, resumed) = time.time(), began_at(pid, resume)
     log = lambda s: append_log(pid, s)  # noqa: E731
     added_to = None
@@ -12380,20 +12399,25 @@ def run_boulder(pid: str, resume: bool = False, fetch: bool = True, keep_better:
     proj = q("SELECT boulder, harvest, mesh_id FROM projects WHERE id=?", pid, one=True)
     boulder, pdir = proj["boulder"], PROJECTS / pid
     if is_rest(boulder):     # what a boulder's mesh left out: from that mesh's own photos
-        q("UPDATE projects SET status='harvesting' WHERE id=?", pid, write=True)
         tracker = tracker_for(pid, pipeline.steps())
         parent, model = rest_ref(boulder)
         try:
+            # one dropped and queued again at once (its boulder's mesh replaced, then gone back to): once its run before has ended
+            while any(w is not current_worker() and w.job and w.job["job"].get("pid") == pid for w in list(_workers)):
+                jobctl.check()
+                time.sleep(1)
+            rest_goes_on(pid, "harvesting")
             run_rest(pid, boulder, resume, lambda s: append_log(pid, s), tracker)
         except (compute.ComputeUnavailable, Cancelled) as e:    # not how it went: it waits to be queued again, and carries on
-            q("UPDATE projects SET status='stopped' WHERE id=? AND status!='superseded'", pid, write=True)
-            rest_attempt(parent, model, project=pid, status="waiting" if isinstance(e, compute.ComputeUnavailable) else "stopped",
-                         why=str(e) or None)
+            q("UPDATE projects SET status='stopped' WHERE id=? AND status NOT IN ('superseded','queued')", pid, write=True)
+            if q("SELECT status FROM projects WHERE id=?", pid, one=True)["status"] != "queued":     # queued again meanwhile (rest_carry_on())
+                rest_attempt(parent, model, project=pid, status="waiting" if isinstance(e, compute.ComputeUnavailable) else "stopped",
+                             why=str(e) or None)
             raise
         except Exception as e:  # nor is this: an error, to try again
             diagnostics.log_failure(lambda s: append_log(pid, s), e, DATA)
             tracker.finish("failed")
-            q("UPDATE projects SET status='failed' WHERE id=?", pid, write=True)
+            q("UPDATE projects SET status='failed' WHERE id=? AND status!='superseded'", pid, write=True)
             rest_attempt(parent, model, project=pid, status="error", mesh=None, climbs=[], why=f"{type(e).__name__}: {e}")
         return
     finished = proj["harvest"] if resume else None
@@ -17410,17 +17434,23 @@ def splat_worker() -> None:
 
 # ---- a capture's scenery: frames walked round the rock, fitted as a splat behind its mesh (splat.py) ------------------
 SCENERY_DONE = "DONE"           # in a project's scenery/: its app has sent every frame
-SCENERY_TRIED = "TRIED"         # and once it's been fitted, or found unfit, for a mesh: which (sceneries_left())
+SCENERY_TRIED = "TRIED"         # and once it's been fitted, or found unfit, for a mesh: which, and when that began (scenery_new())
 SCENERY_ASKED = "ASKED"         # a fit asked for on the admin page, for which mesh, how soon, with how smeared frames count and whether its frames are placed again, until it's done (kept over a restart)
 SPLAT_FITS = DATA / "splat-fits.jsonl"      # each splat fitted from a capture: its mesh, how it scored and how smeared frames counted (note_splat_fit())
 SCENERY_VERSION = 27            # the oldest machines' script that fits it (remote_job.py --task splat): 18 to 26 refused its frames
 SCENERY_KEPT_VERSION = 29       # and that takes a fit before's placing with it, under the job's kept/ (splat.PLACING_SENT)
 SCENERY_WAIT = 1800             # seconds before trying again, when no machine with a GPU could take it
 SCENERY_START = 900             # but a minute, for this long after this server started (scenery_again_in())
-_sceneries: "queue.PriorityQueue[tuple[int, int, str]]" = queue.PriorityQueue()     # (0 if asked for at once, else 1, order, pid)
+# (0 if asked for at once, 1 if its scenery has just come, else 2, order, pid). Those fitted again (2: by a newer fit, or
+# as their mesh was made again) wait in a queue of their own, with a thread of its own, as one waiting for a machine would
+# hold up a walk someone has just sent
+_sceneries: "queue.PriorityQueue[tuple[int, int, str]]" = queue.PriorityQueue()
+_sceneries_again: "queue.PriorityQueue[tuple[int, int, str]]" = queue.PriorityQueue()
 _scenery_order = itertools.count()
-_scenery_busy: set[str] = set()
-_scenery_now: dict = {}     # {pid} while one is fitted, or waits for a machine
+_scenery_lock = threading.Lock()
+_scenery_busy: set[str] = set()     # those queued or being fitted
+_scenery_now: set[str] = set()      # those being fitted, or waiting for a machine
+_scenery_more: dict[str, int] = {}      # of those, any queued again since its fit began, for once that's done: its rank
 # what a "splat" job that's a capture of the scenery alone's own is said to be doing (describe_job(), machine_work(): by its
 # label, its project), as it has no mesh for scenery to be of (JOB_KINDS)
 SPLAT_ONLY_JOB = "fitting the splat of"
@@ -17430,7 +17460,7 @@ def splat_fitting(pid: str) -> str | None:
     """How the fit of a capture of the scenery alone stands, for its card and the apps: "running" (on a machine, or
     waiting for one to take it: its project's progress says which step), "queued" (waiting its turn, or for a machine
     with a GPU to be there), or None: it isn't being fitted."""
-    return "running" if _scenery_now.get("pid") == pid else "queued" if pid in _scenery_busy else None
+    return "running" if pid in _scenery_now else "queued" if pid in _scenery_busy else None
 
 
 def splat_fit_progress(pid: str) -> dict | None:
@@ -17632,8 +17662,17 @@ def by_link_row(mid: str) -> bytes | None:
     return body
 
 
+def scenery_new(pid: str) -> bool:
+    """Whether a capture has scenery waiting for its first fit: none was ever fitted or found unfit (SCENERY_TRIED), or
+    more of it has come since that began (the apps' Add more)."""
+    done, tried = (_read_json(PROJECTS / pid / "scenery" / f) or {} for f in (SCENERY_DONE, SCENERY_TRIED))
+    return not tried or (done.get("at") or 0) > (tried.get("at") or 0)
+
+
 def scenery_done(pid: str) -> tuple[dict, int]:
-    """A capture's app has sent its scenery: noted, and its backdrop queued if the capture's mesh is made."""
+    """A capture's app has sent its scenery: noted, and its backdrop queued if the capture's mesh is made. One being
+    fitted now is fitted again after, if more of it came than when this was last said, and not where its app only says so
+    again (the answer to it lost on the way)."""
     pdir = PROJECTS / pid
     proj = q("SELECT status, mesh_id, kind FROM projects WHERE id=?", pid, one=True)
     if not proj:
@@ -17641,24 +17680,29 @@ def scenery_done(pid: str) -> tuple[dict, int]:
     frames = sorted(f.name for f in (pdir / "scenery").glob("*.jpg")) if (pdir / "scenery").is_dir() else []
     if not frames:
         return {"error": "no frames of its scenery have come"}, 400
-    (pdir / "scenery" / SCENERY_DONE).write_text(json.dumps({"at": time.time(), "frames": len(frames)}))
+    done = pdir / "scenery" / SCENERY_DONE
+    more = (_read_json(done) or {}).get("frames") != len(frames)
+    if more:
+        done.write_text(json.dumps({"at": time.time(), "frames": len(frames)}))
+    wanted = more or pid not in _scenery_now
     append_log(pid, f"the scenery's {plural(len(frames), 'frame')} are here")
     if proj["kind"] == SPLAT_KIND:      # the scenery alone: no mesh to wait for, and its owner waiting to see it
         (pdir / "scenery" / SCENERY_TRIED).unlink(missing_ok=True)
-        queue_scenery(pid, prio=pullwork.PRIO_OWNER)
+        if wanted:
+            queue_scenery(pid, prio=pullwork.PRIO_OWNER)
         return {"queued": True, "frames": len(frames)}, 200
     ready = proj["status"] == "done" and proj["mesh_id"] and (MESHES / proj["mesh_id"] / "cameras.json").exists()
-    if ready:
+    if ready and wanted:
         queue_scenery(pid)
     return {"frames": len(frames), "queued": bool(ready)}, 200
 
 
 def sceneries_left() -> int:
     """At the start: captures whose scenery has all come and whose mesh is made, with none fitted or found unfit for
-    that mesh (the queue isn't kept over a restart, and a fit that failed may go now), or whose panorama was stitched
-    or fitted, as fit_views() and panorama() no longer do (splat.outdated()), queued again, and those asked for on the admin page
-    (SCENERY_ASKED) first, as they were. A machine still on one when the server stopped is taken up from
-    (pullwork.LASTING). How many."""
+    that mesh (the queue isn't kept over a restart, and a fit that failed may go now) or not all that came
+    (scenery_new()), or whose panorama was stitched or fitted, as fit_views() and panorama() no longer do
+    (splat.outdated()), queued again, and those asked for on the admin page (SCENERY_ASKED) first, as they were. A
+    machine still on one when the server stopped is taken up from (pullwork.LASTING). How many."""
     n = 0
     for done in PROJECTS.glob(f"*/scenery/{SCENERY_DONE}"):
         pid = done.parent.parent.name
@@ -17669,26 +17713,20 @@ def sceneries_left() -> int:
             continue
         proj = q("SELECT status, mesh_id, kind FROM projects WHERE id=?", pid, one=True)
         if proj and proj["kind"] == SPLAT_KIND:     # the scenery alone: until it's fitted, or found unfit; then as fit_views() fits now
-            mid = proj["mesh_id"]
-            if (splat_mod.outdated(MESHES / mid) if mid and (MESHES / mid / splat_mod.RECORD).exists()
-                    else not (done.parent / SCENERY_TRIED).exists()):
+            if scenery_new(pid) or proj["mesh_id"] and splat_mod.outdated(MESHES / proj["mesh_id"]):
                 queue_scenery(pid)
                 n += 1
             continue
         mid = proj and proj["status"] == "done" and proj["mesh_id"]
         if not mid or not (MESHES / mid / "cameras.json").exists():
             continue
-        if splat_mod.outdated(MESHES / mid):
+        if splat_mod.outdated(MESHES / mid) or scenery_new(pid):
             queue_scenery(pid)
             n += 1
             continue
         if (MESHES / mid / splat_mod.RECORD).exists():
             continue
-        try:
-            tried = json.loads((done.parent / SCENERY_TRIED).read_text()).get("mesh")
-        except (OSError, ValueError, AttributeError):
-            tried = None
-        if tried != mid:
+        if (_read_json(done.parent / SCENERY_TRIED) or {}).get("mesh") != mid:
             queue_scenery(pid)
             n += 1
     return n
@@ -17698,13 +17736,22 @@ def queue_scenery(pid: str, mid: str | None = None, prio: float | None = None, b
     """Queue a capture's scenery: for its project's mesh, or one of its other meshes (mid), ahead of the queue and at
     pullwork priority prio on the machines if that's given, its smeared frames counting as blur says (some of splat.BLUR's
     settings) rather than as they do, and (place) a Splat only's frames placed again rather than where its fit before had
-    them (admin_scenery_fit())."""
-    if mid:
-        (PROJECTS / pid / "scenery" / SCENERY_ASKED).write_text(json.dumps({"mesh": mid, "prio": prio, "at": time.time(), **({"blur": blur} if blur else {}),
-                                                                            **({"place": True} if place else {})}))
-    if pid not in _scenery_busy or prio is not None:
-        _scenery_busy.add(pid)
-        _sceneries.put((0 if prio is not None else 1, next(_scenery_order), pid))
+    them (admin_scenery_fit()). One whose scenery has just come (scenery_new()) goes before all those fitted again; one
+    being fitted now, which began without what this is for, is fitted again after."""
+    rank = 0 if prio is not None else 1 if scenery_new(pid) else 2
+    with _scenery_lock:
+        if mid:
+            (PROJECTS / pid / "scenery" / SCENERY_ASKED).write_text(json.dumps({"mesh": mid, "prio": prio, "at": time.time(), **({"blur": blur} if blur else {}),
+                                                                                **({"place": True} if place else {})}))
+        if pid in _scenery_now:
+            _scenery_more[pid] = min(rank, _scenery_more.get(pid, rank))
+        elif pid not in _scenery_busy or rank < 2:
+            _scenery_busy.add(pid)
+            put_scenery(pid, rank)
+
+
+def put_scenery(pid: str, rank: int) -> None:
+    (_sceneries if rank < 2 else _sceneries_again).put((rank, next(_scenery_order), pid))
 
 
 def scenery_again_in(rank: int, now: float | None = None) -> float:
@@ -17716,26 +17763,37 @@ def scenery_again_in(rank: int, now: float | None = None) -> float:
     return 60 if not rank or now - PROCESS_BEGAN < SCENERY_START else SCENERY_WAIT
 
 
-def scenery_worker() -> None:
-    """Fits captures' scenery one at a time, on machines with a GPU that connect here (it's never done on this server),
-    and tries again later when none can take it."""
+def scenery_worker(waiting: "queue.PriorityQueue[tuple[int, int, str]]") -> None:
+    """Fits the captures' scenery waiting in one queue (_sceneries or _sceneries_again) one at a time, on machines with a
+    GPU that connect here (it's never done on this server), and tries again later when none can take it. Its job control
+    is its own, as delit_worker()'s is, so that a job stopped on the first worker doesn't end it."""
+    use_control(JobControl())
     while True:
-        rank, _, pid = _sceneries.get()
-        if pid not in _scenery_busy:        # asked for again ahead of the queue, and fitted since
-            continue
-        _scenery_now.update(pid=pid)
+        rank, _, pid = waiting.get()
+        ask = PROJECTS / pid / "scenery" / SCENERY_ASKED
+        with _scenery_lock:
+            if pid not in _scenery_busy or pid in _scenery_now:     # queued again ahead of this, and fitted since, or being fitted
+                continue
+            _scenery_now.add(pid)
+            asked = _read_json(ask)
         ok = True
         try:
             again = run_scenery(pid)
         except Exception as e:      # never let the thread die
             append_log(pid, f"the scenery: FAILED: {type(e).__name__}: {e}")
             again = ok = False
-        _scenery_now.clear()
-        if again:
-            threading.Timer(scenery_again_in(rank), lambda pid=pid, rank=rank: _sceneries.put((rank, next(_scenery_order), pid))).start()
-        else:
-            _scenery_busy.discard(pid)
-            (PROJECTS / pid / "scenery" / SCENERY_ASKED).unlink(missing_ok=True)
+        with _scenery_lock:
+            _scenery_now.discard(pid)
+            if not again and _read_json(ask) == asked:      # not one asked for since
+                ask.unlink(missing_ok=True)
+            more = _scenery_more.pop(pid, None)
+            if more is not None:
+                put_scenery(pid, more)
+            elif again:
+                threading.Timer(scenery_again_in(rank), put_scenery, (pid, rank)).start()
+            else:
+                _scenery_busy.discard(pid)
+        if not again:
             SCENERY_WORK.ended(ok)
 
 
@@ -17842,7 +17900,8 @@ def run_scenery(pid: str) -> bool:
     if not proj or not mid or not (MESHES / mid / "cameras.json").exists():
         return False
     log = lambda s: append_log(pid, "the scenery: " + s + (f" (for mesh {mid}, asked for)" if asked is not None else ""))  # noqa: E731
-    tried = lambda what: (PROJECTS / pid / "scenery" / SCENERY_TRIED).write_text(json.dumps({"mesh": mid, "at": time.time(), "what": what}))  # noqa: E731
+    began = time.time()     # what comes from here on is fitted next (scenery_new())
+    tried = lambda what: (PROJECTS / pid / "scenery" / SCENERY_TRIED).write_text(json.dumps({"mesh": mid, "at": began, "what": what}))  # noqa: E731
     blur = scenery_blur(pid) if asked is not None else {}
     try:
         task = {**splat_mod.capture_task(MESHES / mid, PROJECTS / pid), **blur}
@@ -17886,15 +17945,16 @@ def run_splat_only(proj: dict) -> bool:
     failed, if it had none and none came. Returns whether to try again later (no machine could take it)."""
     pid = proj["id"]
     mid = proj["mesh_id"] if proj["mesh_id"] and (MESHES / proj["mesh_id"]).is_dir() else None
+    began = time.time()     # what comes from here on is fitted next (scenery_new())
 
     def failed(why: str) -> bool:
         append_log(pid, f"FAILED: the splat: {why}")
-        (PROJECTS / pid / "scenery" / SCENERY_TRIED).write_text(json.dumps({"mesh": mid, "at": time.time(), "what": why}))
+        (PROJECTS / pid / "scenery" / SCENERY_TRIED).write_text(json.dumps({"mesh": mid, "at": began, "what": why}))
         if not mid:     # one fitted before stays as it was
             q("UPDATE projects SET status='failed' WHERE id=?", pid, write=True)
         return False
     try:
-        return _run_splat_only(proj, mid, failed)
+        return _run_splat_only(proj, mid, began, failed)
     except Exception as e:  # noqa: BLE001 - said as its failure, for the app to show
         return failed(f"{type(e).__name__}: {e}")
 
@@ -17937,7 +17997,7 @@ def splat_set_aside(d: Path, now: float | None = None) -> str | None:
     return to.name
 
 
-def _run_splat_only(proj: dict, mid: str | None, failed) -> bool:
+def _run_splat_only(proj: dict, mid: str | None, began: float, failed) -> bool:
     pid = proj["id"]
     log = lambda s: append_log(pid, "the splat: " + s)  # noqa: E731
     asked = scenery_asked(pid)
@@ -17996,7 +18056,7 @@ def _run_splat_only(proj: dict, mid: str | None, failed) -> bool:
         log(f"fitted: {', '.join(moved)}{note_splat_fit(pid, mid, blur)}; {'shared by its link' if mid in by_link_meshes() else 'seen by the owner alone'}, at "
             + (f"{SITE_URL.rstrip('/')}/m/{mid}" if SITE_URL else f"mesh {mid}")
             + (f"; the fit before it is kept {SPLAT_REPLACED_DAYS} days, in its folder's {SPLAT_SET_ASIDE}/{before}" if before else ""))
-        (PROJECTS / pid / "scenery" / SCENERY_TRIED).write_text(json.dumps({"mesh": mid, "at": time.time(), "what": f"fitted: {', '.join(moved)}"}))
+        (PROJECTS / pid / "scenery" / SCENERY_TRIED).write_text(json.dumps({"mesh": mid, "at": began, "what": f"fitted: {', '.join(moved)}"}))
     finally:
         shutil.rmtree(back, ignore_errors=True)
     return False
@@ -21272,7 +21332,7 @@ def run_job(job: dict) -> None:
     except Cancelled:   # stopped by hand (stop_project()), which said so: left stopped, whatever the job made of it
         outcome = "stopped"
         if job.get("pid"):
-            q("UPDATE projects SET status='stopped' WHERE id=? AND status!='superseded'", job["pid"], write=True)
+            q("UPDATE projects SET status='stopped' WHERE id=? AND status NOT IN ('superseded','queued')", job["pid"], write=True)
     except PhotosAway as e:     # what it needs was asked back from the backup: queued again once that's here (resume_back())
         outcome = f"waiting for the backup: {e}"[:300]
         if job.get("pid") and e.paths:
@@ -30569,7 +30629,7 @@ def _skyline_left() -> dict:
 
 
 def _scenery_left() -> dict:
-    running = _work_named(_scenery_now)
+    running = [r for pid in list(_scenery_now) for r in _work_named({"pid": pid})]
     return {"waiting": max(0, len(_scenery_busy) - len(running)), "running": running}
 
 
@@ -32074,7 +32134,8 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=contribution_pump, daemon=True).start()
     threading.Thread(target=site_health_loop, daemon=True).start()
-    threading.Thread(target=scenery_worker, daemon=True).start()
+    for waiting in (_sceneries, _sceneries_again):
+        threading.Thread(target=scenery_worker, args=(waiting,), daemon=True).start()
     try:
         left = sceneries_left()
     except Exception as e:     # never stop the server starting
