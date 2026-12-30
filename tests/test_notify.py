@@ -84,7 +84,7 @@ try:
     body = n.signed("approve", "volunteer", "ab12cd34")
     assert n.verify(body) == ("approve", "volunteer", "ab12cd34")
     assert n.verify(body.replace("approve", "deny", 1)) is None, "what it does is signed"
-    assert n.verify(body.replace("ab12cd34", "ab12cd35")) is None and n.verify(body[:-1] + "0") is None
+    assert n.verify(body.replace("ab12cd34", "ab12cd35")) is None and n.verify(body[:-1] + ("1" if body[-1] == "0" else "0")) is None
     assert n.verify(body, now=time.time() + 8 * 86400) is None, "only for a week"
     assert n.verify("approve volunteer x") is None and n.verify("") is None
 
