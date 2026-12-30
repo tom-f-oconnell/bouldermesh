@@ -18740,10 +18740,17 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
     return record
 
 
+def body_doubles(a: dict, b: dict) -> bool:
+    """Whether two bodies are of the same part of a video: their times overlap by more than half of the shorter's."""
+    (a0, a1), (b0, b1) = ((g.get("t0") or 0, g.get("t1") or 0) for g in (a, b))
+    return a.get("url") == b.get("url") and min(a1, b1) - max(a0, b0) > min(a1 - a0, b1 - b0) / 2
+
+
 def body_tidy(mid: str, record: dict | None = None) -> None:
     """Keep only the goes a mesh still wants (its lines may have moved them) in its record's goes, and save the record.
     A wanted go's older body (body.stand_ins(): an earlier VERSION's, or from before its clips; else one of the same
-    video whose times overlap it) is kept, and shown, until the go's made again. One no go wants is set aside
+    video whose times overlap it, the one made last of those of the same part of it: a go moved ten times had all ten
+    shown, Dec 30, 2026) is kept, and shown, until the go's made again. One no go wants is set aside
     (record's retired), not deleted: shown again if a go comes to want it, and deleted only once a body of this VERSION
     of a go it overlaps is made, or after BODY_RETIRED_DAYS. Twice on Dec 4, 2026 a wrong idea here of which goes were
     wanted deleted bodies outright (a VERSION raised, then beta being found again), and no backup had them. While the
@@ -18768,7 +18775,11 @@ def body_tidy(mid: str, record: dict | None = None) -> None:
         if g["key"] in made:
             continue
         same = body_mod.stand_ins(g, mpu) & set(every)
-        keys |= same or {k for k, v in every.items() if overlaps(v, g)}
+        if not same:
+            for k in sorted((k for k, v in every.items() if overlaps(v, g)), key=lambda k: every[k].get("made") or 0, reverse=True):
+                if not any(body_doubles(every[k], every[s]) for s in same):
+                    same.add(k)
+        keys |= same
     now = time.time()
     current = [v for k, v in made.items() if k in keys and v.get("version") == body_mod.VERSION]
     record["goes"] = {k: v for k, v in every.items() if k in keys}
@@ -18992,6 +19003,9 @@ def regrip_existing() -> None:
         for m in background.each("Where feet touched their holds", tried):
             began = time.time()
             try:
+                goes = list(((body_mod.load(MESHES / m) or {}).get("goes") or {}).values())
+                if any(body_doubles(a, b) for a, b in itertools.combinations(goes, 2)):     # from before body_tidy() took one
+                    body_tidy(m)
                 n += regrip(m)
             except MemoryError:
                 todo.append(m)

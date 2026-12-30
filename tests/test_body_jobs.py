@@ -240,6 +240,22 @@ assert [f.name for f in d.glob("sam-*.json.gz")] == [body.SEEN_FILE.format(key=k
 body.write_json(d / body.FILE, {**body.load(d), "goes": {}})
 (d / body.GO_FILE.format(key=k2)).unlink()
 lines([{"t0": 1.75, "t1": 9.25, "sent": True, "shown": True, "reach": 4}], [])
+# one that's moved before: of the bodies set aside of the same part of the video only the one made last is shown, with
+# those of its other parts; and a start does so for a mesh from before it did (regrip_existing())
+kept, a = body.load(d), {"url": A, "version": body.VERSION, "gripped": body.GRIPS, "grips": []}
+moved = {"a" * 12: {**a, "t0": 1.0, "t1": 9.25, "made": 5}, "b" * 12: {**a, "t0": 2.0, "t1": 9.5, "made": 9},
+         "c" * 12: {**a, "t0": 1.5, "t1": 8.5, "made": 7}, "e" * 12: {**a, "t0": 0.0, "t1": 2.5, "made": 1}}
+body.write_json(d / body.FILE, {"version": body.VERSION, "goes": {}, "retired": {k: {**g, "retired": time.time()} for k, g in moved.items()}})
+server.body_tidy(MID)
+assert sorted(body.load(d)["goes"]) == ["b" * 12, "e" * 12] and sorted(body.load(d)["retired"]) == ["a" * 12, "c" * 12], body.load(d)
+body.write_json(d / body.FILE, {"version": body.VERSION, "goes": moved})
+waits, server.REGRIP_WAITS = server.REGRIP_WAITS, (0,)
+start = threading.Thread(target=server.regrip_existing)     # at a low priority of its own
+start.start()
+start.join(60)
+server.REGRIP_WAITS = waits
+assert sorted(body.load(d)["goes"]) == ["b" * 12, "e" * 12] and sorted(body.load(d)["retired"]) == ["a" * 12, "c" * 12], body.load(d)
+body.write_json(d / body.FILE, kept)
 print("lines moved OK")
 
 # an older body (body.py's VERSION raised since): kept and shown until the go's made again, then let go
