@@ -101,6 +101,21 @@ assert body.grips(Fin(), frs, {"lh": [(1.0, 2.0, None, 7)]}, {t: small for t in 
     "a hand 14 px long: SAM's thumb is its guess"
 frs = [{**fr, "fit": {"lh": {"turn": t}}} for fr, t in zip(frs, (5.0, 40.0, 10.0))]
 assert body.grips(Fin(), frs, {"lh": [(1.0, 2.0, None, 7)]}, {}, 1.0)[0]["turn"] == 10.0, "the median of its frames' turns"
+# a foot on a hold touches with its sole on the rock, its points as far off as the solve puts them (SOLE_M), give or
+# take: told by the points themselves (under 1.5 cm) it was a toss of a coin
+sole = lambda h: [{"t": t, "X": {str(i): [.1 * i, h if i in (20, 22) else .2, 0.0] for i in body.JOINTS}, "contact": ["lf"],  # noqa: E731
+                   "foot": {"lf": "toe"}} for t in (1.0, 1.5, 2.0)]
+for off, n in ((body.SOLE_M - .004, 3), (body.SOLE_M + .001, 3), (body.SOLE_M + .012, 3), (body.SOLE_M + .02, 0)):
+    got = body.grips(rock, sole(off), {"lf": [(1.0, 2.0, None, 4)]}, {}, 1.0)[0]
+    assert got["touched"] == n and got["how"] == "toe" and (np.allclose(got["at"], [2.1, off, 0]) if n else got["at"] is None), (off, got)
+# regrip(): the feet's told again from a body made before, its hands' as they were; the rock's vertices alone say as much as Rock
+floor = body.Skin(np.array([[x / 10, 0.0, z / 10] for x in range(-5, 45) for z in range(-5, 5)]),
+                  np.array([[a, a + 1, a + 10] for x in range(49) for a in range(10 * x, 10 * x + 9)]))
+assert np.allclose(floor.sdf([[1.0, .3, .1], [2.0, -.2, 0]]), [.3, -.2]) and np.allclose(floor.normal([0, 1, 0]), [0, 1, 0])
+held = [{"limb": "lh", "hold": 7, "t0": 1.0, "t1": 2.0, "touched": 1, "at": [0, 0, 0], "thumb": "no"},
+        {"limb": "lf", "hold": 4, "t0": 1.0, "t1": 2.0, "frames": 3, "touched": 0, "at": None, "how": "toe"}]
+got = body.regrip(floor, {"frames": sole(body.SOLE_M + .001), "mpu": 1.0}, held)
+assert got == [held[0], {**held[1], "touched": 3, "at": [2.1, .016, 0.0]}], got
 print("grips OK")
 
 # hand_fit(): how far the rock fit moved SAM's hand, a hand 5 cm above the floor brought down onto it

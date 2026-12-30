@@ -4165,6 +4165,14 @@ experiment (Dec 2-3, 2026, ten tries on the Dev tab, on Swing Dance's Sierra Bla
   kept SAM's wrist angles but agreed with the hand model in 16%.
 - **Feet.** Toe, heel (down), heel hook (heel on, ankle above the knee), toe hook (toes on, the top of the foot to the
   rock), flat; both toe hooks are a double toe hook, or a bat hang with no hand on.
+- **Where a foot touched** (`grips()`) is the middle of the shoe's points on the rock, a point being on it within 3 cm:
+  the 1.5 cm the solve puts a sole off it (`SOLE_M`) and as much again, as a hand's fingertips have. Until Dec 30, 2026 it
+  was under 1.5 cm, a toss of a coin: over 20,332 frames of 36 meshes' bodies the nearest point was 1.51 cm off at the
+  median, 43% of frames counted, and 28% of feet's contacts touched in none (hands: 5%). Now 89% of frames, and 5%.
+  - On those meshes 1,153 of 1,289 footholds are placed by bodies' feet, from 866. Those placed already are shown 2 cm
+    from where they were at the median (8 cm at the 90th percentile), and two videos of one put it 5.9 cm apart, from 6.9.
+  - Those newly placed move 7 cm at the median, and videos agree on them no better than on beta's places for them.
+  - Bodies stay as they are: where feet touched is told again from each (`server.regrip()`, half a second a mesh).
 - **Contacts beta missed.** Beta has a hand or foot on only where it found a hold, so bodies were solved with limbs
   off that were on. Two steps add them, to the solve only (beta's holds and the body's grips are as they were):
   `kept()` keeps a hand on its last hold while beta has no hand on any and the video shows it staying there; and

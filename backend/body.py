@@ -61,6 +61,7 @@ HIDDEN_MIN = 0.05       # under this it isn't a keypoint at all
 PRIOR_W = 1.5           # how much SAM's depths count, per joint
 HOLD_W = 20             # how much a hand or foot on a hold being on the rock counts; BONE_W, a bone its length. 4 and 3 left
 BONE_W = 6              # a tenth of held limbs 10 cm or more off the rock over 10 goes; 20 and 6, 1.1 cm (Dec 4, 2026)
+SOLE_M = .015           # metres: how far off the rock the solve puts the nearest of a shoe's points on a hold (its sole)
 FOOT_W = 4              # how much its toes' depth against the heel's counts: which way a foot points
 FOOT_MISS = .06         # metres: a foot point's ray passing no nearer the rock than this misses it
 ELBOW_BACK = .17        # how far (sine) a forearm may bend past straight, away from the elbow's inside
@@ -939,7 +940,7 @@ class _Fit:
         nh, nf, ns = len(self.hand), 3 * len(self.foot), len(samples[0])
         r.append(HOLD_W * (sd[:, :nh] / m - .04))     # on a hold: the wrist a palm off the rock's nearest surface
         if nf:      # a shoe's heel or toes a sole off it
-            r.append(HOLD_W * (sd[:, nh:nh + nf].reshape(n, -1, 3).min(axis=2) / m - .015))
+            r.append(HOLD_W * (sd[:, nh:nh + nf].reshape(n, -1, 3).min(axis=2) / m - SOLE_M))
         r.append(10 * mx(0, self.radii * m - sd[:, nh + nf:nh + nf + ns]) / m)      # nothing inside the rock
         r.append(2 * mx(0, sd[:, nh + nf + ns:] / m - self.near_m))
         r.append(self.posture(P))
@@ -1371,7 +1372,9 @@ def feet(rock: Rock, X: dict, contact: list[str], m: float) -> dict:
     return out
 
 
-TOUCH_M = .015          # a fingertip's pad, a thumb's or a shoe's point this near the rock touches it
+TOUCH_M = .015          # a fingertip's pad, a thumb's or a shoe's sole (SOLE_M under its point) this near the rock touches it
+GRIPS = 2               # how grips() tells touching, kept with a go ("gripped"): 1, or none kept, had no sole under a shoe's
+                        # points, which the solve puts right at that limit: 28% of feet's contacts touched in no frame
 PINCH_FACING = -.3      # a thumb on the rock whose surface faces the fingers' surfaces this much (cosine, or less) pinches
 PINCH_SHARE = .4        # of a grip's frames with fingers on, this many pinching: it's a pinch
 HAND_PX_SURE = 40       # a hand this many pixels long in the frame or more: SAM's thumb is seen, not its guess
@@ -1425,7 +1428,7 @@ def grips(rock: Rock, frames: list[dict], contacts: dict, poses: dict, mpu: floa
                 else:
                     X = {int(k): np.asarray(v) for k, v in fr["X"].items()} if isinstance(next(iter(fr["X"])), str) else fr["X"]
                     pts = np.array([X[i] for i in _FEET[limb][:3]])
-                    on = rock.sdf(pts) / m < TOUCH_M
+                    on = rock.sdf(pts) / m - SOLE_M < TOUCH_M
                     if on.any():
                         at.append(pts[on].mean(0))
             one = {"limb": limb, "hold": hid, "t0": round(a, 2), "t1": round(b, 2), "frames": len(frs), "touched": len(at),
@@ -1446,6 +1449,37 @@ def grips(rock: Rock, frames: list[dict], contacts: dict, poses: dict, mpu: floa
                 one["how"] = max(set(hows), key=hows.count) if hows else None
             out.append(one)
     return out
+
+
+
+class Skin(Rock):
+    """A mesh's vertices and normals alone, for Rock.sdf(): without its triangles to cast rays at, which take the most
+    memory. V, F: beta.geometry_or_copy()'s."""
+
+    def __init__(self, V, F):
+        import numpy as np
+        from scipy.spatial import cKDTree
+        fn, N = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), np.zeros((len(V), 3))
+        for k in range(3):
+            for c in range(3):
+                N[:, c] += np.bincount(F[:, k], fn[:, c], len(V))
+        self.N = N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
+        self.V, self.workers = V, 1
+        self.tree = cKDTree(V, balanced_tree=False, compact_nodes=False)
+
+
+def regrip(rock: Rock, go: dict, held: list[dict]) -> list[dict]:
+    """A made go's grips() (held, as its mesh's FILE keeps them) with its feet's told again as they're told now (GRIPS),
+    from its body as it was made (go, load_go()'s): where each touched the rock, and in how many frames. Its hands',
+    and what each foot was doing, stay as they are."""
+    out = []
+    for g in held:
+        if g.get("limb") in _FEET and g.get("t0") is not None and g.get("t1") is not None:
+            now = grips(rock, go["frames"], {g["limb"]: [(g["t0"], g["t1"], None, g.get("hold"))]}, {}, go["mpu"])
+            g = {**g, "touched": now[0]["touched"], "at": now[0]["at"]} if now else g
+        out.append(g)
+    return out
+
 
 # ---------------------------------------------------------------------------------------------- a go
 def contacts_of(video: dict) -> dict:
@@ -2006,7 +2040,7 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
     import codestamp
     return {"version": VERSION, "code": codestamp.of("body"), "url": go["url"], "t0": go["t0"], "t1": go["t1"], "sent": go.get("sent", False), "climb": go.get("climb"),
             "mpu": mpu, "size": round(solved["size"], 3), "height_cm": stature[0], "span_cm": stature[1], "fps": beta.FPS, "frames": out,
-            "grips": held, "_seen": seen_record(seen)}
+            "grips": held, "gripped": GRIPS, "_seen": seen_record(seen)}
 
 
 def looking() -> tuple:

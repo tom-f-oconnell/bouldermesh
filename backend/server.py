@@ -18614,7 +18614,8 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
             if (out / seen).is_file():
                 offload_mod.move_in(out / seen, d / seen)
         record["goes"][k] = {**info, "made": time.time(), "version": body_mod.VERSION, "url": go["url"], "grips": go.get("grips") or [],
-                             "size": go.get("size"), "code": go.get("code"), "poses": poses_hash(mid, go["url"])}
+                             "size": go.get("size"), "code": go.get("code"), "poses": poses_hash(mid, go["url"]),
+                             **({"gripped": go["gripped"]} if go.get("gripped") else {})}
     unseen = {k: str(v)[:300] for k, v in (back.get("failed") or {}).items() if k in asked and asked[k].get("seen") and k in record["goes"]}
     for k, why in unseen.items():       # not made again from what its frames showed: with its video and SAM next, not failed
         record["goes"][k] = {**record["goes"][k], "no_seen": why}
@@ -18838,6 +18839,52 @@ def body_existing(wait: float = 240) -> None:
         time.sleep(0.02)
 
 
+def regrip(mid: str) -> int:
+    """Tell again where a mesh's bodies' feet touched the rock, for those told otherwise than body.grips() does now
+    (body.GRIPS; made before it, or by a machine whose image is): from the bodies as they are, which stay so
+    (body.regrip()). Only the mesh's record (body.FILE) changes. Returns how many were."""
+    d = MESHES / mid
+    was = {k: g for k, g in ((body_mod.load(d) or {}).get("goes") or {}).items()
+           if g.get("version", 1) == body_mod.VERSION and g.get("gripped", 1) < body_mod.GRIPS}
+    if not was:
+        return 0
+    rock, now = None, {}
+    for k, g in was.items():
+        held = g.get("grips") or []
+        if any(h.get("limb") in ("lf", "rf") for h in held):
+            go = body_mod.load_go(d, k)
+            if not go or not go.get("mpu"):
+                continue
+            if rock is None:
+                with meshclean.quietly():
+                    rock = body_mod.Skin(*beta_mod.geometry_or_copy(d)[:2])
+            held = body_mod.regrip(rock, go, held)
+        now[k] = held
+    record = body_mod.load(d) or {}     # as it is by now
+    done = [k for k in now if (record.get("goes") or {}).get(k) == was[k]]
+    for k in done:
+        record["goes"][k] = {**was[k], "grips": now[k], "gripped": body_mod.GRIPS}
+    if done:
+        body_mod.write_json(d / body_mod.FILE, record)
+    return len(done)
+
+
+def regrip_existing() -> None:
+    """At startup (after a while): regrip() for every mesh with bodies, resting as long as each took."""
+    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
+    time.sleep(300)
+    n, rows = 0, q("SELECT id FROM meshes ORDER BY created DESC")
+    for m in background.each("Where feet touched their holds", [m["id"] for m in rows if (MESHES / m["id"] / body_mod.FILE).is_file()]):
+        began = time.time()
+        try:
+            n += regrip(m)
+        except Exception as e:  # noqa: BLE001 - the next mesh, and this one at the next start
+            print(f"{m}: where its bodies' feet touched: {type(e).__name__}: {e}", flush=True)
+        time.sleep(min(30.0, time.time() - began))
+    if n:
+        print(f"bodies: where the feet of {plural(n, 'body', 'bodies')} touched their holds told again", flush=True)
+
+
 def body_worker() -> None:
     """Makes meshes' bodies, BODY_AT_ONCE threads of it, on machines that connect here, trying again later when none
     can take one."""
@@ -18855,6 +18902,7 @@ def body_worker() -> None:
         try:
             again = run_body(mid)
             ok = True
+            regrip(mid)     # those a machine with an older image made
         except Exception as e:      # never let the thread die
             _body_failed.add(mid)
             print(f"{mid}: making its bodies: {type(e).__name__}: {e}", flush=True)
@@ -32003,6 +32051,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     for i in range(BODY_AT_ONCE):
         threading.Thread(target=body_worker, daemon=True, name=f"body-{i}").start()
     threading.Thread(target=body_existing, daemon=True, name="body-existing").start()
+    threading.Thread(target=regrip_existing, daemon=True, name="regrip-existing").start()
     threading.Thread(target=ground_existing, daemon=True, name="ground-existing").start()
     threading.Thread(target=reap_machines, daemon=True).start()
     threading.Thread(target=clean_existing_meshes, daemon=True).start()

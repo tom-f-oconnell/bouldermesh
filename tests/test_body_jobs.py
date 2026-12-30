@@ -20,6 +20,8 @@ sys.path.insert(0, str(ROOT / "backend"))
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="bouldermesh-body-"))
 os.environ["DATA_DIR"] = str(tmp / "data")
 
+import numpy as np  # noqa: E402
+
 import body  # noqa: E402
 import pullwork  # noqa: E402
 import server  # noqa: E402
@@ -363,6 +365,29 @@ rec = server.held_by_bodies(MID, {"videos": [{"url": A, "grouped": [3, 0.5, 0.3,
 h12, h13 = rec["videos"][0]["holds"]
 assert h12["grip"] == {"at": [0.1, 0.0, 0.0], "n": 2, "how": {"toe": 2}} and "grip" not in h13, (h12, h13)
 print("grips on holds OK")
+
+# regrip(): bodies made before their feet's soles counted get where their feet touched told again, from the bodies
+# themselves: only the mesh's record changes, one with no foot on a hold is only marked, and none is done twice
+grid = np.array([[x / 10, 0.0, z / 10] for x in range(-5, 45) for z in range(-5, 5)])
+tris = np.array([[a, a + 1, a + 10] for x in range(49) for a in range(10 * x, 10 * x + 9)])
+reads, real_read = [], server.beta_mod.geometry_or_copy
+server.beta_mod.geometry_or_copy = lambda p: reads.append(p) or (grid, tris, None)
+foot = {"limb": "lf", "hold": 4, "t0": 1.0, "t1": 1.5, "frames": 2, "touched": 0, "at": None, "how": "toe"}
+hand = {"limb": "lh", "hold": 3, "t0": 1.0, "t1": 1.5, "at": [1, 2, 3]}
+body.write_json(d / body.GO_FILE.format(key="k1"), {"version": body.VERSION, "url": A, "mpu": 1.0, "grips": [foot], "frames": [
+    {"t": t, "X": {str(i): [.1 * i, .016 if i in (20, 22) else .2, 0.0] for i in body.JOINTS}, "contact": ["lf"]} for t in (1.0, 1.5)]})
+goes = {"k1": {"url": A, "version": body.VERSION, "grips": [foot, hand]}, "k2": {"url": B, "version": body.VERSION, "grips": [hand]},
+        "k3": {"url": B, "version": body.VERSION, "grips": [foot], "gripped": body.GRIPS}, "k4": {"url": B, "version": body.VERSION - 1, "grips": [foot]}}
+body.write_json(d / body.FILE, {"version": body.VERSION, "goes": goes, "every": True})
+as_was = (d / body.GO_FILE.format(key="k1")).read_bytes()
+assert server.regrip(MID) == 2 and server.regrip(MID) == 0 and len(reads) == 1
+now = json.loads((d / body.FILE).read_text())
+assert now["every"] and now["goes"]["k1"] == {**goes["k1"], "gripped": body.GRIPS, "grips": [{**foot, "touched": 2, "at": [2.1, .016, 0.0]}, hand]}, now
+assert now["goes"]["k2"] == {**goes["k2"], "gripped": body.GRIPS} and now["goes"]["k3"] == goes["k3"] and now["goes"]["k4"] == goes["k4"]
+assert (d / body.GO_FILE.format(key="k1")).read_bytes() == as_was
+server.beta_mod.geometry_or_copy = real_read
+(d / body.GO_FILE.format(key="k1")).unlink()
+print("feet's touching told again OK")
 
 # beta then bodies, mesh by mesh: a mesh's bodies go ahead of other meshes' beta being found again (both backfill); one
 # someone's looking at goes ahead of all backfill, its videos to look at again queued at once, ahead of every mesh
