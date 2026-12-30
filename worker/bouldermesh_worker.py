@@ -63,7 +63,9 @@ service of your own (~/.config/systemd/user/bouldermesh-worker.service), running
 `systemctl --user disable --now bouldermesh-worker` stops it for good. On a Mac, it's a launchd agent of your own instead
 (~/Library/LaunchAgents/org.bouldermesh.worker.plist), which starts whenever you log in, as Docker Desktop does:
 `tail -f ~/Library/Logs/bouldermesh-worker.log` shows what it's doing, and `launchctl bootout gui/$(id -u)/org.bouldermesh.worker`
-stops it (delete the file too, for good).
+stops it (delete the file too, for good). Options that aren't remembered (--nice, --need-gb, --docker-arg and
+--no-auto-update), and DOCKER_* and BOULDERMESH_* variables, are in that file alone: --check with others offers to change
+them there, and keeps those it isn't given.
 
 When the server has a newer version of this script, it says so when the script asks for a climb, and the script replaces
 itself with that (checked against what the server said of it) and starts again, between one job and the next, never
@@ -161,6 +163,9 @@ from pathlib import Path
 # 51: meshes a board's holds again at their photos' full size (--task detail), on machines with a GPU
 # 52: --native: jobs without Docker on an Apple Silicon Mac, from tools it fetches and the server's own job code
 # 61: looks gym captures' meshes over that are too big for the server's memory (--task gymlook), on any machine
+# 65: --check offers to change the settings that only its service's file holds (--nice, --docker-arg, DOCKER_HOST...), where
+#     it said a restart was enough; a run by hand is refused while the service waits to start again too, and a service
+#     that was enabled but couldn't be started then is remembered
 # 64: takes the photos' own light out of a mesh's textures, for the viewer's Sun mode (--task delight), on machines with
 #     a GPU: its model (Marigold-IID-Lighting, 1.9 GB) comes from Hugging Face the first time, into the models cache, and
 #     only a machine with room for it beyond what its other jobs are kept takes that kind
@@ -174,7 +179,7 @@ from pathlib import Path
 #     forgotten; a job's Python is the tools' own, never the account's; a job that dies without saying why sends its last lines
 # 56: an Apple Silicon Mac set up anew runs jobs without Docker (--native) unasked; --setup there says there's nothing to install
 # 53: a Mac's jobs without Docker are fenced off from the account's files by macOS's sandbox, with a home of their own
-VERSION = 64
+VERSION = 65
 TOOLS_RETRY = 30 * 60       # seconds between tries to fetch tools that couldn't be fetched (not published yet)
 SLEPT_LEAST = 60            # seconds the wall clock ran on past the awake clock that say the machine slept (SleepWatch)
 AWAKE_FIRST = 180           # seconds awake after a sleep before it asks for work again
@@ -1046,17 +1051,40 @@ def unit_word(arg: str, dollars: bool = True) -> str:
     if dollars:
         arg = arg.replace("$", "$$")
     if not arg or re.search(r"[\s\"'\\;]", arg):
-        arg = '"' + arg.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        arg = '"' + arg.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
     return arg
 
 
+WORD = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\.|[^\s"'\\])+""")     # one word of a unit's setting, as it's written there
+
+
+def read_word(raw: str, dollars: bool = True) -> str:
+    """unit_word() undone: what a word of a unit's setting says (near enough, for one written by hand, to tell which
+    option or variable it is)."""
+    quoted = re.fullmatch(r"([\"'])(.*)\1", raw)
+    word = re.sub(r"\\(.)", lambda m: "\n" if m[1] == "n" else m[1], quoted[2] if quoted else raw).replace("%%", "%")
+    return word.replace("$$", "$") if dollars else word
+
+
+def service_options(args) -> dict[str, list[str]]:
+    """The options this run was given that aren't remembered (config.json has the rest), each with its values ("" for
+    one that takes none): a service has them only in its own file."""
+    given = {"--nice": [] if args.nice is None else [str(args.nice)],
+             "--need-gb": [] if args.need_gb is None else [f"{args.need_gb:g}"],
+             "--docker-arg": list(args.docker_arg), "--no-auto-update": [""] if args.no_auto_update else []}
+    return {name: values for name, values in given.items() if values}
+
+
+def option_words(name: str, values: list[str]) -> list[str]:
+    """An option as a command has it, once for each of its values."""
+    return [w for v in values for w in ([name] if name == "--no-auto-update" else [f"{name}={v}"] if name == "--docker-arg" else [name, v])]
+
+
 def service_args(args) -> list[str]:
-    """The options of this run that aren't remembered (config.json has the rest), for the service to run with."""
+    """The options of this run that aren't remembered, for the service to run with."""
     home = Path(args.home).expanduser().resolve()
     out = [] if home == Path("~/.bouldermesh-worker").expanduser().resolve() else ["--home", str(home)]
-    out += ["--nice", str(args.nice)] if args.nice != NICE else []
-    out += ["--need-gb", f"{args.need_gb:g}"] if args.need_gb is not None else []
-    return out + [f"--docker-arg={a}" for a in args.docker_arg] + (["--no-auto-update"] if args.no_auto_update else [])
+    return out + [w for name, values in service_options(args).items() for w in option_words(name, values)]
 
 
 def service_unit(server: str, argv: list[str], env: dict) -> str:
@@ -1092,6 +1120,62 @@ def same_unit(path: Path, text: str) -> bool:
         return False
 
 
+def changed_options(words: list[str], args, read=str, write=str) -> tuple[list[str], list[str]]:
+    """A service's options (words, which read() and write() take from and to how its file has them) with those this run
+    was given in place of its own, and what that changes, to say. Those this run wasn't given stay."""
+    said = []
+    for name, new in service_options(args).items():
+        old, rest, left = [], [], iter(words)
+        for w in left:
+            plain = read(w)
+            if plain == name:
+                old.append("" if name == "--no-auto-update" else read(next(left, "")))
+            elif plain.startswith(name + "="):
+                old.append(plain[len(name) + 1:])
+            else:
+                rest.append(w)
+        if (old or ([str(NICE)] if name == "--nice" else [])) != new:
+            words = rest + [write(w) for w in option_words(name, new)]
+            said.append(" ".join(option_words(name, new)) + f" ({'now ' + ' '.join(option_words(name, old)) if old else 'not there now'})")
+    return words, said
+
+
+def changed_unit(text: str, args, env: dict, script: str, over: str = "") -> tuple[str, list[str]] | None:
+    """A systemd service's file (text) with the options and variables (env) this run was given in place of its own, and
+    what that changes, to say (variables by name alone, as one may hold a password). Every other line and word stays as
+    it is, since someone may have changed them by hand. None if it can't tell that this would do: the file doesn't plainly
+    run script, or over, the drop-ins read after it (systemctl --user edit), sets the same."""
+    lines = text.split("\n")
+    runs, sets = ({i: line.partition("=")[2] for i, line in enumerate(lines) if re.match(rf"\s*{key}\s*=", line)}
+                  for key in ("ExecStart", "Environment"))
+    # (left over by WORD: a quote that isn't closed, or the backslash of a line that carries on in the next)
+    if len(runs) != 1 or any(WORD.sub("", value).strip() for value in [*runs.values(), *sets.values()]) or re.search(r"(?m)^\s*ExecStart\s*=", over):
+        return None
+    (run, command), = runs.items()
+    words = WORD.findall(command)
+    if script not in map(read_word, words):
+        return None
+    own = [read_word(w) for w in words].index(script) + 1
+    options, said = changed_options(words[own:], args, read_word, unit_word)
+    if said:
+        lines[run] = "ExecStart=" + " ".join(words[:own] + options)
+    sets, added = {i: WORD.findall(value) for i, value in sets.items()}, []
+    for k, v in sorted(env.items()):
+        at = [(i, j) for i, there in sets.items() for j, w in enumerate(there) if read_word(w, dollars=False).startswith(k + "=")]
+        if at and read_word(sets[at[-1][0]][at[-1][1]], dollars=False) == f"{k}={v}":     # the last one counts
+            continue
+        if k + "=" in over:
+            return None
+        word = unit_word(f"{k}={v}", dollars=False)
+        for i, j in at:
+            sets[i][j] = word
+            lines[i] = "Environment=" + " ".join(sets[i])
+        added += [] if at else [f"Environment={word}"]
+        said.append(f"{k} ({'another value there now' if at else 'not there now'})")
+    lines[run + 1:run + 1] = added
+    return "\n".join(lines), said
+
+
 def service_running(unit: str = UNIT, wait: float = 8.0, look=None) -> bool:
     """Whether this user's service is still running wait seconds after it started, never having stopped: a start that
     fails, as without Docker, ends within a second or two, and waits RestartSec before trying again."""
@@ -1109,25 +1193,31 @@ def service_running(unit: str = UNIT, wait: float = 8.0, look=None) -> bool:
         time.sleep(0.5)
 
 
+def run_code(cmd: list[str]) -> int:
+    """Run a command, what it says shown, and return its exit status (127 if it couldn't be run)."""
+    try:
+        return subprocess.run(cmd).returncode
+    except OSError:
+        return 127
+
+
+def short(path: Path) -> str:
+    """A path to show, with ~ for the home folder."""
+    return "~" + str(path)[len(str(Path.home())):] if path.is_relative_to(Path.home()) else str(path)
+
+
 def install_service(args, st: dict, ask=input, run=None, say=print, unit_dir: Path | None = None,
                     running=service_running) -> bool:
     """Asks whether to start by itself whenever the computer starts, and if so, copies this script into its settings'
     folder (where it can update itself), writes this user's systemd service to run that, starts it, and lets this
     user's services run with no one logged in (loginctl enable-linger, which may ask for a password). Whether it's
     running."""
-    def default_run(cmd: list[str]) -> int:
-        try:
-            return subprocess.run(cmd).returncode
-        except OSError:
-            return 127
-    run = run or default_run
+    run = run or run_code
     if st.get("launchd"):
         return install_agent(args, st, ask, run, say, unit_dir, running)
     home, me = Path(args.home).expanduser().resolve(), Path(__file__).resolve()
     copy = home / "bouldermesh_worker.py"
     unit = (unit_dir or Path("~/.config/systemd/user").expanduser()) / f"{UNIT}.service"
-    def short(path: Path) -> str:
-        return "~" + str(path)[len(str(Path.home())):] if path.is_relative_to(Path.home()) else str(path)
     text = service_unit(args.server, [sys.executable or "/usr/bin/python3", str(copy)] + service_args(args),
                         {k: v for k, v in os.environ.items() if CARRIED.fullmatch(k)})
     if same_unit(unit, text):       # Y would write what's there: nothing to ask
@@ -1145,13 +1235,13 @@ def install_service(args, st: dict, ask=input, run=None, say=print, unit_dir: Pa
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.write_text(text)
     say(f"Wrote {short(unit)}" + (f", and copied this script to {short(copy)}, the one that runs from now on" if copy != me else ""))
+    save_conf(home, {**load_conf(home), "service": UNIT})      # first, as one whose start fails may be enabled all the same
     for cmd in (["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", UNIT]):
         say("    " + " ".join(cmd))
         code = run(cmd)
         if code:
             say(f"That failed (exit status {code}).")
             return False
-    save_conf(home, {**load_conf(home), "service": UNIT})
     if not st["linger"]:
         say("So that it runs with no one logged in, and starts with the computer (this may ask for your password):\n"
             "    loginctl enable-linger")
@@ -1187,8 +1277,11 @@ def agent_props(out: str | None = None) -> dict:
         out = r.stdout
     state = re.search(r"^\s*state = (\S+)", out, re.M)
     runs = re.search(r"^\s*runs = (\d+)", out, re.M)
+    ended = re.search(r"^\s*last exit code = (-?\d+)", out, re.M)
     running = bool(state and state[1] == "running")
-    return {"ActiveState": "active" if running else "inactive", "SubState": state[1] if state else "",
+    # "spawn scheduled", or ended other than as asked to: launchd starts it again within a minute (agent_plist())
+    waiting = not running and bool(state and state[1] == "spawn" or ended and ended[1] != "0")
+    return {"ActiveState": "active" if running else "activating" if waiting else "inactive", "SubState": state[1] if state else "",
             "NRestarts": str(max(0, int(runs[1]) - 1)) if runs else "0"}
 
 
@@ -1223,8 +1316,6 @@ def install_agent(args, st: dict, ask, run, say, agent_dir: Path | None, running
     log_path = Path(AGENT_LOG).expanduser()
     if running is service_running:
         running = lambda: service_running(look=agent_props)    # noqa: E731
-    def short(p: Path) -> str:
-        return "~" + str(p)[len(str(Path.home())):] if p.is_relative_to(Path.home()) else str(p)
     data = agent_plist([sys.executable or "/usr/bin/python3", str(copy)] + service_args(args),
                        {k: v for k, v in os.environ.items() if CARRIED.fullmatch(k)}, str(log_path))
     stop = f"launchctl bootout {agent_target()} stops it, and deleting {short(path)} as well stops it for good."
@@ -1242,6 +1333,7 @@ def install_agent(args, st: dict, ask, run, say, agent_dir: Path | None, running
     log_path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
     say(f"Wrote {short(path)}" + (f", and copied this script to {short(copy)}, the one that runs from now on" if copy != me else ""))
+    save_conf(home, {**load_conf(home), "service": UNIT})      # first, as one that can't be loaded now is at the next login
     if st.get("agent"):     # loaded as it was before: unloaded first, as bootstrap won't load it twice
         run(["launchctl", "bootout", agent_target()])
     for cmd in (["launchctl", "enable", agent_target()], ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)]):
@@ -1250,7 +1342,6 @@ def install_agent(args, st: dict, ask, run, say, agent_dir: Path | None, running
         if code:
             say(f"That failed (exit status {code}).")
             return False
-    save_conf(home, {**load_conf(home), "service": UNIT})
     if not running():
         try:
             said = "\n".join(log_path.read_text(errors="replace").splitlines()[-15:]) or "(nothing)"
@@ -1260,6 +1351,71 @@ def install_agent(args, st: dict, ask, run, say, agent_dir: Path | None, running
         return False
     say(f"\nIt's running, and starts by itself whenever you log in: tail -f {AGENT_LOG} shows what it's doing. {stop}")
     return True
+
+
+def changed_agent(data: bytes, args, env: dict, script: str) -> tuple[bytes, list[str]] | None:
+    """changed_unit() for a Mac's agent (data, its file)."""
+    import plistlib
+    from xml.parsers.expat import ExpatError
+    try:
+        p = plistlib.loads(data)
+    except (ValueError, ExpatError):
+        return None
+    argv = p.get("ProgramArguments") or [] if isinstance(p, dict) else []
+    if script not in argv:
+        return None
+    own = argv.index(script) + 1
+    options, said = changed_options(argv[own:], args)
+    p["ProgramArguments"], has = argv[:own] + options, p.setdefault("EnvironmentVariables", {})
+    for k, v in sorted(env.items()):
+        if has.get(k) != v:
+            said.append(f"{k} ({'another value there now' if k in has else 'not there now'})")
+            has[k] = v
+    return plistlib.dumps(p, sort_keys=False), said
+
+
+def update_service(args, st: dict, ask=None, run=run_code, say=print, unit_dir: Path | None = None) -> None:
+    """Where it starts by itself already, puts what this run was given that only the service's own file holds
+    (service_options(), and the variables CARRIED names) in that file, which starting it again then takes up: says how
+    the file differs from this run, and changes it if the answer is yes, or with no one to ask (ask None), leaves it. A
+    Mac's agent is loaded again too, as launchctl kickstart keeps to the file as it was loaded. It also remembers
+    there's a service, which a script before 65 didn't when starting it failed."""
+    mac, home = bool(st.get("launchd")), Path(args.home).expanduser().resolve()
+    path = (unit_dir or Path("~/Library/LaunchAgents" if mac else "~/.config/systemd/user").expanduser()) / (f"{AGENT}.plist" if mac else f"{UNIT}.service")
+    script = str(home / "bouldermesh_worker.py")
+    env = {k: v for k, v in os.environ.items() if CARRIED.fullmatch(k) and k not in ("PATH", "BOULDERMESH_WORKER_HOME")}
+    try:
+        found = changed_agent(path.read_bytes(), args, env, script) if mac else changed_unit(
+            path.read_text(), args, env, script, "\n".join(f.read_text() for f in path.with_name(path.name + ".d").glob("*.conf")))
+    except (OSError, ValueError):
+        found = None
+    if not found:       # changed by hand past telling, or another settings folder's
+        given = [w for name, values in service_options(args).items() for w in option_words(name, values)] + sorted(env)
+        if given:
+            say(f"\nIts service's file ({short(path)}) is left as it is, as it was changed by hand in a way this script can't "
+                f"follow, or is for other settings than {short(home)}'s: if it should run with {' '.join(given)}, put that there yourself.")
+        return
+    if load_conf(home).get("service") != UNIT:
+        save_conf(home, {**load_conf(home), "service": UNIT})
+    new, said = found
+    if not said:
+        return
+    say(f"\nIts service takes these from its own file ({short(path)}), which has them otherwise than this run:\n" + "\n".join(f"    {s}" for s in said))
+    if not ask:
+        say("They're left as they are there: run --check at a terminal to change them.")
+        return
+    if ask("Change them there, and nothing else" + (", and start it again (a climb it's on goes back to the server)" if mac else "")
+           + "? [Y/n] ").strip().lower() not in ("", "y", "yes"):
+        say("Then the service keeps its own.")
+        return
+    (path.write_bytes if mac else path.write_text)(new)
+    say(f"Changed them in {short(path)}.")
+    if mac:
+        run(["launchctl", "bootout", agent_target()])
+    cmd = ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)] if mac else ["systemctl", "--user", "daemon-reload"]
+    say("    " + " ".join(cmd))
+    if code := run(cmd):
+        say(f"That failed (exit status {code}).")
 
 
 def as_agent() -> bool:
@@ -1906,7 +2062,7 @@ class Worker:
                         *(["--internet"] if job.get("internet") else []), *(["--gpu"] if self.gpu else [])]
             if self.fence:
                 job_args = fenced(job_args, read=[tools, app], write=[work, self.home / "data"])
-            job_args = ["nice", "-n", str(self.args.nice), *job_args]
+            job_args = ["nice", "-n", str(NICE if self.args.nice is None else self.args.nice), *job_args]
             if here:   # run here (in this container of the image, or without one): as its own process group, to stop it whole
                 if self.watch:
                     self.watch.job_start(None)
@@ -2395,6 +2551,8 @@ class Worker:
                 log(f"it would take the photos' light out of textures too, with room for that job's model: {self.light_short()}")
             st = autostart_state()
             offer, note = autostart_offer(st)
+            if st.get("agent") or st["user_unit"] == "enabled":
+                update_service(self.args, st, ask=input if sys.stdin.isatty() else None)
             if note:
                 print(note)
             elif offer and sys.stdin.isatty():
@@ -2689,7 +2847,7 @@ def main() -> None:
                     "a GPU, and filter alone without one, by default, as meshing on a CPU alone takes hours (remembered)")
     ap.add_argument("--skip-tasks", help="every kind of job it would take otherwise but these, comma-separated, such as beta, "
                     "in place of --tasks: kinds of job added to this script later are taken too (remembered)")
-    ap.add_argument("--nice", type=int, default=NICE, help=f"run jobs at this niceness ({NICE})")
+    ap.add_argument("--nice", type=int, help=f"run jobs at this niceness ({NICE})")
     ap.add_argument("--busy-gpu-util", type=float, help=f"take no climbs while others keep the GPU busier than this (%%, as a "
                     f"median over {BUSY_WINDOW / 60:g} min; {BUSY_GPU_UTIL} by default, 0 never; remembered)")
     ap.add_argument("--need-ram-gb", type=float, help=f"take no climbs while less memory than this is free (GB; {NEED_RAM_GB} by "
@@ -2705,7 +2863,8 @@ def main() -> None:
     ap.add_argument("--need-gb", type=float, help=f"the room jobs need under --data before it takes one, in GB (by default "
                     f"{CLIMBS_AHEAD * CLIMB_GB:g}, and {MODELS_GB:g} more until the models are downloaded)")
     ap.add_argument("--check", action="store_true", help="only check the server knows the token, and remember it, and that "
-                    "there's room for jobs; then, at a terminal, offer to start it by itself whenever the computer starts")
+                    "there's room for jobs; then, at a terminal, offer to start it by itself whenever the computer starts, or "
+                    "where it does already, to put settings it hasn't there in its service's file")
     ap.add_argument("--once", action="store_true", help="ask for one job, do it if there's one, and stop")
     ap.add_argument("--no-diagnostics", dest="diagnostics", action="store_false", default=None,
                     help="never send diagnostics when the server asks (remembered; --diagnostics sends them again)")
@@ -2734,14 +2893,16 @@ def main() -> None:
         log(f"forgot the token remembered for {conf.get('server')}" if forget_token(home) else "no token was remembered")
         return
     if not args.check and conf.get("service") == UNIT and not os.environ.get("INVOCATION_ID") and not as_agent():
+        up = {"active": "It's running already", "activating": "It's starting, or waiting to start again by itself",
+              "deactivating": "It's still stopping"}
         if sys.platform == "darwin":
-            if agent_props().get("ActiveState") == "active":
-                raise SystemExit(f"It's running already, as your {AGENT} agent: tail -f {AGENT_LOG} shows what it's doing. "
+            if said := up.get(agent_props().get("ActiveState")):
+                raise SystemExit(f"{said}, as your {AGENT} agent: tail -f {AGENT_LOG} shows what it's doing. "
                                  f"To run it here instead, launchctl bootout {agent_target()} first.")
         else:
-            r = quiet(["systemctl", "--user", "is-active", "--quiet", UNIT])
-            if r and r.returncode == 0:     # the same token's, twice over
-                raise SystemExit(f"It's running already, as your {UNIT} service: journalctl --user -u {UNIT} -f shows what "
+            r = quiet(["systemctl", "--user", "is-active", UNIT])   # (its exit status is 0 only for active)
+            if said := up.get(r.stdout.strip() if r else ""):       # the same token's, twice over
+                raise SystemExit(f"{said}, as your {UNIT} service: journalctl --user -u {UNIT} -f shows what "
                                  f"it's doing. To run it here instead, systemctl --user stop {UNIT} first.")
     if args.register and args.token:
         ap.error("--register makes a new token, so not with --token")

@@ -2911,8 +2911,12 @@ machine. *Run more on* adds up to that many machines (2 by default):
   user's own (`~/.config/systemd/user/bouldermesh-worker.service`, with lingering, so that it runs with no one logged in),
   running a copy of the script in `~/.bouldermesh-worker` with the options given that aren't remembered, and `PATH` and any
   `DOCKER_*` and `BOULDERMESH_*` variables. It says if it didn't stay up. It doesn't offer where the system's
-  `deploy/bouldermesh-worker.service` (as on hal) or the user's own already starts it, nor as root or in WSL, and a run by
-  hand while that service runs says so and stops, as the same token twice. On a Mac it's a launchd agent of the user's
+  `deploy/bouldermesh-worker.service` (as on hal) or the user's own already starts it, nor as root or in WSL. The options
+  that aren't remembered (`--nice`, `--need-gb`, `--docker-arg`, `--no-auto-update`) and those variables are then in the
+  service's file alone, so where the user's own already starts it, `--check` with others says how they differ there and
+  offers to change just them; what it isn't given stays, as does anything changed in the file by hand (to take an option
+  out again, edit the file). Starting the service again takes them up. A run by hand while that service runs, or waits
+  to start again, says so and stops, as the same token twice. On a Mac it's a launchd agent of the user's
   own instead (`~/Library/LaunchAgents/org.bouldermesh.worker.plist`), which starts at login, as Docker Desktop does, and
   logs to `~/Library/Logs/bouldermesh-worker.log`; there the room for images is checked on Docker Desktop's disk. If this server won't take its token (unknown, revoked or
   turned down), it forgets it, warns, and registers a new one, as with none, which waits for *Approve* again. When the

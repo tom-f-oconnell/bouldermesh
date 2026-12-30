@@ -6,12 +6,18 @@ described here rather than looked at. Offline: nothing is installed or run, and 
 from __future__ import annotations
 
 import argparse
+import http.server
 import importlib.util
+import json
+import os
 import pathlib
+import pty
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("worker", ROOT / "worker" / "bouldermesh_worker.py")
@@ -147,7 +153,7 @@ assert worker.unit_word("") == '""'
 
 def options(**changes) -> argparse.Namespace:
     """--check's arguments, as main() leaves them: by default, nothing given that isn't remembered."""
-    return argparse.Namespace(**{"home": "~/.bouldermesh-worker", "nice": 10, "need_gb": None, "docker_arg": [],
+    return argparse.Namespace(**{"home": "~/.bouldermesh-worker", "nice": None, "need_gb": None, "docker_arg": [],
                                  "no_auto_update": False, "server": "https://boulders.example.com", **changes})
 
 
@@ -223,7 +229,7 @@ assert ok and "sudo loginctl enable-linger pat" in said, "runs only while logged
 ran.clear()
 ok, said = install("y", ran, fail="systemctl --user enable --now bouldermesh-worker")
 assert not ok and ran[-1].startswith("systemctl --user enable") and "exit status 1" in said
-assert "service" not in worker.load_conf(home), "not running as a service"
+assert worker.load_conf(home).get("service") == "bouldermesh-worker", "enabled before its start failed, maybe: it'd start at the next login"
 quiet = worker.quiet
 worker.quiet = lambda cmd: None     # the journal, of a service that isn't there
 try:
@@ -231,8 +237,150 @@ try:
 finally:
     worker.quiet = quiet
 assert not ok and "it stopped" in said and "systemctl --user status bouldermesh-worker" in said, said
-shutil.rmtree(scratch)
 print("installing OK")
+
+# --- set up already: what this run was given that only the service's file holds is changed there, and nothing else
+for k in [k for k in os.environ if worker.CARRIED.fullmatch(k) and k != "PATH"]:
+    del os.environ[k]
+service = units / "bouldermesh-worker.service"
+on = {**linux, "linger": True, "user_unit": "enabled"}
+(home / "config.json").unlink()
+
+
+def update(answer: str | None, st: dict = on, unit_dir=units, **changes) -> tuple[list[str], str]:
+    """The commands run and what's said, where the question (if any) is answered so (None: no terminal to ask at)."""
+    ran, said = [], []
+    worker.update_service(options(home=str(home), **changes), st, ask=None if answer is None else lambda q: said.append(q) or answer,
+                          run=lambda cmd: ran.append(" ".join(cmd)) or 0, say=said.append, unit_dir=unit_dir)
+    return ran, "\n".join(said)
+
+
+start = f"/usr/bin/python3 {copy.resolve()} --home {home.resolve()}"
+by_hand = f"""# mine
+[Unit]
+Description=BoulderMesh: work for https://boulders.example.com
+After=my-disk.mount
+
+[Service]
+ExecStart={start} --nice 5 "--docker-arg=--label=a b" --docker-arg=--memory=64g --cpus 6
+Environment=DOCKER_HOST=unix:///old.sock HTTPS_PROXY=http://proxy:3128
+Environment=PATH=/usr/bin:/bin
+Restart=always
+RestartSec=300
+"""
+service.write_text(by_hand)
+assert update("y") == ([], "") and service.read_text() == by_hand, "nothing given: nothing asked, and what it has stays"
+assert worker.load_conf(home).get("service") == "bouldermesh-worker", "one set up by a script that forgot it, as its start failed"
+assert update("y", nice=5, docker_arg=["--label=a b", "--memory=64g"]) == ([], "") and service.read_text() == by_hand, "as it is there"
+os.environ.update({"DOCKER_HOST": "tcp://pat:secret@box", "BOULDERMESH_NEED_RAM_GB": "8"})
+try:
+    given = {"nice": 10, "need_gb": 20.0, "docker_arg": ["--memory=32g"], "no_auto_update": True}
+    ran, said = update(None, **given)
+    assert ran == [] and service.read_text() == by_hand and "at a terminal" in said and "--nice 10 (now --nice 5)" in said, said
+    ran, said = update("n", **given)
+    assert ran == [] and service.read_text() == by_hand and "keeps its own" in said, said
+    ran, said = update("", **given)
+    assert ran == ["systemctl --user daemon-reload"], ran
+    assert "--docker-arg=--memory=32g (now --docker-arg=--label=a b --docker-arg=--memory=64g)" in said and "secret" not in said, said
+    assert "DOCKER_HOST (another value there now)" in said and "BOULDERMESH_NEED_RAM_GB (not there now)" in said, said
+    assert service.read_text() == by_hand.replace(f"{start} --nice 5 \"--docker-arg=--label=a b\" --docker-arg=--memory=64g --cpus 6",
+        f"{start} --cpus 6 --nice 10 --need-gb 20 --docker-arg=--memory=32g --no-auto-update\nEnvironment=BOULDERMESH_NEED_RAM_GB=8").replace(
+        "unix:///old.sock", "tcp://pat:secret@box"), service.read_text()
+    assert update("y", **given) == ([], ""), "and then it has them"
+finally:
+    del os.environ["DOCKER_HOST"], os.environ["BOULDERMESH_NEED_RAM_GB"]
+# as this script wrote it (scripts 17 to 64 too): read back as it was meant, whatever was quoted
+service.write_text(worker.service_unit("https://boulders.example.com", ["/usr/bin/python3", str(copy.resolve()), "--docker-arg=-e=A=50% $x \"y\" \\z"],
+                                       {"DOCKER_X": "50% $x\n\"y\"", "PATH": "/bin"}))
+os.environ["DOCKER_X"] = "50% $x\n\"y\""
+try:
+    assert update("y", docker_arg=["-e=A=50% $x \"y\" \\z"]) == ([], "")
+finally:
+    del os.environ["DOCKER_X"]
+# one it can't follow is left as it is, and that's said, if there was anything to change: one run some other way or from
+# another settings folder, one carried on over lines, and one whose drop-in (systemctl --user edit) has the last word
+for text in (by_hand.replace(str(copy.resolve()), "/opt/worker.py"), by_hand.replace("--cpus 6", "\\\n  --cpus 6"),
+             by_hand.replace("[Service]", "[Service]\nExecStart="), by_hand.replace("--cpus 6", '"--cpus 6')):
+    service.write_text(text)
+    ran, said = update("y", nice=8)
+    assert ran == [] and service.read_text() == text and "left as it is" in said and "--nice 8" in said and "[Y/n]" not in said, (text, said)
+    assert update("y") == ([], ""), text
+service.write_text(by_hand)
+drop_in = units / "bouldermesh-worker.service.d" / "override.conf"
+drop_in.parent.mkdir()
+drop_in.write_text("[Service]\nEnvironment=HTTPS_PROXY=http://other:3128\n")
+assert "--nice 8" in update("n", nice=8)[1] and "[Y/n]" in update("n", nice=8)[1], "a drop-in that sets something else"
+drop_in.write_text("[Service]\nExecStart=\nExecStart=/usr/bin/python3 /opt/worker.py\n")
+assert "left as it is" in update("y", nice=8)[1] and service.read_text() == by_hand
+shutil.rmtree(scratch)
+print("changing its settings OK")
+
+# --- the same through --check itself, with stand-ins for systemctl, loginctl, docker and the server
+scratch = pathlib.Path(tempfile.mkdtemp())
+(scratch / "bin").mkdir()
+for name, script in {"systemctl": 'case "$*" in *is-enabled*) [ "$2" = is-enabled ] && echo enabled || echo not-found;; esac',
+                     "loginctl": "echo yes", "docker": "echo '{}'"}.items():
+    (scratch / "bin" / name).write_text(f'#!/bin/sh\necho "{name} $*" >> {scratch}/ran\n{script}\n')
+    (scratch / "bin" / name).chmod(0o755)
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"name": "box", "status": "approved"}')
+
+    def log_message(self, *a):
+        pass
+
+
+site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+threading.Thread(target=site.serve_forever, daemon=True).start()
+service = scratch / ".config" / "systemd" / "user" / "bouldermesh-worker.service"
+service.parent.mkdir(parents=True)
+copy = scratch.resolve() / ".bouldermesh-worker" / "bouldermesh_worker.py"
+service.write_text(worker.service_unit("http://127.0.0.1", ["/usr/bin/python3", str(copy), "--need-gb", "0"], {"PATH": "/usr/bin:/bin"}))
+master, terminal = pty.openpty()
+os.write(master, b"y\n")
+r = subprocess.run([sys.executable, str(ROOT / "worker" / "bouldermesh_worker.py"), "--server", f"http://127.0.0.1:{site.server_port}", "--token", "bmw_x",
+                    "--gpu", "none", "--need-gb", "0", "--check", "--nice", "8"], stdin=terminal, capture_output=True, text=True, timeout=60,
+                   env={"HOME": str(scratch), "PATH": f"{scratch / 'bin'}:/usr/bin:/bin"})
+os.close(master), os.close(terminal)
+site.shutdown()
+assert r.returncode == 0 and "--nice 8 (not there now)" in r.stdout and "systemctl --user restart bouldermesh-worker" in r.stdout, r.stdout + r.stderr
+assert f"ExecStart=/usr/bin/python3 {copy} --need-gb 0 --nice 8" in service.read_text().splitlines(), service.read_text()
+assert (scratch / "ran").read_text().splitlines()[-1] == "systemctl --user daemon-reload", (scratch / "ran").read_text()
+print("--check with it set up OK")
+
+# --- a run by hand is refused while the service runs, or waits to start again, as the same token twice
+home = scratch / ".bouldermesh-worker"
+
+
+def by_hand_says(state: str, platform: str = "linux") -> str:
+    """What a run by hand stops with, where the service is in this state: "on it goes" if it isn't refused."""
+    real = worker.quiet, worker.agent_props, worker.machine_state, worker.docker_problem, sys.argv, sys.platform
+    worker.quiet = lambda cmd: subprocess.CompletedProcess(cmd, 0 if state == "active" else 3, state + "\n", "")   # systemctl is-active's
+    worker.agent_props, worker.machine_state, worker.docker_problem = lambda: {"ActiveState": state}, dict, lambda st, gpu: "on it goes"
+    sys.argv, sys.platform = ["bouldermesh_worker.py", "--home", str(home)], platform
+    try:
+        worker.main()
+    except SystemExit as e:
+        return str(e)
+    finally:
+        worker.quiet, worker.agent_props, worker.machine_state, worker.docker_problem, sys.argv, sys.platform = real
+
+
+assert worker.load_conf(home).get("service") == "bouldermesh-worker", "as --check above left it"
+os.environ.pop("INVOCATION_ID", None)       # not as a service
+for platform in ("linux", "darwin"):
+    assert "It's running already" in by_hand_says("active", platform)
+    assert "waiting to start again" in by_hand_says("activating", platform), "auto-restart: it'd start within a minute, with the same token"
+    assert "still stopping" in by_hand_says("deactivating", platform)
+    for state in ("inactive", "failed", "unknown", ""):
+        assert by_hand_says(state, platform).startswith("on it goes"), state
+shutil.rmtree(scratch)
+print("a run by hand OK")
 
 # --- on a Mac: a launchd agent of the user's own, offered unless loaded already
 mac = {**linux, "systemd": False, "user_unit": "", "system_unit": "", "linger": False, "launchd": True, "agent": False}
@@ -254,6 +402,10 @@ again = printed.replace("state = running", "state = not running").replace("runs 
 assert worker.agent_props(again) == {"ActiveState": "inactive", "SubState": "not", "NRestarts": "2"}
 assert not worker.service_running(wait=0, look=lambda: worker.agent_props(again)), "ended, and waiting to try again"
 assert not worker.service_running(wait=0, look=lambda: worker.agent_props(printed.replace("runs = 1", "runs = 2")))
+for waits in (again + "\tlast exit code = 1\n", again.replace("not running", "spawn scheduled")):
+    assert worker.agent_props(waits)["ActiveState"] == "activating", "a run by hand is refused: it starts again within a minute"
+for stays in (again + "\tlast exit code = 0\n", again + "\tlast exit code = (never exited)\n", printed + "\tlast exit code = 1\n"):
+    assert worker.agent_props(stays)["ActiveState"] == ("active" if stays.startswith(printed) else "inactive"), stays
 print("Mac offer OK")
 
 import plistlib     # noqa: E402
@@ -293,8 +445,24 @@ try:
     ok, said = install_mac("y", ran, loaded=True)       # changed (no --nice now): unloaded, then loaded again
     assert ok and ran[0].startswith("launchctl bootout gui/") and ran[-1].startswith("launchctl bootstrap"), ran
     ran.clear()
+    (home / "config.json").unlink()
     ok, said = install_mac("y", ran, fail="launchctl bootstrap")
     assert not ok and "exit status 1" in said
+    assert worker.load_conf(home).get("service") == "bouldermesh-worker", "its file is there, so it's loaded at the next login"
+    # set up already: changed as a systemd service's file is, and loaded again, as only that has launchd read the file
+    path, loaded = agents / "org.bouldermesh.worker.plist", {**mac, "agent": True}
+    mine = {**plistlib.loads(path.read_bytes()), "Nice": 5}
+    mine["EnvironmentVariables"]["HTTPS_PROXY"] = "http://proxy:3128"
+    path.write_bytes(plistlib.dumps(mine))
+    assert update("y", loaded, agents) == ([], "") and plistlib.loads(path.read_bytes()) == mine
+    os.environ["DOCKER_HOST"] = "unix:///colima.sock"
+    ran, said = update("y", loaded, agents, nice=8)
+    del os.environ["DOCKER_HOST"]
+    assert "--nice 8 (not there now)" in said and "goes back to the server" in said and [r.split()[1] for r in ran] == ["bootout", "bootstrap"], (ran, said)
+    assert plistlib.loads(path.read_bytes()) == {**mine, "ProgramArguments": [*mine["ProgramArguments"], "--nice", "8"],
+                                                 "EnvironmentVariables": {**mine["EnvironmentVariables"], "DOCKER_HOST": "unix:///colima.sock"}}
+    path.write_text("not a plist")
+    assert "left as it is" in update("y", loaded, agents, nice=8)[1] and path.read_text() == "not a plist"
     pathlib.Path(worker.AGENT_LOG).write_text("one\ncan't use Docker: Cannot connect to the Docker daemon\n")
     ok, said = install_mac("y", [], up=False)
     assert not ok and "Cannot connect to the Docker daemon" in said and "tries again every minute" in said, said
