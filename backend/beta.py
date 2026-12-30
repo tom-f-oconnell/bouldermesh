@@ -34,12 +34,16 @@ found; what the site shows is told again from every video of the climb together 
                  again keeps them
   beta_poses.json per video, each frame's climber: {t, kp, sc, ref, H}, all their keypoints and scores,
                  the placed frame it matched and the homography into it, which scale.py measures them by
+  beta_<tag>.seen.json.gz everyone seen in each of a video's frames, not only the climber chosen (seen_record()), so
+                 that who climbed, where their hands and feet held and all that follows can be told again by other
+                 code without the video (judge_again()): some 200 bytes a person a frame, since Dec 30, 2026
 
 Positions are in the mesh's own coordinates, as are its cameras in cameras.json.
 """
 from __future__ import annotations
 
 import functools
+import gzip
 import hashlib
 import re
 import importlib.util
@@ -56,6 +60,8 @@ import holdtypes
 
 Log = Callable[[str], None]
 FILE, HOLDS_FILE, POSES_FILE = "beta.json", "holds.json", "beta_poses.json"
+SEEN_FILE = "beta_{tag}.seen.json.gz"
+SEEN_VERSION = 1        # how seen_record() is laid out
 ROLES = ("start", "hand", "finish", "foot")     # the order the Tension Board app cycles a hold through
 COLORS = {"start": (60, 210, 25), "hand": (255, 107, 47), "finish": (42, 42, 255), "foot": (245, 61, 255)}   # BGR
 FPS = 2.0               # frames a second looked at
@@ -146,7 +152,8 @@ CENTRE = (5, 6, 11, 12)
 SPIKE = 0.1             # a centre point this share of the rock's size from the median of those within SPIKE_SECONDS is dropped
 SPIKE_SECONDS = 1.0
 GAP_SECONDS = 1.0       # a centre track breaks where no point is this long, or where it jumps SPIKE of the rock's size,
-LEAST_RUN = 3           # and pieces of it with fewer points than this are dropped, as glitches (a cut, a bad match)
+LEAST_RUN = 3           # and pieces of it with fewer points than this are dropped, as glitches (a cut, a bad match); a hand's
+                        # or foot's of two, as long as a hold takes, are kept apart, for its holds alone (short_pieces())
 # Someone in front of the rock (a belayer, people watching from the ground) has their hands and feet's rays meet the
 # rock behind them, metres further than they are: Johnny can't lead's belayer's hands on the cave's back wall, picked
 # as the climber for 27 s of a lead (Dec 5, 2026). How far someone is, their bones' lengths in the frame say (BONES:
@@ -762,9 +769,10 @@ def hold_radius(size: float, metres_per_unit: float | None) -> float:
 
 
 def regroup(mesh_dir: Path, metres_per_unit: float | None) -> int:
-    """Each video's holds grouped again from the contacts of its limbs' tracks (contacts(), holds(), settled()), where
-    they were grouped under another HOLDS_VERSION or radius (hold_radius()): nothing is looked at again. Returns how
-    many videos were changed."""
+    """Each video's holds grouped again from the contacts of its limbs' tracks and their short pieces (contacts(),
+    holds(), settled()), where they were grouped under another HOLDS_VERSION or radius (hold_radius()): nothing is
+    looked at again. One found before its short pieces were kept is given them first (lost_pieces()). Returns how many
+    videos were changed."""
     import numpy as np
     record = load(mesh_dir)
     if not record or record.get("status") == "running":
@@ -772,7 +780,7 @@ def regroup(mesh_dir: Path, metres_per_unit: float | None) -> int:
     todo = [v for v in record.get("videos") or [] if v.get("tracks") and v.get("centre") is not None]
     if not todo:
         return 0
-    V, _, origin = geometry_or_copy(mesh_dir)
+    V, F, origin = geometry_or_copy(mesh_dir)
     size, ground = size_of(mesh_dir, V, origin), float(np.percentile(V[:, 1], 2))
     radius = hold_radius(size, metres_per_unit)
     grouped = [HOLDS_VERSION, round(radius, 6), round(still_of(size, metres_per_unit), 6), codestamp.of("grouped")]
@@ -784,13 +792,21 @@ def regroup(mesh_dir: Path, metres_per_unit: float | None) -> int:
         kept = json.loads((mesh_dir / POSES_FILE).read_text())
     except (OSError, ValueError):
         kept = {}
+    without, short = [v for v in todo if "short" not in v], {}
+    if without:
+        try:
+            cams = {c["name"]: c for c in json.loads((mesh_dir / "cameras.json").read_text())}
+        except (OSError, ValueError):
+            cams = {}
+        short = lost_pieces(V, F, size, without, kept, cams, metres_per_unit)
+    del V, F
     made = {}
     for v in todo:
         found = {}
         poses = {round(p["t"], 2): p for p in kept.get(v["url"]) or []}
         for limb, pieces_ in v["tracks"].items():
             track = []
-            for piece in pieces_:
+            for piece in sorted(pieces_ + (v.get("short") or short.get(v["url"]) or {}).get(limb, [])):
                 track += [(q[0], q[1:4]) for q in piece] + [(piece[-1][0], None)]
             found[limb] = contacts(off_body(track, poses, limb), still_of(size, metres_per_unit), min_frames)
         made[v["url"]] = settled(holds(found, radius, ground, GROUND * size), v["centre"])
@@ -801,6 +817,8 @@ def regroup(mesh_dir: Path, metres_per_unit: float | None) -> int:
     for v in now.get("videos") or []:
         if v.get("url") in made and v.get("grouped") != grouped:
             v["holds"], v["grouped"] = made[v["url"]], grouped
+            if v["url"] in short:
+                v["short"] = short[v["url"]]
             n += 1
     if n:
         save(mesh_dir, now)
@@ -1040,6 +1058,90 @@ def in_pieces(track: list, size: float) -> list[list[list[float]]]:
     """A track ([[t, x, y, z]], in time order) as it's kept and drawn: spikes taken out (despike()), in pieces
     (pieces()), for a rock of this size."""
     return pieces(despike(track, SPIKE * size), SPIKE * size)
+
+
+def short_pieces(track: list, size: float) -> list[list[list[float]]]:
+    """A hand's or foot's track's pieces that in_pieces() drops, but long enough to be on a hold (two points). Of what
+    regroup() found with them in 58 meshes' 323 videos (Dec 30, 2026: 3% more contacts), 51% were within 15 cm of a
+    hold another video's climber used, and 40% of the others as short."""
+    return [p for p in pieces(despike(track, SPIKE * size), SPIKE * size, least=2) if len(p) < LEAST_RUN]
+
+
+MESH_BYTES = 600        # of memory for each of a mesh's faces, to cast rays at it (Mesh and a View, measured)
+CAST_FACES = 250_000    # lost_pieces() casts at this many of them at a time
+
+
+def lost_pieces(V, F, size: float, entries: list[dict], poses: dict[str, list[dict]], cams: dict[str, dict],
+                metres_per_unit: float | None = None) -> dict[str, dict[str, list]]:
+    """The short_pieces() of videos whose beta was found before they were kept (Dec 30, 2026), from the climber's kept
+    poses: the points missing from their tracks cast onto the mesh again, those behind a hand or foot left out as
+    behind() does, by the climber's own points alone. Over those 323 videos, 99.7% of the points kept came out in the
+    same pieces, 0.006% of the rock's size from where they were at the median.
+
+    Args:
+        V, F, size: the mesh's vertices and triangles, and how big its rock is.
+        entries: beta.json's videos, with their tracks in pieces.
+        poses: POSES_FILE's, by url; cams: cameras.json's entries, by name.
+
+    Returns:
+        By url, each limb's: {} for a video whose poses weren't kept.
+    """
+    import numpy as np
+    gap = GAP_SECONDS + .01
+    had = {v["url"]: {limb: [p for piece in tr for p in piece] for limb, tr in v["tracks"].items()} for v in entries}
+    cast: dict[str, list] = {}      # by placed frame, so that only one's View is held at a time
+    far: dict[str, list] = {u: [] for u in had}     # each point's (limb, t or None for one kept, how far over how far they are)
+    for v in entries:
+        url, at = v["url"], {(limb, p[0]): p[1:] for limb, ps in had[v["url"]].items() for p in ps}
+        lost: dict[str, list] = {limb: [] for limb in LIMBS}
+        for f in poses.get(url) or []:
+            cam, H = cams.get(f.get("ref")), f.get("H")
+            L = (cam or {}).get("lens") or {}
+            if not cam or not H or not L.get("width"):
+                continue
+            kp, sc, H, t = np.asarray(f["kp"], float), np.asarray(f["sc"], float), np.asarray(H, float).reshape(3, 3), round(float(f["t"]), 2)
+            px = bone_scale(kp, sc)
+            near = px * float(np.sqrt(abs(np.linalg.det(H[:2, :2])))) / lens(cam, (L["width"], L["height"]))[0] if px else None
+            for limb, uv in limb_points(kp, sc).items():
+                X = at.get((limb, t))
+                if X is not None and near:
+                    far[url].append(depth(cam, X) * near)
+                elif X is None and uv is not None:
+                    q = H @ np.array([*uv, 1.0])
+                    if abs(q[2]) > 1e-12:
+                        lost[limb].append((t, f["ref"], (float(q[0] / q[2]), float(q[1] / q[2])), near))
+        for limb, ps in lost.items():       # one with no other near in time can't be in a piece of two of them
+            for i, (t, ref, uv, near) in enumerate(ps):
+                if i and t - ps[i - 1][0] <= gap or i + 1 < len(ps) and ps[i + 1][0] - t <= gap:
+                    cast.setdefault(ref, []).append((url, limb, t, uv, near))
+    met: dict[tuple, tuple] = {}        # each ray's (depth, point), by placed frame and its place among its rays
+    V = np.asarray(V, float)
+    for lo in range(0, len(F) if cast else 0, CAST_FACES):
+        part = Mesh(V, F[lo:lo + CAST_FACES])
+        for ref, rays in cast.items():
+            L = cams[ref]["lens"]
+            view = part.view(cams[ref], (L["width"], L["height"]))
+            for i, (_, _, _, uv, _) in enumerate(rays):
+                X, z = view.hit(uv)
+                if X is not None and ((ref, i) not in met or z < met[ref, i][0]):
+                    met[ref, i] = (z, X)
+    found: dict[str, list] = {u: [] for u in had}
+    for (ref, i), (z, X) in met.items():
+        url, limb, t, _, near = cast[ref][i]
+        q = float(z) * near if near else None
+        found[url].append((limb, [t, *(round(float(x), 5) for x in X)], q))
+        if q is not None:
+            far[url].append(q)
+    out = {}
+    for url, got in found.items():
+        ref = float(np.percentile(far[url], BEHIND_AT)) if len(far[url]) >= BEHIND_LEAST else None
+        out[url] = {}
+        for limb in LIMBS:
+            new = [p for one, p, q in got if one == limb and not (q and (ref and q > BEHIND * ref or metres_per_unit and q * metres_per_unit > BEHIND_M))]
+            kept = {p[0] for p in had[url].get(limb, [])}
+            if new and (short := [r for r in short_pieces(sorted(had[url].get(limb, []) + new), size) if not kept & {p[0] for p in r}]):
+                out[url][limb] = short
+    return out
 
 
 def _flat(track: list) -> bool:
@@ -1596,39 +1698,16 @@ def dozes(t: float, on_rock: float | None) -> bool:
     return t >= LEAST_SECONDS and (on_rock is None or t - on_rock >= IDLE_SECONDS)
 
 
-def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, tracker, tmp: Path, log: Log,
-                  progress: Callable[..., None] = lambda s, frame=None: None, begin: float = 0.0, seconds: float | None = None,
-                  hands=None, metres_per_unit: float | None = None) -> dict:
-    """The holds a video's climber used on a mesh.
-
-    The video is looked through from begin for up to `seconds`. Its first LEAST_SECONDS are looked at frame by frame,
-    as is the rest while someone is placed on the rock (all of them in view: not a head talking in front of it). Once
-    nobody has been for IDLE_SECONDS it's dozed through
-    (dozes()): one frame every DOZE_SECONDS is looked at, first for whether it shows the rock at all (a match with a
-    placed frame, which is quick), then for people. With someone placed on the rock again it's looked at closely
-    from the frames passed over since the last one looked at, so that what a go began on isn't missed.
-
-    Args:
-        begin: where in the video to start looking, in seconds (begin_at()).
-        seconds: how much of it to look through at most (MAX_SECONDS if not given).
-        placed: the video's frames placed in the mesh: their cameras.json entries, by file name.
-        hands: the hand model (_hand_model()), for hands close up on the rock (touches); None: none looked for.
-        metres_per_unit: the mesh's size, if it's known (behind()).
-        photos: where those frames are.
-        progress: told how far it is, as text, and with frame: (frames done, of how many).
+def look_through(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, tracker, tmp: Path, log: Log,
+                 progress: Callable[..., None], begin: float, seconds: float | None, hands) -> dict:
+    """analyse_video()'s look at a video's frames, which takes the video and the models; what follows from it is
+    judge()'s. Its arguments are analyse_video()'s.
 
     Returns:
-        {frames, posed, dozed, seconds, left, with_climber, placed_frames, approximate_lens, holds, tracks, centre,
-        reference, who, people, climbers, poses, touches, touched}: frames is how many were gone through (looked at or dozed past, FPS
-        a second from begin), posed how many of them the pose model looked at, dozed the stretches dozed through
-        ([[from, to]], seconds into the video), seconds how much could be looked through, left {at, why} if the video
-        goes on past that; tracks are each limb's [t, x, y, z] on the mesh, in pieces (in_pieces()), centre the
-        climber's (centre_track()), reference the placed frame most matched, people how many were followed through
-        it and climbers how many of them climbed (climbing()), who WHO_VERSION, poses the climber in each frame
-        they're found in: {t, kp, sc, ref, H, who}, ref and H None where it matched no placed frame, who the person
-        they are of those followed (follow()); touches where a hand close up stayed on the rock ([{t0, t1, p}],
-        contacts()), whoever's it was, closeups the shots of them (closeups()), and touched TOUCH_VERSION (without
-        hands: none of those).
+        {times: when each frame gone through was, everyone: the people in each (people(), with where their hands and
+        feet met the mesh), sizes: the placed frames', views: their View()s made, touching, close_at, looked: by frame
+        time, where a hand close up met the rock, the hulls of the hands close up, and what closeups() goes by, shown:
+        the frames with a hand close up, for seen_record(), posed, dozed, seconds, left: as analyse_video() says}.
     """
     import cv2
     import numpy as np
@@ -1641,7 +1720,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     matcher = Matcher({n: photos / n for n in placed})
     sizes = {n: v[2] for n, v in matcher.refs.items()}
     tracker.reset()
-    used, views = {}, {}
+    views = {}
     everyone: list[list[dict]] = []     # each frame gone through's people, with where each one's hands and feet met the mesh
     times: list[float] = []
     on_rock, posed = None, 0            # when someone was last placed on the rock; frames the pose model looked at
@@ -1651,6 +1730,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     touching: dict[float, list] = {}    # where a hand close up met the rock, by frame time
     close_at: dict[float, list] = {}    # the hulls of the hands close up, by frame time
     looked: dict[float, tuple] = {}     # each frame looked at, for closeups()
+    shown: list[list] = []              # each frame with a hand close up, as seen_record() keeps it
 
     def look(t: float, path: Path) -> list[dict]:
         """A frame's people, each with where their hands and feet met the mesh."""
@@ -1671,6 +1751,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
         if close:       # a hand showing a hold: what it touches is placed, whoever's it is, and it's looked at closely
             close_at[t] = [c["hull"] for c in close]
             name, H = matcher.match(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY))
+            shown.append([round(t, 3), name, _flat_H(H), [[[None if uv is None else [round(x, 1) for x in uv] for uv in c["tips"]], c["box"]] for c in close]])
             if name is not None:
                 if name not in views:
                     views[name] = mesh.view(placed[name], sizes[name])
@@ -1740,6 +1821,26 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     if video.parent == tmp:
         video.unlink()
     shutil.rmtree(tmp, ignore_errors=True)
+    return {"times": times, "everyone": everyone, "sizes": sizes, "views": views, "touching": touching, "close_at": close_at, "looked": looked,
+            "shown": shown, "posed": posed, "dozed": dozed, "seconds": seconds, "left": left}
+
+
+def judge(url: str, times: list[float], everyone: list[list[dict]], mesh: Mesh, placed: dict[str, dict], sizes: dict[str, tuple[int, int]],
+          views: dict, metres_per_unit: float | None, log: Log) -> dict:
+    """Of everyone seen in a video, who its climber is and which holds they used: all of analyse_video()'s that takes
+    neither the video nor a model, so that it can be done again from what was seen (judge_again()).
+
+    Args:
+        times: when each frame gone through was.
+        everyone: the people in each, as look_through() or from_seen() gives them (changed in place).
+        placed, sizes: the video's frames placed in the mesh, their cameras.json entries and sizes, by name.
+        views: Mesh.view()s of them already made, by name; those made here are added.
+
+    Returns:
+        analyse_video()'s, but for what it says of the look and of hands close up.
+    """
+    import numpy as np
+    used = {}
     min_frames = max(2, int(round(HOLD_SECONDS * FPS)))
     # who the climber is: of everyone followed through it, whoever's hands went furthest over feet that left the ground
     follow(everyone)
@@ -1769,25 +1870,198 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
                       "H": None if one["H"] is None else [round(float(x), 7) for x in np.asarray(one["H"]).ravel()],
                       "who": one["who"]})
     climbers = sorted(who for who, far in score.items() if far > 0)
-    log(f"beta: {url}: {len(times)} frames gone through, {posed} looked at, {sum(b - a for a, b in dozed):.0f} s dozed through; "
-        f"{len(by_who)} people followed, {len(climbers)} of them climbing")
+    log(f"beta: {url}: {len(by_who)} people followed, {len(climbers)} of them climbing")
     by_t = {p["t"]: p for p in poses}
     found = {limb: contacts(off_body(tr, by_t, limb), still_of(mesh.size, metres_per_unit), min_frames) for limb, tr in tracks.items()}
     centre = centre_track(mesh, placed, sizes, poses, views)
     result = settled(holds(found, HOLD_RADIUS * mesh.size, mesh.ground, GROUND * mesh.size), centre)
     reference = max(used, key=used.get) if used else None
+    # each limb's points as they're kept
+    rows = {limb: [[round(t, 2), *(round(float(x), 5) for x in p)] for t, p in tr if p is not None] for limb, tr in tracks.items()}
+    return {"with_climber": seen, "placed_frames": sum(used.values()), "approximate_lens": any(lens(placed[n], sizes[n])[4] for n in used),
+            "reference": reference, "holds": result, "tracks": {limb: in_pieces(tr, mesh.size) for limb, tr in rows.items()},
+            "short": {limb: short for limb, tr in rows.items() if (short := short_pieces(tr, mesh.size))},
+            "centre": centre, "goes": GOES_VERSION, "who": WHO_VERSION, "behind": BEHIND_VERSION, "people": len(by_who), "climbers": len(climbers), "poses": poses,
+            "code": codestamp.of("found")}
+
+
+def _flat_H(H) -> list[float] | None:
+    import numpy as np
+    return None if H is None else [round(float(x), 7) for x in np.asarray(H).ravel()]
+
+
+def seen_record(look: dict) -> dict:
+    """What a video's frames showed (look_through()'s), before anyone was chosen, to be kept (SEEN_FILE).
+
+    Returns:
+        {version, frames: [[t, ref, H, people]] of every frame gone through, H and ref the placed frame it matched and
+        the homography into it, or None, and people each [their keypoints, as x, y, x, y..., those's scores, and {limb:
+        [x, y, z, far]} where their hands and feet met the mesh, far as behind() reads it or None]; close: [[t, ref, H,
+        hands]] of those with a hand close up (matched by themselves), each hand [its fingertips, its box], as
+        close_hands() gives them}.
+    """
+    frames = []
+    for t, here in zip(look["times"], look["everyone"]):
+        first = here[0] if here else {}
+        frames.append([round(t, 3), first.get("ref"), _flat_H(first.get("H")),
+                       [[[round(float(x), 1) for xy in one["kp"] for x in xy], [round(float(x), 3) for x in one["sc"]],
+                         {limb: [*(round(float(x), 5) for x in X), round(one["far"][limb], 4) if limb in one["far"] else None]
+                          for limb, X in one["points"].items() if X is not None}] for one in here]])
+    return {"version": SEEN_VERSION, "frames": frames, "close": look["shown"]}
+
+
+def from_seen(record: dict) -> tuple[list[float], list[list[dict]]]:
+    """A video's frames' times and people as look_through() gave them, from what was kept of them (seen_record())."""
+    import numpy as np
+    times, everyone = [], []
+    for t, ref, H, here in record["frames"]:
+        times.append(t)
+        everyone.append([])
+        for flat, sc, at in here:
+            for one in people(np.asarray(flat, float).reshape(1, -1, 2), np.asarray(sc, float)[None]):
+                on = limb_points(one["kp"], one["sc"])
+                one.update(t=t, ref=ref, H=None if H is None else np.asarray(H, float).reshape(3, 3),
+                           points={limb: np.asarray(at[limb][:3], float) if limb in at else None for limb in LIMBS},
+                           far={limb: x[3] for limb, x in at.items() if x[3] is not None},
+                           feet=any(on[limb] is not None for limb, (kind, _, _) in LIMBS.items() if kind == "foot"))
+                everyone[-1].append(one)
+    return times, everyone
+
+
+def load_seen(mesh_dir: Path, tag: str) -> dict | None:
+    """What was seen in a video of a mesh (seen_record()), or None if it wasn't kept or can't be read. Its entry in
+    beta.json says the fingerprint of the code that looked (looked: codestamp's "looked")."""
+    try:
+        got = json.loads(gzip.decompress((mesh_dir / SEEN_FILE.format(tag=tag)).read_bytes()))
+    except (OSError, ValueError, EOFError):
+        return None
+    return got if got.get("version") == SEEN_VERSION else None
+
+
+def save_seen(mesh_dir: Path, tag: str, record: dict) -> None:
+    path = mesh_dir / SEEN_FILE.format(tag=tag)
+    part = path.with_name(path.name + ".part")
+    part.write_bytes(gzip.compress(json.dumps(record, separators=(",", ":")).encode(), 6))
+    part.replace(path)
+
+
+def judge_due(record: dict | None) -> list[str]:
+    """The videos (their tags) whose beta was found by older code, but looked at as now's would (codestamp's "looked"):
+    judge_again() tells theirs again, with no need for the videos."""
+    if not record or record.get("status") == "running":
+        return []
+    return [v["tag"] for v in record.get("videos") or [] if v.get("status") in ("done", "no holds found") and v.get("looked")
+            and codestamp.current("looked", v["looked"]) and not codestamp.current("found", v.get("code"))]
+
+
+def judge_again(mesh_dir: Path, tags: list[str] | None = None, log: Log = lambda s: None) -> int:
+    """A mesh's videos' beta told again, as judge() tells it now, from what was seen in them (SEEN_FILE): neither the
+    videos nor a model is needed, for a change to who the climber is, or to what's a contact, a hold or a go. What the
+    look itself said (hands close up, how far it went) stays, as does the picture drawn of it. Their holds are to be
+    grouped by the mesh's size after (regroup()). A video it can't be done for, as what was seen in it can't be read or
+    its mesh is too big for here ever to, is no longer said to be so kept (looked): it's looked at again instead.
+
+    Args:
+        tags: which videos: judge_due()'s if not given.
+
+    Returns:
+        How many were.
+
+    Raises:
+        MemoryError: there's no room for it now.
+    """
+    import meshclean
+    record = load(mesh_dir)
+    tags = judge_due(record) if tags is None else tags
+    if not record or record.get("status") == "running" or not tags:
+        return 0
+    V, F, origin = geometry_or_copy(mesh_dir)
+    need = len(F) * MESH_BYTES
+    never = meshclean.READ_MOST is not None and need > meshclean.READ_MOST
+    if not never and (why := meshclean.room(need, len(F))):
+        raise MemoryError(f"no room to tell its beta again: {why}")
+    made: dict[str, dict | None] = {v["url"]: None for v in record["videos"] if v.get("tag") in tags}
+    if not never:
+        mesh, found = Mesh(V, F), videos(mesh_dir)
+        mesh.size = size_of(mesh_dir, V, origin)
+        try:
+            mpu = json.loads((mesh_dir / "scale.json").read_text()).get("metres_per_unit")
+        except (OSError, ValueError):
+            mpu = None
+        for v in record["videos"]:
+            seen, placed = load_seen(mesh_dir, v["tag"]) if v["url"] in made else None, (found.get(v.get("url")) or {}).get("frames") or {}
+            sizes = {n: (c["lens"]["width"], c["lens"]["height"]) for n, c in placed.items() if (c.get("lens") or {}).get("width") and c["lens"].get("height")}
+            if seen and {f[1] for f in seen["frames"]} <= {None, *sizes}:
+                made[v["url"]] = judge(v["url"], *from_seen(seen), mesh, placed, sizes, {}, mpu, log)
+    now = load(mesh_dir)    # as it is now: a search may have started meanwhile
+    if not now or now.get("status") == "running":
+        return 0
+    try:
+        poses = json.loads((mesh_dir / POSES_FILE).read_text())
+    except (OSError, ValueError):
+        poses = {}
+    n = 0
+    for v in now.get("videos") or []:
+        if v.get("url") not in made:
+            continue
+        if got := made[v["url"]]:
+            poses[v["url"]] = got.pop("poses")
+            v.pop("grouped", None)
+            v.update(got, status="done" if got["holds"] else "no holds found")
+            n += 1
+        else:
+            v.pop("looked", None)
+    if n:
+        (mesh_dir / POSES_FILE).write_text(json.dumps(poses))
+    save(mesh_dir, now)
+    return n
+
+
+def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, tracker, tmp: Path, log: Log,
+                  progress: Callable[..., None] = lambda s, frame=None: None, begin: float = 0.0, seconds: float | None = None,
+                  hands=None, metres_per_unit: float | None = None) -> dict:
+    """The holds a video's climber used on a mesh.
+
+    The video is looked through from begin for up to `seconds`. Its first LEAST_SECONDS are looked at frame by frame,
+    as is the rest while someone is placed on the rock (all of them in view: not a head talking in front of it). Once
+    nobody has been for IDLE_SECONDS it's dozed through
+    (dozes()): one frame every DOZE_SECONDS is looked at, first for whether it shows the rock at all (a match with a
+    placed frame, which is quick), then for people. With someone placed on the rock again it's looked at closely
+    from the frames passed over since the last one looked at, so that what a go began on isn't missed.
+
+    Args:
+        begin: where in the video to start looking, in seconds (begin_at()).
+        seconds: how much of it to look through at most (MAX_SECONDS if not given).
+        placed: the video's frames placed in the mesh: their cameras.json entries, by file name.
+        hands: the hand model (_hand_model()), for hands close up on the rock (touches); None: none looked for.
+        metres_per_unit: the mesh's size, if it's known (behind()).
+        photos: where those frames are.
+        progress: told how far it is, as text, and with frame: (frames done, of how many).
+
+    Returns:
+        {frames, posed, dozed, seconds, left, with_climber, placed_frames, approximate_lens, holds, tracks, centre,
+        reference, who, people, climbers, poses, touches, touched}: frames is how many were gone through (looked at or dozed past, FPS
+        a second from begin), posed how many of them the pose model looked at, dozed the stretches dozed through
+        ([[from, to]], seconds into the video), seconds how much could be looked through, left {at, why} if the video
+        goes on past that; tracks are each limb's [t, x, y, z] on the mesh, in pieces (in_pieces()), centre the
+        climber's (centre_track()), reference the placed frame most matched, people how many were followed through
+        it and climbers how many of them climbed (climbing()), who WHO_VERSION, poses the climber in each frame
+        they're found in: {t, kp, sc, ref, H, who}, ref and H None where it matched no placed frame, who the person
+        they are of those followed (follow()); touches where a hand close up stayed on the rock ([{t0, t1, p}],
+        contacts()), whoever's it was, closeups the shots of them (closeups()), and touched TOUCH_VERSION (without
+        hands: none of those).
+    """
+    look = look_through(url, placed, photos, mesh, tracker, tmp, log, progress, begin, seconds, hands)
+    times, dozed = look["times"], look["dozed"]
+    log(f"beta: {url}: {len(times)} frames gone through, {look['posed']} looked at, {sum(b - a for a, b in dozed):.0f} s dozed through")
+    seen = seen_record(look)        # before judge(), which leaves points out
+    result = judge(url, times, look["everyone"], mesh, placed, look["sizes"], look["views"], metres_per_unit, log)
     touches = [{"t0": round(c["t0"], 2), "t1": round(c["t1"], 2), "p": [round(x, 5) for x in c["p"]]}
-               for c in contacts([(t, touching.get(t)) for t in times], STILL * mesh.size, min_frames)]
+               for c in contacts([(t, look["touching"].get(t)) for t in times], STILL * mesh.size, max(2, int(round(HOLD_SECONDS * FPS))))]
     if touches:
         log(f"beta: {url}: {len(touches)} touch{'' if len(touches) == 1 else 'es'} of a hand close up on the rock")
-    return {"frames": len(times), "posed": posed, "dozed": dozed, "seconds": seconds, "left": left, "with_climber": seen,
-            "placed_frames": sum(used.values()), "approximate_lens": any(lens(placed[n], sizes[n])[4] for n in used),
-            "reference": reference, "holds": result,
-            "tracks": {limb: in_pieces([[round(t, 2), *(round(float(x), 5) for x in p)] for t, p in tr if p is not None], mesh.size)
-                       for limb, tr in tracks.items()},
-            "centre": centre, "goes": GOES_VERSION, "who": WHO_VERSION, "behind": BEHIND_VERSION, "people": len(by_who), "climbers": len(climbers), "poses": poses,
-            "code": codestamp.of("found"),
-            **({"touches": touches, "closeups": closeups(close_at, touches, looked), "touched": TOUCH_VERSION} if hands is not None else {})}
+    return {"frames": len(times), "posed": look["posed"], "dozed": dozed, "seconds": look["seconds"], "left": look["left"], **result, "seen": seen,
+            **({"touches": touches, "closeups": closeups(look["close_at"], touches, look["looked"]), "touched": TOUCH_VERSION} if hands is not None else {})}
 
 
 def annotate(photo: Path, cam: dict, result: dict, out: Path) -> None:
@@ -2120,6 +2394,9 @@ def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], N
             entry["begin"] = begin_at((v.get("times") or {}).values(), seconds or MAX_SECONDS, video_seconds(here) if here else None)
             result = analyse_video(url, v["frames"], photos, mesh, tracker, mesh_dir / "beta_tmp", log, progress, begin=entry["begin"],
                                    seconds=seconds, hands=hands, metres_per_unit=mpu)
+            if seen := result.pop("seen", None):
+                save_seen(mesh_dir, v["tag"], seen)
+                entry["looked"] = codestamp.also("looked")
             poses[url] = result.pop("poses")
             (mesh_dir / POSES_FILE).write_text(json.dumps(poses))
             entry.update(result, status="done" if result["holds"] else "no holds found")

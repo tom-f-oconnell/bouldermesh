@@ -682,6 +682,47 @@ if cv2 is not None:
             assert not any(c["t0"] >= 461 for h in got["holds"] for c in h["contacts"]), "the talking head's hands aren't on holds: it's dozed through"
             assert eye.resets > 20, "it looks for people afresh each time it looks up from dozing"
             assert not list((pathlib.Path(td) / "tmp").glob("*")) and any("dozed through" in line for line in said)
+            # told again from what's kept of the look (as it comes back from its file): the same, all but the look's own
+            beta.save_seen(pathlib.Path(td), "aabbccdd", got["seen"])
+            seen = beta.load_seen(pathlib.Path(td), "aabbccdd")
+            again = beta.judge("yt/long", *beta.from_seen(seen), wall, {"ref.jpg": cam}, {"ref.jpg": (640, 480)}, {}, None, said.append)
+            assert set(got) - set(again) == {"frames", "posed", "dozed", "seconds", "left", "seen"}, set(got) - set(again)
+            assert {k: again[k] for k in again} == {k: got[k] for k in again}, [k for k in again if again[k] != got[k]]
+            assert len(seen["frames"]) == 1800 and (pathlib.Path(td) / "beta_aabbccdd.seen.json.gz").stat().st_size < 60_000
+            # and a mesh's video's whose code is older, where it was looked at as now's would (judge_due(), judge_again())
+            d, url = pathlib.Path(td) / "m", "https://www.youtube.com/watch?v=abcdefghijk"
+            d.mkdir()
+            pipeline.write_ply(d / "mesh.ply", V.tolist(), [(9, 9, 9)] * len(V), F.tolist())
+            import meshclean
+            videos, beta.videos = beta.videos, lambda mesh_dir: {url: {"tag": "aabbccdd", "frames": {"ref.jpg": cam}}}
+            one = {"url": url, "tag": "aabbccdd", "status": "done", "holds": [], "frames": 1800, "code": "older", "looked": codestamp.also("looked"),
+                   "grouped": ["so"], "touches": ["kept"]}
+            beta.save(d, {"status": "done", "videos": [one, {**one, "url": "yt/looked-before", "tag": "00000000", "looked": "older"}]})
+            beta.save_seen(d, "aabbccdd", got["seen"])
+            assert beta.judge_due(beta.load(d)) == ["aabbccdd"] and beta.judge_due({**beta.load(d), "status": "running"}) == []
+            assert beta.judge_again(d) == 1 and beta.judge_due(beta.load(d)) == [] and beta.judge_again(d) == 0
+            told, other = beta.load(d)["videos"]
+            assert told["holds"] == json.loads(json.dumps(got["holds"])) and told["code"] == codestamp.of("found") and "grouped" not in told and "poses" not in told
+            assert told["frames"] == 1800 and told["touches"] == ["kept"] and other["code"] == "older"
+            assert len(json.loads((d / beta.POSES_FILE).read_text())[url]) == len(got["poses"])
+            # what was seen can't be read, or the mesh is too big for here ever to: no longer said to be kept, so it's looked at again
+            for spoil in ("cut short", "too big"):
+                beta.save(d, {"status": "done", "videos": [one]})
+                most = meshclean.READ_MOST
+                if spoil == "cut short":
+                    (d / "beta_aabbccdd.seen.json.gz").write_bytes(b"cut short")
+                else:
+                    beta.save_seen(d, "aabbccdd", got["seen"])
+                    meshclean.READ_MOST = 1000
+                try:
+                    if spoil == "too big":
+                        read, beta.geometry_or_copy = beta.geometry_or_copy, lambda d: (V, F, None)
+                    assert beta.judge_again(d) == 0 and "looked" not in beta.load(d)["videos"][0] and beta.load(d)["videos"][0]["holds"] == [], spoil
+                finally:
+                    meshclean.READ_MOST = most
+                    if spoil == "too big":
+                        beta.geometry_or_copy = read
+            beta.videos = videos
             # told to look through 5 minutes, as before it could be told: the send isn't in them, and it says it stopped
             short = analyse_video("yt/long", {"ref.jpg": cam}, pathlib.Path(td), wall, FakeTracker(), pathlib.Path(td) / "tmp", said.append, seconds=300)
             assert (short["frames"], short["left"]["at"]) == (600, 300.0) and not any(c["t0"] > 300 for h in short["holds"] for c in h["contacts"])
@@ -711,6 +752,42 @@ with tempfile.TemporaryDirectory() as td:
     assert len(hs) == 2 and sorted(round(h["p"][0], 2) for h in hs) == [1.0, 1.3], hs
     assert beta.load(d)["videos"][0]["grouped"] == [beta.HOLDS_VERSION, 0.15, beta.STILL_M, codestamp.of("grouped")]
 print("holds grouped again by metres OK")
+
+# --- a hand on a hold for two frames alone (short_pieces()): too short for its track, but counted when its holds are
+# grouped, from what was kept or, for beta from before it was, cast again from the climber's poses (lost_pieces()) -----
+with tempfile.TemporaryDirectory() as td:
+    d = pathlib.Path(td)
+    pipeline.write_ply(d / "mesh.ply", [(-5, -5, 0), (5, -5, 0), (-5, 5, 0), (5, 5, 0)], [(9, 9, 9)] * 4, [(0, 1, 2), (1, 3, 2)])
+    size = beta.rock_size(beta.geometry(d)[0])
+    lens_cam = {"name": "ref.jpg", "q": [1.0, 0.0, 0.0, 0.0], "t": [0.0, 0.0, 10.0],
+                "lens": {"width": 640, "height": 480, "model": "PINHOLE", "params": [400.0, 400.0, 320.0, 240.0]}}
+    # the right hand was on y=0 for 2 s, then, lost between, on y=2 for two frames, then on y=-2; and at y=4 in one alone
+    went = [(t / 2, 0.0, 0.0) for t in range(4)] + [(3.0, 0.0, 2.0), (3.5, 0.0, 2.0)] + [(t / 2, 0.0, -2.0) for t in range(10, 14)] + [(12.0, 0.0, 4.0)]
+    rows = [[t, x, y, 0.0] for t, x, y in went]
+    assert [[p[0] for p in piece] for piece in beta.in_pieces(rows, size)] == [[0.0, 0.5, 1.0, 1.5], [5.0, 5.5, 6.0, 6.5]]
+    assert beta.short_pieces(rows, size) == [[[3.0, 0.0, 2.0, 0.0], [3.5, 0.0, 2.0, 0.0]]], "two frames are kept apart, one is a glitch"
+
+    def pose(t, x, y):
+        """A climber whose right hand's point is on the wall at (x, y), and nothing else of them seen."""
+        kp, sc = np.zeros((26, 2)), np.zeros(26)
+        wrist, elbow = beta.LIMBS["rh"][1], beta.LIMBS["rh"][2]
+        kp[wrist] = kp[elbow] = beta.project(lens_cam, (640, 480), [x, y, 0.0])
+        sc[[wrist, elbow]] = 1.0
+        return {"t": t, "kp": kp.tolist(), "sc": sc.tolist(), "ref": "ref.jpg", "H": np.eye(3).ravel().tolist(), "who": 0}
+    v = {"url": "yt/a", "tracks": {"rh": beta.in_pieces(rows, size), "lh": [], "lf": [], "rf": []}, "centre": [[[t, 0.0, 0.0, 0.0] for t, _, _ in went]]}
+    (d / "cameras.json").write_text(json.dumps([lens_cam]))
+    (d / beta.POSES_FILE).write_text(json.dumps({"yt/a": [pose(*w) for w in went]}))
+    beta.save(d, {"status": "done", "videos": [v, {**v, "url": "yt/no-poses"}, {**v, "url": "yt/kept", "short": {"rh": beta.short_pieces(rows, size)}}]})
+    faces = beta.CAST_FACES
+    beta.CAST_FACES = 1     # a face at a time: the same
+    assert beta.regroup(d, 1.0) == 3 and beta.regroup(d, 1.0) == 0
+    beta.CAST_FACES = faces
+    got, bare, had = beta.load(d)["videos"]
+    ys = lambda v: sorted(round(h["p"][1], 1) for h in v["holds"])  # noqa: E731
+    assert ys(got) == ys(had) == [-2.0, 0.0, 2.0] and ys(bare) == [-2.0, 0.0], (ys(got), ys(had), ys(bare))
+    assert [[p[0] for p in piece] for piece in got["short"]["rh"]] == [[3.0, 3.5]] and bare["short"] == {}, "and cast once: kept"
+    assert np.allclose([p[1:] for p in got["short"]["rh"][0]], [[0, 2, 0]] * 2, atol=1e-3) and got["tracks"] == v["tracks"]
+print("holds touched for two frames OK")
 
 # --- a hand on its own person's body, or unsure, isn't on the rock (on_body()); every limb on one hold at once is no one
 kp = [[0.0, 0.0]] * 26

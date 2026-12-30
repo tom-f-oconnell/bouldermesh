@@ -273,6 +273,10 @@ codestamp.SAME["found"].discard("0ld")
 server.again_scan()
 assert M2 in server._again["todo"] and beta.load(d6)["again"] == [A], "and nothing's put back"
 server.q("DELETE FROM meshes WHERE id=?", M6, write=True)
+# one whose look was kept is told again from that by make_lines() (beta.judge_again()): not looked at again for older code
+kept_look = {**new(E), "code": "0ld", "looked": codestamp.also("looked")}
+assert not server.again_wanted(kept_look, True) and server.again_wanted({**kept_look, "looked": "0ld"}, True) and server.again_wanted({**new(E), "code": "0ld"}, True)
+assert server.again_wanted({**old(E), "looked": codestamp.also("looked")}, True), "but one found as videos were looked at before is"
 beta.save(d2, {"status": "done", "videos": [{**new(E), "code": codestamp.of("found")}]})
 here.pop(E)
 server.settings().update({"beta.again_old": False})

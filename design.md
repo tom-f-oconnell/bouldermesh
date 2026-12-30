@@ -3211,6 +3211,24 @@ want it is let go of at the next start (`again_let_go()`), done as it was, so it
 its happening again, `tests/test_codestamp.py` holds the fingerprints of beta found, bodies and the looking as they
 stand (`PINNED`) and fails when one has moved, until whoever moved it says there whether that was meant.
 
+**Beta told again without its videos.** Since Dec 30, 2026 finding beta is in two parts: the look (`look_through()`: the
+video, the pose model, where each hand and foot meets the rock) and the judging (`judge()`: who climbed, contacts,
+holds, goes). Everyone the look saw is kept, not only the climber chosen, in `beta_<tag>.seen.json.gz` beside the
+mesh: some 200 bytes a person a frame. When only the judging changes, `make_lines()` tells such a video's beta again from
+that (`judge_again()`), in the background on the server, and it isn't looked at again. A change to the look itself
+(`codestamp`'s "looked") still takes the videos and the machines.
+
+Beta found before then has only the climber's poses, so a change to who's chosen means looking again: all 3,525
+videos of current meshes would take about 48 machine-hours (738,000 frames at the 4.25 a second measured over all jobs
+so far), and the bodies whose poses changed about 12 minutes each.
+
+**Holds touched for two frames.** A hold takes a hand or foot still for two frames, a second, but a track's pieces of
+fewer than three points are dropped as glitches, and holds are grouped again from tracks once the mesh's size is known:
+such holds were found, then lost. A track's two-point pieces are now kept apart (`short`), for its holds alone, and the
+track drawn is as before. `regroup()` makes them for beta from before by casting the climber's kept poses onto the mesh
+again (`lost_pieces()`). On 63 meshes' 394 videos: 2.8% more contacts, 2.2% more holds, and 51% of the pieces lay within
+15 cm of a hold another video's climber used, against 40% of the holds of one two-frame contact there were already.
+
 
 ## How big a boulder is (`backend/scale.py`)
 
@@ -3416,8 +3434,8 @@ beta (a pose model on 300 frames a video) and a mesh's size (the same model on i
 which the same machines run as remote_job.py's other jobs, from the mesh's own files (not its textures), the photos
 placed in it and their masks, and for beta the mesh's videos from the cache, cut to the first 300 s, the most it
 looks at, without re-encoding: the job's YouTube is set to never ask YouTube, so a video that isn't there fails it
-rather than having hal ask for it. What they make comes back by name (beta.json, beta_poses.json, beta_<tag>.jpg;
-scale.json, poses.json, scale_people.json, objects.json), and nothing else.
+rather than having hal ask for it. What they make comes back by name (beta.json, beta_poses.json, beta_<tag>.jpg,
+beta_<tag>.seen.json.gz; scale.json, poses.json, scale_people.json, objects.json), and nothing else.
 
 What's specific to a provider is only starting and ending machines, so the rest works with any machine
 with Docker that SSH reaches. Adding GCP would be another class like `AWSProvider`.

@@ -1116,7 +1116,7 @@ Where each runs (a machine: `remote_job.py --task ...`), and what it writes:
 | Sun and shade | server | `packed/sun.bin.gz`, `packed/sun.json` |
 | Photos' own light taken out (Sun's Relit) | machine (`--task delight`) | `packed/delit/ (a second picture of each texture shown, its light taken out; no texture is changed)` |
 | Scenery splats (captures' walks) | machine (`--task splat`) | `scene.splat`, `scene.json` |
-| Beta (who climbed, where they held) | server or machine (`--task beta`) | `beta.json`, `beta_poses.json` |
+| Beta (who climbed, where they held) | server or machine (`--task beta`) | `beta.json`, `beta_poses.json`, `beta_<video>.seen.json.gz` |
 | Goes and climbs' lines | server | `lines.json` |
 | Climbers' bodies | machine (`--task body`) | `body.json`, `body-<go>.json`, `sam-<go>.json.gz` |
 | Muscles (effort) | server | `effort/<go>.json` |

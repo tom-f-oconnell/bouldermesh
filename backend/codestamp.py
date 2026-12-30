@@ -1,7 +1,7 @@
 """Fingerprints of the code a step of beta runs, to tell what was made by code older than this: beta found in a video
 (beta.analyse_video()), its holds grouped (beta.regroup()), a mesh's lines (betalines.make()), a go's body
 (body.make()) and what its frames showed, kept with it (body.looking(): the looking at them and SAM, the part of a
-body on the GPU).
+body on the GPU), as what a video's frames showed is with its beta (beta.look_through()).
 
 A step's fingerprint hashes its function and everything of this folder's modules it reaches by name (functions,
 classes, constants, a module's attributes), without docstrings or comments, so any change that could change what it
@@ -20,12 +20,13 @@ STEPS = {"found": ("beta", "analyse_video"), "grouped": ("beta", "regroup"), "li
          "body": ("body", "make")}
 # what's fingerprinted besides (also()): not a step, as every step's fingerprint takes in STEPS (its code calls of()),
 # so that one more there would make all beta, holds, lines and bodies old
-ALSO = {"seen": ("body", "looking")}
+ALSO = {"seen": ("body", "looking"), "looked": ("beta", "look_through")}
 # Earlier fingerprints of code that makes the same as now's, by step: when a change to a step's code can't change what
 # it makes (a refactor, a log line, a speed-up), add the fingerprint from before it here, in the same commit, so what
 # that code made isn't called old (current()). Only for beta found and bodies: holds and lines are cheap to make again.
 # "seen" (ALSO's): a body that's old is made again without its video or SAM from what its frames showed, where the
-# code that looked then is as now's (a change to the solve, the hands or the feet leaves it so). @@FIRST@@ stands for
+# code that looked then is as now's (a change to the solve, the hands or the feet leaves it so); "looked" is the same of
+# a video's beta, told again from what was seen in it (beta.judge_again()). @@FIRST@@ stands for
 # the looking of Dec 7-8, 2026, before what's kept said its own: as now's but for Rock.gaps(), which the looking
 # doesn't use, and the name of an argument of Sam.frame().
 # Bodies' was emptied Dec 8, 2026, at the owner's word, to make every body again: eight held fingerprints of code
@@ -52,9 +53,12 @@ ALSO = {"seen": ("body", "looking")}
 # and a device's failure was logged whole (Dec 9, 2026): on CUDA it runs as before.
 # bfbed0222520 is from before a shoe's sole counted in whether a foot touches (body.GRIPS, Dec 30, 2026): bodies are
 # made as before, and where the feet of those made then touched is told again from them, by server.regrip().
-SAME: dict[str, set[str]] = {"found": {"cc9d351d820d", "377aebb56501", "faf22e56310c", "8507d4dfa441", "3ec11b79931f"},
+# b5cd26086bea and 369e5a4f9eed are from before a video's look was apart from its judging (beta.look_through(),
+# beta.judge(); Dec 30, 2026) and "looked" was in ALSO: the same is found, but that everyone seen is kept too, and the
+# short pieces of hands' and feet's tracks, which beta.regroup() finds for videos from before (beta.lost_pieces()).
+SAME: dict[str, set[str]] = {"found": {"b5cd26086bea", "cc9d351d820d", "377aebb56501", "faf22e56310c", "8507d4dfa441", "3ec11b79931f"},
                              "body": {"5489af37a00a", "c99fd4dc722d", "30bf379c4864", "33f4985360c9", "c62e4b415e5e", "d9871ad9699e", "45d5e86493db",
-                                      "8393a480ad37", "7230ee8fa299", "17903c2c00ba", "a413e0d8a26b", "4e642ab902cc", "bfbed0222520"},
+                                      "8393a480ad37", "7230ee8fa299", "17903c2c00ba", "a413e0d8a26b", "4e642ab902cc", "bfbed0222520", "369e5a4f9eed"},
                              "seen": {"@@FIRST@@", "21ae8d5e4a4e", "c003f173c3ac", "397410434c77", "411102ed66ef", "2d3df226633b", "8f9a3ac347f3", "8f7c53895317", "24c538410cf3", "89103328c460", "60f80e59712b"}}
 _SKIP = ("ctx", "type_comment", "kind")
 

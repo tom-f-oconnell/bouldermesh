@@ -6783,8 +6783,9 @@ def make_lines(mid: str) -> bool:
         beta_mod.settle_goes(d)     # beta found before by_goes(), or by a machine whose beta.py is older
         try:
             before = beta_mod.load(d) or {}
-            if regroup_due(mid, d, before) and beta_mod.regroup(d, metres_per_unit(mid)):   # holds grouped by metres, now its size is known
-                beta_mod.keep_edits(d, before)
+            told = beta_mod.judge_again(d) if beta_mod.judge_due(before) else 0     # found by older code: from what was kept of its look
+            if regroup_due(mid, d, beta_mod.load(d) or {} if told else before) and beta_mod.regroup(d, metres_per_unit(mid)) or told:
+                beta_mod.keep_edits(d, before)      # (holds grouped by metres, now its size is known)
         except (OSError, ValueError, KeyError) as e:
             print(f"{mid}: its holds grouped again: {type(e).__name__}: {e}", flush=True)
     record = beta_mod.load(d) or {}
@@ -10941,7 +10942,7 @@ KEPT_CARRIED = (orientation.CAMERAS_FILE, "orientation.json", modelcheck.FILE, p
                 "scale.json", "scale.log", "scale_people.json", "beta.json", "beta.log", "beta_poses.json", "poses.json",
                 beta_mod.EDITS_FILE, betalines.DRAWN_FILE, LINES_HIDDEN_FILE, SCENE_HIDDEN_FILE, describe_mod.FILE, "locate.json", "locate.bin", "holds.json", beta_mod.SETS_FILE, "frame.json", "scene.splat", "scene-small.splat", "scene.json",
                 "scene-pano.webp", bowl_mod.FILE, bowl_mod.RECORD)
-KEPT_CARRIED_LIKE = ("beta_*.jpg",)
+KEPT_CARRIED_LIKE = ("beta_*.jpg", "beta_*.seen.json.gz")
 
 
 def carry_kept(old: str, mid: str, log) -> bool:
@@ -16706,12 +16707,12 @@ def again_tier(v: dict, told: dict) -> int:
 def again_wanted(v: dict, old: bool | None = None) -> bool:
     """Whether a video's beta is to be looked at again: found as videos were looked at before (beta.old_look()), or with
     beta.again_old (old, if given: read once for many videos) by older code (codestamp), unless it couldn't be looked at
-    again before."""
+    again before, or make_lines() tells it again from what was kept of its look (beta.judge_again())."""
     if beta_mod.old_look(v):
         return True
     import codestamp
     return bool(settings().get("beta.again_old") if old is None else old) and v.get("status") in ("done", "no holds found") and not v.get("again_failed") \
-        and not codestamp.current("found", v.get("code"))
+        and not codestamp.current("found", v.get("code")) and not (v.get("looked") and codestamp.current("looked", v["looked"]))
 
 
 def again_let_go(mid: str, rec: dict, old: bool | None = None) -> dict:

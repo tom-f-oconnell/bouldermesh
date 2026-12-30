@@ -221,7 +221,7 @@ STEPS = [
     Step("beta", "Beta (who climbed, where they held)", "beta", ["beta.find", "beta.analyse_video", "server.run_beta"], "server or machine",
          [YOLOX, RTMPOSE, Model("RTMDet-nano hand + RTMPose hand (close-ups)", "beta.HANDS"),
           Model("ORB matching of frames to the placed ones (OpenCV)", "beta.Matcher", tool=True)], in_turn=True,
-         feeds=["lines", "scale", "crop", "replica", "holdkit"], writes=["beta.json", "beta_poses.json"], tasks=["beta"],
+         feeds=["lines", "scale", "crop", "replica", "holdkit"], writes=["beta.json", "beta_poses.json", "beta_<video>.seen.json.gz"], tasks=["beta"],
          buttons=[Button("Find beta / Find again (viewer)", "site", "async function findBeta"),
                   Button("Find beta in all meshes not done", "admin", 'id="beta-all"', "beta-all"),
                   Button("Find beta in all (owner's Jobs)", "site", 'id="srv-beta-all"')],
