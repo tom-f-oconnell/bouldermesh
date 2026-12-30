@@ -24,6 +24,7 @@ data/, or BOULDERMESH_DATA.
 """
 from __future__ import annotations
 
+import fcntl
 import os
 import re
 import sys
@@ -51,15 +52,21 @@ def wanted() -> list[str]:
 
 def restore() -> int:
     """Unpack the tar on stdin into data/restore-inbox/: only files within the paths wanted back."""
-    asked = wanted()
     inbox = DATA / "restore-inbox"
     inbox.mkdir(parents=True, exist_ok=True)
     writing = inbox / ".writing"    # the server takes nothing from the inbox while this is there (offload.WRITING)
-    writing.touch()
+    lock = os.open(inbox, os.O_RDONLY)
     try:
-        n = _unpack(asked, inbox)
+        # one at a time, and not while the server takes what came (offload.take_restores()): the night's copy and the
+        # restore every few minutes can both send at once, and the first to end took .writing from the other
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        writing.touch()
+        try:
+            n = _unpack(wanted(), inbox)
+        finally:
+            writing.unlink(missing_ok=True)
     finally:
-        writing.unlink(missing_ok=True)
+        os.close(lock)
     print(f"restored {n} file(s) into {inbox}")
     return 0
 

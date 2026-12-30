@@ -7929,14 +7929,17 @@ def set_area_low(cid: str, low: bool) -> dict | None:
     if not q("SELECT 1 FROM campaigns WHERE id=?", cid, one=True):
         return None
     q("UPDATE campaigns SET low_priority=? WHERE id=?", int(low), cid, write=True)
-    prio = pullwork.PRIO_BACKFILL if low else pullwork.PRIO_OWNER
     by = project_areas(fresh=True)
     mine = [pid for pid, areas in by.items() if any(a.get("id") == cid for a in areas)]
-    names = {r["id"]: r for r in q(f"SELECT id, name, next_at FROM projects WHERE id IN ({','.join('?' * len(mine))})", *mine)} if mine else {}
+    names = {r["id"]: r for r in q("SELECT id, name, next_at, user_id, approved FROM projects "
+                                   f"WHERE id IN ({','.join('?' * len(mine))})", *mine)} if mine else {}
     moved = 0
     for pid, r in names.items():
         if r["next_at"] or any(a.get("asked") for a in by[pid]):
             continue    # said to be meshed next, or for photos an account added: it keeps its place
+        # whose work it is (an account's upload placed here by its GPS, say, still to be approved), as if queued now
+        backfill = low or any(a.get("old_rerun") for a in by[pid])
+        prio = max(contribution_prio(r), pullwork.PRIO_BACKFILL) if backfill else contribution_prio(r)
         moved += MACHINES.reprioritise(pid, prio) + MACHINES.reprioritise(f"filter: {r['name']}", prio)
     low_projects(fresh=True)
     return {"id": cid, "low_priority": low, "machine_jobs": moved}
@@ -11075,7 +11078,7 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
     """
     pdir = PROJECTS / pid
     q("UPDATE projects SET status='running' WHERE id=?", pid, write=True)
-    started, log_from = time.time(), (pdir / "job.log").stat().st_size if (pdir / "job.log").exists() else 0
+    started, (log_from, resumed) = time.time(), began_at(pid, resume)
     log = lambda s: append_log(pid, s)  # noqa: E731
     added_to = None
     try:
@@ -11240,7 +11243,8 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
         meshes_changed()
         keep_heading(mid, log)
         tracker.finish()     # before it's marked done, so that anything waiting for that sees it all finished
-        keep_timings(mid, pid, started, log_from, tracker, remote)
+        keep_timings(mid, pid, started, log_from, tracker, remote, resumed)
+        (pdir / BEGAN_FILE).unlink(missing_ok=True)
         log("done")
         q("UPDATE projects SET status='done', mesh_id=?, demo=? WHERE id=?", current, int(demo), pid, write=True)
         (pdir / MADE_FILE).unlink(missing_ok=True)
@@ -11330,7 +11334,27 @@ def unplaced_add(pid: str, mid: str, inputs: dict | None, record: dict, tracker:
     return None
 
 
-def keep_timings(mid: str, pid: str, started: float, log_from: int, tracker: Tracker, remote: bool) -> None:
+BEGAN_FILE = "began.json"      # in a project, till its mesh is made: how long its log was as its reconstruction began (began_at())
+
+
+def began_at(pid: str, resume: bool) -> tuple[int, bool]:
+    """How long a project's log was when its reconstruction began, for its mesh's timings: as it is now, or for one that
+    carries on after an interruption, as it was then, so that the tools run before it count too. And whether it does."""
+    f, log = PROJECTS / pid / BEGAN_FILE, PROJECTS / pid / "job.log"
+    size = log.stat().st_size if log.exists() else 0
+    if resume:
+        try:
+            was = json.loads(f.read_text())
+            if was["log"] <= size:      # its log not begun again since
+                return int(was["log"]), True
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"at": time.time(), "log": size}))
+    return size, False
+
+
+def keep_timings(mid: str, pid: str, started: float, log_from: int, tracker: Tracker, remote: bool, resumed: bool = False) -> None:
     """Keep with a new mesh how long it took to make, and where (timings.py), from its job's log since log_from and its
     tracker. Only costs that if it fails."""
     try:
@@ -11338,7 +11362,7 @@ def keep_timings(mid: str, pid: str, started: float, log_from: int, tracker: Tra
             f.seek(log_from)
             text = f.read()
         rec = timings_mod.record(text, tracker.snapshot(), started, time.time(), current_worker().name if remote else "this server",
-                                 VERSION, remote, {s[0] for s in pipeline.steps()})
+                                 VERSION, remote, {s[0] for s in pipeline.steps()}, resumed)
         rec["faces"] = timings_mod.face_count(MESHES / mid)     # its size, which the dense, mesh and texture steps go by
         timings_mod.save(MESHES / mid, rec)
         _timings[mid] = rec
@@ -11992,6 +12016,9 @@ def filter_turn(pid: str) -> tuple[str, tuple] | None:
     return leaf, _filter_turns.enter(leaf, float(rank) if rank is not None else float("inf"), pid, row["name"])
 
 
+AGAIN_FILE = "harvesting-again"     # in a project, from when it begins to be harvested again until that's recorded
+
+
 def run_harvest(pid: str, sources: set[str], reconstruct: bool, relevance_filter: bool = True, resume: bool = False,
                 again: bool = False, wait: bool = False, need_youtube: bool = False, add: bool = False,
                 follow: Callable[[dict], None] | None = None, refresh: bool = False, rejudge: bool = False) -> None:
@@ -12015,11 +12042,15 @@ def run_harvest(pid: str, sources: set[str], reconstruct: bool, relevance_filter
         follow: given its progress as it goes (tracker_for()), as a boulder's harvest of its climbs follows each.
     """
     pdir = PROJECTS / pid
+    if again and not resume and pdir.is_dir():
+        (pdir / AGAIN_FILE).touch()
     before = q("SELECT harvest FROM projects WHERE id=?", pid, one=True)["harvest"] if again and add else None
     add = bool(before) and (pdir / "sources.json").is_file()
     if add:
         need_back([pid], "judging its photos again" if rejudge else "adding to its photos")
-    finished = q("SELECT harvest FROM projects WHERE id=?", pid, one=True)["harvest"] if resume else None
+    # harvested again and cut short: the harvest recorded is the one before, not this
+    unfinished = resume and again and (pdir / AGAIN_FILE).exists()
+    finished = q("SELECT harvest FROM projects WHERE id=?", pid, one=True)["harvest"] if resume and not unfinished else None
     if resume:
         append_log(pid, "-- carrying on after an interruption")
     elif add and rejudge:
@@ -12102,6 +12133,7 @@ def run_harvest(pid: str, sources: set[str], reconstruct: bool, relevance_filter
                     summary["video_frames"] = (was.get("video_frames") or 0) + (summary.get("video_frames") or 0)
                     summary["queries"] = (summary.get("queries") if refresh else None) or was.get("queries") or summary.get("queries")
                 q("UPDATE projects SET harvest=?, status='harvested' WHERE id=?", json.dumps(summary), pid, write=True)
+                (pdir / AGAIN_FILE).unlink(missing_ok=True)
             finally:     # once its harvest is recorded, for those after it to be judged against (boulder_projects())
                 if turn:
                     _filter_turns.leave(*turn)

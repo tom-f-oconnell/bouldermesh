@@ -45,6 +45,7 @@ rep = memreport.report([mod, lazy])
 del sys.modules["lazy_fails"]
 c = rep["census"]
 assert c["biggest_arrays"][0]["shape"] == [2000, 1000] and c["arrays_mb"] >= 15, c["biggest_arrays"]
+assert 16e6 < memreport._nbytes(mod.cache["a"]) < 16.1e6, "its data counted once"
 kinds = {b["kind"] for b in c["biggest_strings"]}
 assert {"str", "bytes"} <= kinds, c["biggest_strings"]
 assert any(t["type"] == "numpy.ndarray" and t["mb"] >= 15 for t in c["by_type"]), c["by_type"]

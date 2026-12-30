@@ -13079,12 +13079,11 @@ function debugView(){
     if (p) m.position.set(p[0], p[1], p[2]);
   }
 }
-addEventListener('keydown', ev => {
-  if (!dbg || ev.target.closest?.('input, textarea, select, [contenteditable]')) return;
-  if (ev.key === ',' || ev.key === '.') { ev.preventDefault(); debugStep(ev.key === ',' ? -1 : 1); }
-  else if (ev.key === 'Escape') closeBetaDebug();
+addEventListener('keydown', ev => {     // Escape closes Debug, and the player only on the next one
+  if (ev.target.closest?.('input, textarea, select, [contenteditable]')) return;
+  if (dbg && (ev.key === ',' || ev.key === '.')) { ev.preventDefault(); debugStep(ev.key === ',' ? -1 : 1); }
+  else if (ev.key === 'Escape') { if (dbg) closeBetaDebug(); else if (yt) ytClose(); }
 });
-addEventListener('keydown', ev => { if (ev.key === 'Escape' && yt && !dbg && !ev.target.closest?.('input, textarea, select, [contenteditable]')) ytClose(); });
 // ---- a video's beta beside the video itself: a YouTube video in YouTube's own player over the view's bottom right (on
 // a phone, across the foot of the view, in the beta list's place: List swaps back), loaded only once one is asked for.
 // A hold of a video clicked in the view plays it from just before that hold was first held on the video's send, else
@@ -13140,7 +13139,11 @@ function videoRingsHit(only, ev){
   const want = only || betaState.focus;
   const near = want && ev ? nearRing((betaState.rings || []).filter(r => r.visible && (r.userData.hold?.startsWith(want + '/') || r.userData.into === want)), ev) : null;
   if (near) return [near];
-  const hits = raycaster.intersectObjects((betaState.rings || []).filter(r => r.visible), false);
+  let hits = raycaster.intersectObjects((betaState.rings || []).filter(r => r.visible), false);
+  if (hits.length && ev) {     // not one round the back, behind the rock clicked on (as nearRing())
+    const rock = surfaceUnder(ev)?.distance ?? Infinity, s = new THREE.Vector3();
+    hits = hits.filter(h => h.distance <= rock + 3 * h.object.getWorldScale(s).x);
+  }
   const first = hits[0]?.object;
   if (!first?.userData.hold) return [];
   return [...new Set(hits.map(x => x.object))].filter(r => r.userData.hold && (!only || r.userData.hold.startsWith(only + '/'))
@@ -15065,7 +15068,9 @@ renderer.domElement.addEventListener('click', ev => {
   const r = renderer.domElement.getBoundingClientRect();
   raycaster.setFromCamera(new THREE.Vector2((ev.clientX - r.left) / r.width * 2 - 1, 1 - (ev.clientY - r.top) / r.height * 2), camera);
   // clicks in quick succession on a video's hold go round its times (holdClick() takes a double click's second as none)
-  if (ev.detail > 1) return void (!b.marking && !b.choose && !b.editVid && holdClick(ev.ctrlKey || ev.metaKey, ev));
+  // not while a line's drawn or pieces are edited: the click is that's
+  const holds = !b.marking && !lineDraw && !pieces?.editing;
+  if (ev.detail > 1) return void (holds && !b.choose && !b.editVid && holdClick(ev.ctrlKey || ev.metaKey, ev));
   if (b.choose) {
     const on = raycaster.intersectObjects(b.rings || [], false)[0]?.object.userData.choice;
     if (on) { b.choose.left.has(on) ? b.choose.left.delete(on) : b.choose.left.add(on); drawBeta(); }
@@ -15084,7 +15089,7 @@ renderer.domElement.addEventListener('click', ev => {
       return document.querySelectorAll('.vholdlist .bhold.on').forEach(x => x.scrollIntoView({ block: 'nearest' }));
     }
   }
-  if (!b.marking && holdClick(ev.ctrlKey || ev.metaKey, ev)) return;      // a video's hold: played from when it was held
+  if (holds && holdClick(ev.ctrlKey || ev.metaKey, ev)) return;      // a video's hold: played from when it was held
   if (!b.marking && !b.markers?.length) return;
   const onMarker = raycaster.intersectObjects(b.markers || [], false)[0];
   if (!b.marking) {   // a click on a hold selects it, and its row where this set's are listed (Holds)

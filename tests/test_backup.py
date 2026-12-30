@@ -103,6 +103,19 @@ try:
     kept = {p.name: p.read_bytes() for p in (dest / "archive" / "data/projects/aaaaaaaaaaaa/photos").iterdir()}
     assert kept["p.jpg"] == b"jpg" and any(n.startswith("p.jpg.~") and b == b"jpg, again" for n, b in kept.items()), kept
     assert "q.jpg" not in kept, "rejected: kept as that, in current/"
+    # set aside again and again the same day (Back up now, or a second copy): each is kept; and a photo whose name only
+    # ends as a rejected one's does isn't taken for it
+    photo = data / "projects" / "aaaaaaaaaaaa" / "photos" / "p.jpg"
+    (photo.parent / "z.jpg").write_bytes(b"z")
+    (photo.parents[1] / "rejected" / "Off_IMG_z.jpg").write_bytes(b"another")
+    for text in (b"jpg, a fourth", b"jpg, the fifth"):
+        photo.write_bytes(text)
+        r = run()
+        assert r.returncode == 0, r.stdout + r.stderr
+        (photo.parent / "z.jpg").unlink(missing_ok=True)
+    kept = {p.name: p.read_bytes() for p in (dest / "archive" / "data/projects/aaaaaaaaaaaa/photos").iterdir()}
+    assert {b"jpg", b"jpg, again", b"jpg, a third", b"jpg, a fourth"} == {b for n, b in kept.items() if n.startswith("p.jpg")}, kept
+    assert kept.get("z.jpg") == b"z", kept
     print("backup.sh OK")
 
     # through SSH as the public server takes the backup key: rsync's command forced to rrsync -ro, rooted at the checkout

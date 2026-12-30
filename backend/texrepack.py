@@ -39,6 +39,9 @@ Log = Callable[[str], None]
 MAX_SIDE = 4096         # pipeline.MAX_TEXTURE: what phones take, and the largest of the server's JPEG copies
 BLEED = 0.02            # the share of a texture's corners whose colour may change by over 10 (of 255) with a 1-pixel border:
                         # Spots of Time's first texture (0.95%) rendered the same close up; Exodia's (2.6%) gets 2
+COVERED = 0.001         # the share of patches' own pixels that may show another's colour: xatlas lets patches share a pixel at
+                        # their edges now and then (2,631 of 2.6M in one texture of a 4.5M-face mesh), nearly always in the same
+                        # colour (0.008% off at most, of 18 textures)
 SUFFIX = "-tight"       # new images get new names: textures are cached a day under their own, without the mesh's version
 VERSION = 2             # how textures are packed, in the record beside a mesh packed (RECORD): 2 groups them by place (regroup())
 RECORD = "texrepack.json"
@@ -329,6 +332,13 @@ def _footprint(old, I, patch, w: int, h: int):
     return k // (w * h), t // w, t % w
 
 
+def _covered(dst, at, own) -> float:
+    """The share of the patches' own pixels whose colour isn't theirs in the new image (over 10 off), as another patch
+    was put over them: at, where each is in dst (y * width + x), and own, its colour in the old one."""
+    import numpy as np
+    return round(float((np.abs(dst.reshape(-1, 3)[at].astype(np.int16) - own).max(1) > 10).mean()), 6) if len(at) else 0.0
+
+
 def _bilinear(img, p):
     """Colours sampled smoothly, as a graphics card does, at points p in pixels."""
     import numpy as np
@@ -396,22 +406,20 @@ def _packed(uv, I, src, pad: int, slow: bool):
     W, H = int(np.ceil(new[:, 0].max())) + pad + 1, int(np.ceil(new[:, 1].max())) + pad + 1     # cropped to what's used
     ch, y, x = _footprint(old, I, patch, w, h)
     dst = np.full((H, W, 3), 128, np.uint8)
-    owner = np.full((H, W), -1, np.int64)
-    clash = 0
+    covered = 0.0
     for ring in range(pad, -1, -1):     # the widest border first: each patch's own pixels last, over others' borders
         offs = [(dx, dy) for dx in range(-ring, ring + 1) for dy in range(-ring, ring + 1) if max(abs(dx), abs(dy)) == ring]
         for dx, dy in offs:
+            # past the old image's edge, the edge's own colour, as sampling there finds
             sx, sy = np.clip(x + dx, 0, w - 1), np.clip(y + dy, 0, h - 1)
-            tx, ty = sx + move[ch, 0], sy + move[ch, 1]
+            tx, ty = x + dx + move[ch, 0], y + dy + move[ch, 1]
             ok = (tx >= 0) & (ty >= 0) & (tx < W) & (ty < H)
             dst[ty[ok], tx[ok]] = src[sy[ok], sx[ok]]
             if ring == 0:
-                o = owner[ty[ok], tx[ok]]
-                clash += int(((o >= 0) & (o != ch[ok])).sum())
-                owner[ty[ok], tx[ok]] = ch[ok]
+                covered = _covered(dst, ty[ok] * W + tx[ok], src[sy[ok], sx[ok]])
     middles = np.abs(_bilinear(src, old[I].mean(1)) - _bilinear(dst, new[I].mean(1))).max(1)
     corners = np.abs(_bilinear(src, old) - _bilinear(dst, new)).max(1)
-    checks = {"patches": int(n), "pixels_of_two_patches": clash, "middles_off": round(float((middles > 0.5).mean()), 6),
+    checks = {"patches": int(n), "covered_off": covered, "middles_off": round(float((middles > 0.5).mean()), 6),
               "corners_off": round(float((corners > 10).mean()), 6)}
     return new / [W, H], dst, checks
 
@@ -489,8 +497,7 @@ def _place(old, I, src_of, sources, offset, pad: int, slow: bool):
     height = max(s.shape[0] for s in sources)
     ch, y, x = _footprint(old, I, patch, width, height)
     dst = np.full((H, W, 3), 128, np.uint8)
-    owner = np.full((H, W), -1, np.int64)
-    clash = 0
+    own = []
     for ring in range(pad, -1, -1):
         offs = [(dx, dy) for dx in range(-ring, ring + 1) for dy in range(-ring, ring + 1) if max(abs(dx), abs(dy)) == ring]
         for k, src in enumerate(sources):
@@ -501,13 +508,11 @@ def _place(old, I, src_of, sources, offset, pad: int, slow: bool):
             h, w = src.shape[:2]
             for dx, dy in offs:
                 sx, sy = np.clip(lx + dx, 0, w - 1), np.clip(ly + dy, 0, h - 1)
-                tx, ty = sx + offset[k] + move[c, 0], sy + move[c, 1]
+                tx, ty = x[mine] + dx + move[c, 0], ly + dy + move[c, 1]
                 ok = (tx >= 0) & (ty >= 0) & (tx < W) & (ty < H)
                 dst[ty[ok], tx[ok]] = src[sy[ok], sx[ok]]
                 if ring == 0:
-                    o = owner[ty[ok], tx[ok]]
-                    clash += int(((o >= 0) & (o != c[ok])).sum())
-                    owner[ty[ok], tx[ok]] = c[ok]
+                    own.append((ty[ok] * W + tx[ok], src[sy[ok], sx[ok]]))
     middles, corners = [], []
     fsrc = src_of[I[:, 0]]
     for k, src in enumerate(sources):
@@ -516,7 +521,8 @@ def _place(old, I, src_of, sources, offset, pad: int, slow: bool):
         middles.append(np.abs(_bilinear(src, (old[f] - shift).mean(1)) - _bilinear(dst, new[f].mean(1))).max(1))
         corners.append(np.abs(_bilinear(src, old[v] - shift) - _bilinear(dst, new[v])).max(1))
     middles, corners = np.concatenate(middles), np.concatenate(corners)
-    checks = {"patches": int(n), "pixels_of_two_patches": clash, "middles_off": round(float((middles > 0.5).mean()), 6),
+    checks = {"patches": int(n), "covered_off": _covered(dst, *(np.concatenate(o) for o in zip(*own))),
+              "middles_off": round(float((middles > 0.5).mean()), 6),
               "corners_off": round(float((corners > 10).mean()), 6)}
     return new / [W, H], dst, checks
 
@@ -619,7 +625,7 @@ def regroup(src: Path, out: Path, slow: bool = False, log: Log = print, j=None, 
             if got[2]["corners_off"] <= BLEED:
                 break
         uv, dst, checks = got
-        if checks["pixels_of_two_patches"] or checks["middles_off"] > BLEED:
+        if checks["covered_off"] > COVERED or checks["middles_off"] > BLEED:
             raise RuntimeError(f"region {r} didn't come out as it was: {checks}")
         name = f"{GROUP_PREFIX}{tag}-{r}.png"
         textures_out.append((name, dst))
@@ -727,7 +733,7 @@ def repack(src: Path, out: Path, slow: bool = True, log: Log = print) -> dict:
             row.update(now=[w, h], kept=True)
         else:
             new_uv, dst, checks = got
-            if checks["pixels_of_two_patches"] or checks["middles_off"] > BLEED:
+            if checks["covered_off"] > COVERED or checks["middles_off"] > BLEED:
                 raise RuntimeError(f"texture {k} didn't come out as it was: {checks}")
             name = f"{Path(uri).stem}{SUFFIX}.png"
             images.append((name, dst))

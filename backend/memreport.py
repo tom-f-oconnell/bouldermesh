@@ -100,14 +100,11 @@ def trim() -> dict:
 
 
 def _nbytes(o) -> int:
-    """An object's own memory: for a numpy array, its data's too (if it owns it)."""
+    """An object's own memory: for a numpy array, its data's too if it owns it (getsizeof() counts that itself)."""
     try:
-        size = sys.getsizeof(o)
+        return sys.getsizeof(o)
     except Exception:  # noqa: BLE001 - one that won't say
         return 0
-    if type(o).__module__ == "numpy" and type(o).__name__ == "ndarray" and o.base is None:
-        size += o.nbytes
-    return size
 
 
 def census(top: int = 40) -> dict:

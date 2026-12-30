@@ -8,10 +8,14 @@ Offline.
 """
 from __future__ import annotations
 
+import fcntl
+import io
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -40,6 +44,47 @@ try:
     assert off.take_restores(D, server.q, print) == [path]
     assert sorted(f.name for f in (D / path).iterdir()) == ["a.jpg", "b.jpg"]
     print("waits for the handshake OK")
+
+    # a folder that came back without all its files (the sending cut short: in the middle of one, or after some): what came
+    # is put back, and it's still wanted, so that all of it is sent again
+    server.q("INSERT INTO offloads(path, kind, ref, bytes, marked, done, wanted) VALUES(?, 'photos', 'abcdef123456', 10, 1, 2, 3)",
+             path, write=True)
+    for n in ("a.jpg", "b.jpg", "e.jpg"):
+        server.q("INSERT INTO offload_files(path, file, bytes, mtime) VALUES(?,?,4,1)", path, f"{path}/{n}", write=True)
+    for came in (("a.jpg", "e.jpg.part"), ("a.jpg",)):
+        inbox.mkdir(parents=True)
+        for n in came:
+            (inbox / n).write_bytes(b"aaaa")
+        said = []
+        assert off.take_restores(D, server.q, said.append) == [] and "without 1 of its files" in said[0], said
+        assert server.q("SELECT wanted FROM offloads WHERE path=?", path, one=True)["wanted"] == 3, "still asked for"
+    inbox.mkdir(parents=True)
+    (inbox / "e.jpg").write_bytes(b"eeee")
+    assert off.take_restores(D, server.q, print) == [path] and not server.q("SELECT 1 FROM offloads WHERE path=?", path)
+    (D / path / "e.jpg").unlink()
+    print("cut short, asked for again OK")
+
+    # two sendings at once (the night's copy, and the restore every few minutes) take turns, and the server takes nothing
+    # meanwhile
+    (D / off.WANTED).write_text(path + "\n")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        info = tarfile.TarInfo(f"{path}/f.jpg")
+        info.size = 4
+        t.addfile(info, io.BytesIO(b"ffff"))
+    held = os.open(D / off.INBOX, os.O_RDONLY)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    p = subprocess.Popen([sys.executable, str(ROOT / "deploy" / "backup-handshake.py"), "restore"], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, env={**os.environ, "BOULDERMESH_DATA": str(D)})
+    p.stdin.write(buf.getvalue())
+    p.stdin.close()
+    time.sleep(1)
+    assert p.poll() is None and not (inbox / "f.jpg").exists(), "waits for the one before"
+    assert off.take_restores(D, server.q, print) == []
+    os.close(held)
+    assert p.wait(30) == 0 and (inbox / "f.jpg").read_bytes() == b"ffff" and not (D / off.INBOX / off.WRITING).exists()
+    shutil.rmtree(inbox)
+    print("one at a time OK")
 
     # a stale WRITING (a handshake that died) is passed over and removed
     stale = time.time() - off.WRITING_STALE - 10

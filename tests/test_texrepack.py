@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory() as td:
         # patches cut from far apart in the old texture, of different colours: with 1 pixel between them, their edges
         # would take each other's colours, so they get 2
         assert not t0["kept"] and t0["pad"] == 2 and t0["corners_off"] <= texrepack.BLEED and t0["now"][0] * t0["now"][1] < 0.25 * S * S, t0
-        assert t0["pixels_of_two_patches"] == 0 and t0["middles_off"] == 0 and t0["patches"] == 36, t0
+        assert t0["covered_off"] == 0 and t0["middles_off"] == 0 and t0["patches"] == 36, t0
         assert t1["kept"] and t1["now"] == [64, 64], "a texture that's no smaller packed is kept as it was"
         # its shape alone unchanged: what was worked out on it meanwhile (a cleanup, texturing again) still fits
         assert texrepack.shape_stamp(out / "mesh.glb") == texrepack.shape_stamp(d / "mesh.glb") is not None
@@ -242,7 +242,7 @@ with tempfile.TemporaryDirectory() as td:
     lines = []
     rec = texrepack.repack(d / "mesh.glb", d / "out", log=lines.append)
     assert rec["grouped"] >= 3 and rec["grouped"] == len(rec["textures"]) == len(lines), (rec["grouped"], lines)
-    assert all(r["pixels_of_two_patches"] == 0 and r["middles_off"] == 0 for r in rec["textures"]), rec["textures"]
+    assert all(r["covered_off"] == 0 and r["middles_off"] == 0 for r in rec["textures"]), rec["textures"]
     assert all(max(r["now"]) <= 2 * texrepack.REGION_SIDE for r in rec["textures"]), "the patch of no size kept inside"
     j, bufs = meshclean._read_glb(d / "out" / "mesh.glb")
     P1, I1, counts = meshclean._geometry(j, bufs)
@@ -331,4 +331,18 @@ assert len(np.unique(np.round(px2[64:]), axis=0)) == 40, "each its own"
 assert checks2["middles_off"] == 0 and img2.shape[0] < S2 and img2.shape[1] < S2, (img2.shape, checks2)
 assert np.allclose(texrepack._bilinear(src, uv2[64:] * S2), texrepack._bilinear(img2, px2[64:])), "their colour as it was"
 print("faces of no size OK")
+
+# a patch's pixels that another was put over, in another colour, are counted (never, before Dec 30, 2026); round a patch at its texture's very edge, past which there's
+# nothing to copy, goes the edge's own colour, as sampling there found: it was left grey, which showed in its smooth edge
+two = np.array([[[0, 0, 0], [90, 90, 90], [9, 9, 9], [0, 0, 0]]], np.uint8)
+assert texrepack._covered(two, np.array([0, 1, 1, 2]), np.array([[0] * 3, [90] * 3, [50] * 3, [0] * 3], np.uint8)) == 0.25
+uv3 = np.array([(0, 0), (10, 0), (0, 10), (10, 10), (S2, S2), (S2 - 10, S2), (S2, S2 - 10), (S2 - 10, S2 - 10)], float) / S2
+I3 = np.array([(0, 1, 2), (1, 3, 2), (4, 5, 6), (5, 7, 6)])
+one = texrepack._packed(uv3, I3, src, 2, False)
+both = texrepack._place(uv3 * S2, I3, np.zeros(len(uv3), np.int64), [src], [0], 2, False)
+for new3, img3, checks3 in (one, both):
+    px3 = new3 * [img3.shape[1], img3.shape[0]]
+    same = np.isclose(texrepack._bilinear(src, uv3 * S2), texrepack._bilinear(img3, px3)).all(1)
+    assert same[:5].all() and checks3["covered_off"] == 0, (same, checks3)     # the corners at the edge
+print("patches at a texture's edge OK")
 print("ALL TEXTURE REPACKING TESTS PASSED")

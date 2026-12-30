@@ -52,7 +52,7 @@ def parse_log(text: str) -> dict:
 
 
 def record(log_text: str, progress: dict | None, started: float, ended: float, where: str, version: str | None,
-           remote: bool, mesh_keys: set[str] | None = None) -> dict:
+           remote: bool, mesh_keys: set[str] | None = None, resumed: bool = False) -> dict:
     """A mesh's timings, as run_reconstruct() keeps them when it saves the mesh.
 
     Args:
@@ -62,17 +62,32 @@ def record(log_text: str, progress: dict | None, started: float, ended: float, w
         started, ended: when the reconstruction began, and when its mesh was saved.
         where: what made it: "this server", or the machine's name.
         mesh_keys: the reconstruction's own steps (pipeline.steps()), to tell them from a harvest's before them.
+        resumed: it carried on after an interruption: log_text is from when it first began, so its tools' times are all
+            there, and how long it took from start to finish ("wall") is left out, as it wasn't at work all that time.
     """
     parsed = parse_log(log_text)
     steps = [{"key": s["key"], "label": s["label"], "seconds": s["seconds"], **({"runs": s["runs"]} if s.get("runs") else {}),
               **({"part": "mesh" if s["key"] in mesh_keys else "harvest"} if mesh_keys is not None else {})}
              for s in (progress or {}).get("steps", []) if s.get("seconds") is not None]
-    harvest = [s["seconds"] for s in steps if s.get("part") == "harvest"]
+    harvest = harvest_seconds((progress or {}).get("steps", []), mesh_keys, started) if mesh_keys is not None else None
     tools = parsed.pop("tools")
     return {"version": version, "where": parsed.pop("machine") or where, "remote": remote, "started": round(started, 1),
-            "ended": round(ended, 1), "wall": round(ended - started, 1), "tools_seconds": sum(t["seconds"] for t in tools),
+            "ended": round(ended, 1), "wall": None if resumed else round(ended - started, 1), "tools_seconds": sum(t["seconds"] for t in tools),
             "cpu_seconds": sum(t["cpu"] for t in tools), "peak_gb": max((t.get("peak_gb", 0) for t in tools), default=0) or None,
-            "harvest_seconds": round(sum(harvest), 1) if harvest else None, **parsed, "steps": steps, "tools": tools}
+            "harvest_seconds": harvest, **({"resumed": True} if resumed else {}), **parsed, "steps": steps, "tools": tools}
+
+
+def harvest_seconds(steps: list[dict], mesh_keys: set[str], until: float) -> float | None:
+    """How long a harvest took by its tracker's steps, None if it had none: the time any of them ran, counted once where
+    two ran side by side (the videos, beside the photos), and none after `until`, when the reconstruction began: its last
+    step is ended only by the first of the reconstruction's, which may have waited hours for a machine."""
+    spans = sorted((s["started"], min(s["started"] + s["seconds"], until)) for s in steps
+                   if s["key"] not in mesh_keys and s.get("seconds") is not None and s.get("started") is not None)
+    total, end = 0.0, float("-inf")
+    for a, b in spans:
+        total += max(0.0, b - max(a, end))
+        end = max(end, b)
+    return round(total, 1) if spans else None
 
 
 # the placing steps, as the progress tracker names them, and the job log's headings of the tools each runs

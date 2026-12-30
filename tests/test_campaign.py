@@ -1552,6 +1552,28 @@ try:
     server.q("UPDATE projects SET harvest=NULL WHERE id=?", apid, write=True)
     server.run_harvest(apid, set(server.HARVEST_SOURCES), False, again=True, add=True)
     assert seen_add[-1] == (False, set(server.HARVEST_SOURCES), False), seen_add[-1]
+
+    # looking for more, cut short by a restart: carried on, it looks again, rather than take the harvest before for this
+    # one; once it's recorded, a restart after that doesn't
+    class Killed(BaseException):
+        pass
+
+    def killed(*_, **__):
+        raise Killed()
+    (server.PROJECTS / apid / "photos" / "keep.jpg").write_bytes(b"x")
+    (server.PROJECTS / apid / "sources.json").write_text(json.dumps({"files": [{"file": "keep.jpg"}]}))
+    more = {"again": True, "add": True, "refresh": True}
+    server.harvest_mod.harvest = killed
+    try:
+        server.run_harvest(apid, set(server.HARVEST_SOURCES), False, **more)
+        raise AssertionError("it was cut short")
+    except Killed:
+        pass
+    server.harvest_mod.harvest, n = adding, len(seen_add)
+    server.run_harvest(apid, set(server.HARVEST_SOURCES), False, resume=True, **more)
+    assert seen_add[n:] == [(True, set(server.HARVEST_SOURCES), True, True, False)], seen_add[n:]
+    server.run_harvest(apid, set(server.HARVEST_SOURCES), False, resume=True, **more)
+    assert len(seen_add) == n + 1 and "the photos were already harvested" in server.read_log(apid)
 finally:
     server.harvest_mod.harvest = fake_harvest
 # climbs queued before to be harvested again from scratch for what volunteers fetched: added to instead, as the server
@@ -2237,6 +2259,15 @@ assert again == made and (server.MESHES / made / "mesh.ply").read_text() == "kep
 assert server.q("SELECT COUNT(*) n FROM meshes WHERE source=?", f"project:{pid}", one=True)["n"] == 2, "one row for it, not two"
 assert server.q("SELECT status, mesh_id FROM projects WHERE id=?", pid, one=True) == {"status": "done", "mesh_id": made}
 assert not (pdir / server.MADE_FILE).exists() and f"its mesh {made} was made before the restart" in (pdir / "job.log").read_text()
+# the tools run before an interruption count in its mesh's timings too: its log's read from where it first began
+assert not (pdir / server.BEGAN_FILE).exists(), "done with"
+size = (pdir / "job.log").stat().st_size
+assert server.began_at(pid, False) == (size, False)
+server.append_log(pid, "-- ran 45 s, using 80 s of CPU")
+assert server.began_at(pid, True) == (size, True) and server.began_at(pid, False)[0] > size, "carried on; or from scratch"
+(pdir / server.BEGAN_FILE).write_text(json.dumps({"at": 1, "log": 10**9}))
+assert server.began_at(pid, True) == ((pdir / "job.log").stat().st_size, False), "its log begun again since"
+(pdir / server.BEGAN_FILE).unlink()
 # made before, but gone since: made again, as from the start (no machine here takes it); nor kept by a fresh start
 (pdir / server.MADE_FILE).write_text(json.dumps({"mesh": "000000000000", "file": "mesh.ply", "demo": False, "carried": False}))
 for resume in (True, False):
@@ -4610,6 +4641,13 @@ try:
     assert server.take_job(True) == low_jobs[0] and server.take_job(True) == low_jobs[1] and server.jobs.empty()
     server.set_area_low("lw0000000001", False)
     assert mjob.prio == server.pullwork.PRIO_OWNER and not server.job_is_low(low_jobs[0]), "back in turn"
+    # an account's upload among them keeps the place its approval gives it: never moved ahead by either
+    for approved, regular in ((0, server.pullwork.PRIO_UNAPPROVED), (1, server.pullwork.PRIO_USER)):
+        server.q("UPDATE projects SET user_id='nobody', approved=? WHERE id='lp0000000001'", approved, write=True)
+        server.set_area_low("lw0000000001", True)
+        assert mjob.prio == max(regular, server.pullwork.PRIO_BACKFILL), (approved, mjob.prio)
+        server.set_area_low("lw0000000001", False)
+        assert mjob.prio == regular, (approved, mjob.prio)
     assert server.take_job(True) is None
 finally:
     server.MACHINES.jobs.pop(mjob.id, None)

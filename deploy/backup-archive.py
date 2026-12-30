@@ -5,14 +5,15 @@ server whole, records and all; one still there only its big files, as a retextur
 records it rewrites as it goes). The rest stays in changed/<day>/, and goes with it after KEEP_DAYS.
 
 archive/ has the server's layout (archive/data/...), each file once: one set aside again at the same path, changed,
-is kept beside the first as <name>.~<day>~. A photo set aside only because the filter moved it into rejected/, where
-the copy still has it, isn't kept twice.
+is kept beside the first as <name>.~<day>~ (then <name>.~<day>.2~ for another that day). A photo set aside only because
+the filter moved it into rejected/, where the copy still has it, isn't kept twice.
 
     deploy/backup-archive.py <backup dir> <day>...      (several days: newest first, so a rejected photo is found as that)
 """
 from __future__ import annotations
 
 import filecmp
+import itertools
 import os
 import re
 import shutil
@@ -32,7 +33,7 @@ def kept(rel: str, roots: list[Path]) -> bool:
         if m:   # moved into rejected/ by the filter, kept as that: not twice
             for root in roots:
                 rej = root / "projects" / m[1] / "rejected"
-                if rej.is_dir() and any(f.name.endswith("_" + m[2]) for f in rej.iterdir()):
+                if rej.is_dir() and any(f.name.split("_", 1)[1:] == [m[2]] for f in rej.iterdir()):     # <why>_<name>
                     return False
         return True
     return False
@@ -62,7 +63,9 @@ def archive(dest: Path, day: str) -> tuple[int, int]:
                 if filecmp.cmp(f, to, shallow=False):     # the same as kept already
                     f.unlink()
                     continue
-                to = to.with_name(f"{to.name}.~{day}~")
+                # a name of its own: a second copy the same day (Back up now, say) can set the same file aside again
+                names = (to.with_name(f"{to.name}.~{day}{f'.{i}' if i > 1 else ''}~") for i in itertools.count(1))
+                to = next(n for n in names if not n.exists())
             shutil.move(f, to)
             n, size = n + 1, size + b
     return n, size

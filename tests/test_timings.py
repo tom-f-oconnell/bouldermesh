@@ -118,6 +118,20 @@ try:
     timings.save(tmp, rec)
     assert timings.load(tmp) == json.loads(json.dumps(rec)) and timings.load(tmp / "nonesuch") is None
 
+    # its harvest's time: the videos fetched beside the photos count once, and its last step, which only the
+    # reconstruction's first ends, no longer than until that began (a wait for a machine comes after)
+    keys = {"features", "mapper"}
+    step = lambda key, a, b: {"key": key, "label": key, "state": "done", "started": a, "seconds": b - a}  # noqa: E731
+    ran = {"steps": [step("find", 100, 160), step("download", 160, 700), step("video", 110, 720), step("diversity", 730, 4000),
+                     step("features", 4000, 4100)]}
+    got = timings.record(REMOTE, ran, 740.0, 5000.0, "this server", None, True, keys)
+    assert got["harvest_seconds"] == 620 + 10 and got["wall"] == 4260 and "resumed" not in got, got["harvest_seconds"]
+    assert timings.record(REMOTE, {"steps": ran["steps"][-1:]}, 740.0, 5000.0, "x", None, True, keys)["harvest_seconds"] is None
+    # carried on after an interruption: all its tools' time, but not how long from start to finish
+    got = timings.record("== COLMAP: matching\n-- ran 50 s, using 9 s of CPU\n-- carrying on\n" + REMOTE, ran, 740.0, 5000.0, "x", None, True, keys, True)
+    assert got["resumed"] and got["wall"] is None and got["tools_seconds"] == 128 + 50, got["tools_seconds"]
+    assert timings.summarize([got])[0]["wall_minutes"] is None
+
     # an old log, of a failed run and then one that saved a mesh: the last, with what the machine said first
     old = "harvest for 'x'\n== COLMAP: feature extraction (x)\n-- ran 99 s, using 9 s of CPU\nFAILED: too few\n-- trying again\n" + REMOTE
     run = timings.last_run(old)

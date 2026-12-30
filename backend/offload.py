@@ -19,6 +19,7 @@ in cache/videos/, or one file of a mesh in meshes/<id>/.
 from __future__ import annotations
 
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -320,9 +321,21 @@ def restore_waits(data: Path, since: float) -> list[dict]:
 def take_restores(data: Path, q: Q, log: Callable[[str], None], came: Callable[[str], None] | None = None) -> list[str]:
     """Put back what the backup sent into the inbox (the handshake's restore), for paths wanted back, offloaded or from
     its archive (each of those then given to came()), recording how long each was waited for (RESTORES). Returns them."""
-    inbox, back, waits = data / INBOX, [], []
+    inbox = data / INBOX
     if not inbox.is_dir():
-        return back
+        return []
+    lock = os.open(inbox, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)    # the handshake's, while it unpacks
+        return _take_restores(data, inbox, q, log, came)
+    except BlockingIOError:
+        return []
+    finally:
+        os.close(lock)
+
+
+def _take_restores(data: Path, inbox: Path, q: Q, log: Callable[[str], None], came: Callable[[str], None] | None) -> list[str]:
+    back, waits = [], []
     try:    # until Dec 2, 2026, a folder was taken while still being unpacked: its file being written came as <name>.part
         if time.time() - (inbox / WRITING).stat().st_mtime < WRITING_STALE:
             return back
@@ -359,6 +372,11 @@ def take_restores(data: Path, q: Q, log: Callable[[str], None], came: Callable[[
             times = [f.stat().st_mtime for f in dst.iterdir() if f.is_file()]
             if times:   # as it was before (the files keep theirs): what compares a harvest's photos with a pool's sees no change
                 os.utime(dst, (max(times), max(times)))
+            # sending it was cut short (the handshake stopped, or what's wanted is over its MOST): still wanted, so sent again
+            short = [r["file"] for r in q("SELECT file FROM offload_files WHERE path=?", row["path"]) if not (data / r["file"]).is_file()]
+            if short:
+                log(f"offload: {row['path']} came back without {len(short)} of its files ({short[0]}): asked for again")
+                continue
         else:
             dst.parent.mkdir(parents=True, exist_ok=True)
             move_in(src, dst)

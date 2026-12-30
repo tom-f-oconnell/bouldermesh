@@ -2591,7 +2591,8 @@ layout:
   `data/snapshots/` with SQLite's backup API (`SNAPSHOT_MINUTES`), as copying a database in use isn't safe.
 - `archive/`: kept for good, in the server's layout, what the server deleted or replaced that can't easily be had again:
   fetched videos, projects' photos, masks and rejected photos, meshes deleted, and the big files of meshes replaced
-  (`deploy/backup-archive.py`). Each file once; one changed at the same path is kept beside it as `<name>.~<date>~`.
+  (`deploy/backup-archive.py`). Each file once; one changed at the same path is kept beside it as `<name>.~<date>~`
+  (`<name>.~<date>.2~` for a second that day).
   Each run tells the server which fetched videos are here (`data/backup-archived.txt`), and sends back those it wants
   again. Fetched videos are only ever deleted from here, by hand, the oldest first: `deploy/backup-delete-videos.py
   <BACKUP_DIR> <GB>` lists them (`--yes` deletes them). Those the server offloaded are in `current/` until it forgets
